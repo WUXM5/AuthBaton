@@ -21,7 +21,7 @@ macOS 菜单栏应用，集中管理多个 Codex（ChatGPT）和 Claude Code 订
 - **Claude 桌面**：Claude 桌面版每个账号、每个组织的本地 Code 会话列表保持一致，换号后侧栏不再是空的（对话原文本来就在 `~/.claude/projects` 共用）。不退出登录切换桌面账号（macOS）：Claude 退出，现在的登录原样存好、换上另一个，再打开 Claude。快照和留 30 天的回收站让每次改动都能撤回。移植自 [cc-same](https://github.com/songkeys/cc-same)（MIT）。后台同步默认关闭。Claude Code 和桌面版共用一个「Claude」页：额度和重置卡跟着账号走（经它在 AuthBaton 里的登录查），换号可以只换 Claude Code、只换桌面或一起换；只用一边时页面只放那一边。
 - **Claude 桌面 Code 无感换号（macOS，可选）**：面向同一 Team 组织里的账号。在 AuthBaton 切 Claude Code 账号后，Claude 桌面版 Code 标签在对话中途立即跟着切换，无需重启桌面。配套的系统插件仅通过本机 `0600` Unix socket 向 AuthBaton 借用当前同 Team 账号的短期 access token（不触碰 refresh token，不写盘，不改环境变量），在内存中就地替换请求头与 `metadata.user_id`，仍由 Claude 桌面内置引擎原生直连 Anthropic。遇到限流（429）时在同一次对话内自动切到同 Team 下一个账号立即重试。首次开启需输入一次管理员密码安装插件；默认关闭，随时可在 Claude 页一键关闭或完整卸载。
 - **安全切换网络（macOS）**：切 Wi-Fi 会切断所有正在传输的模型回复，而 Claude Code 不会续写已经开始输出的回复。选好下一个网络（Wi-Fi 或你的 iPhone 热点），AuthBaton 只在没有回复在传输时才切：期间 Claude Code 插件暂停发新请求，其他客户端（Codex、Claude 桌面版、浏览器）经 mihomo 控制接口或 `nettop` 观察，只能等它们传完。5 分钟等不到就放弃，网络不动。iPhone 热点经接力远程打开，不用碰手机。Wi-Fi 密码第一次切换时输入，连上后记住，直到它不能用为止。
-- **集成**：pi 扩展按账号取用 access token，并给 Codex 模型提供 Codex 自己的联网搜索（`web_run`）；Claude Code 配套插件上报额度，被额度打断的一轮在换号后自动续跑，切网期间新的模型请求会等新网络连上再发。
+- **集成**：pi 扩展按账号取用 access token，并给 Codex 模型提供 Codex 自己的联网搜索（`web_run`）和出图（`image_gen`）；Claude Code 配套插件上报额度，被额度打断的一轮在换号后自动续跑，切网期间新的模型请求会等新网络连上再发。
 - **个人云端（可选）**：部署到你自己 Cloudflare 账户的 Worker 集中续期，多台设备共用同一批账号，见 [`cloud/`](cloud/README.zh-CN.md)。
 
 > [!TIP]
@@ -143,6 +143,6 @@ AuthBaton 按 [MIT License](LICENSE.md) 发布。
 
 `services/claude-desktop/` 里的 Claude 桌面会话同步与换号派生自 Songkeys 的 [cc-same](https://github.com/songkeys/cc-same) 0.1.12，按 MIT License 发布，许可声明见 [`services/claude-desktop/LICENSE-cc-same.txt`](services/claude-desktop/LICENSE-cc-same.txt)。
 
-`integrations/pi/authmanager-codex/web-run.ts` 里 `web_run` 工具的说明和参数结构改编自 [OpenAI Codex](https://github.com/openai/codex) rust-v0.163.0（Copyright 2025 OpenAI），按 [Apache License 2.0](http://www.apache.org/licenses/LICENSE-2.0) 发布；改了哪些写在文件头。
+`integrations/pi/authmanager-codex/` 里 `web_run`（`web-run.ts`）和 `image_gen`（`image-gen.ts`）两个工具的说明和参数结构改编自 [OpenAI Codex](https://github.com/openai/codex) rust-v0.163.0（Copyright 2025 OpenAI），按 [Apache License 2.0](http://www.apache.org/licenses/LICENSE-2.0) 发布；改了哪些写在各自的文件头。
 
 更新功能用的是 [Sparkle](https://github.com/sparkle-project/Sparkle) 2.10.1，按 MIT License 发布（另含它所带代码的许可），许可声明随 App 放在 `Contents/Resources/LICENSE-Sparkle.txt`。

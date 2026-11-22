@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { BrokerClient, RunBinding, type Directory } from "./client.ts";
 import { accountSession } from "./session.ts";
 import { DEFAULT_PROVIDER as DEFAULT, ProviderNames } from "./names.ts";
+import { registerImageGen } from "./image-gen.ts";
 import { registerWebRun } from "./web-run.ts";
 
 const blocked = new Set(["reauth", "attention", "unsaved", "uncertain", "pending"]);
@@ -79,8 +80,18 @@ export async function registerAuthManager(pi: ExtensionAPI, client: BrokerClient
 	for (const [id, accountId] of Object.entries(legacy)) add(id, `Codex · ${id.endsWith("luma") ? "Luma" : "Personal"}（AuthManager）`, accountId);
 	// Offline startup must leave unrelated providers usable. Access requests fail explicitly.
 	try { await update(); } catch { /* /authmanager reconnects without OAuth login. */ }
-	registerWebRun(pi, codex.baseUrl, (provider) => registered.has(provider),
-		async (provider, signal) => (await binding.access(registered.get(provider), signal)).access_token);
+	const provides = (provider: string): boolean => registered.has(provider);
+	const token = async (provider: string, signal?: AbortSignal): Promise<string> => (await binding.access(registered.get(provider), signal)).access_token;
+	const tools = [registerWebRun(pi, codex.baseUrl, provides, token), registerImageGen(pi, codex.baseUrl, provides, token)];
+	// Other models get no tool they cannot use; pi's own tool choices stay as they are.
+	const follow = (provider: string | undefined): void => {
+		const active = pi.getActiveTools();
+		const wanted = provider !== undefined && provides(provider);
+		const next = wanted ? [...active, ...tools.filter((name) => !active.includes(name))] : active.filter((name) => !tools.includes(name));
+		if (next.length !== active.length) pi.setActiveTools(next);
+	};
+	pi.on("session_start", (_event, ctx) => { follow(ctx.model?.provider); });
+	pi.on("model_select", (event) => { follow(event.model.provider); });
 	pi.on("before_agent_start", () => { binding.begin(); });
 	pi.on("agent_settled", () => { binding.end(); });
 	pi.on("session_shutdown", () => { binding.end(); });

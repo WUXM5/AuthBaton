@@ -192,10 +192,10 @@ function recentInput(entries: SessionEntry[]): unknown[] {
 }
 
 /**
- * Registers `web_run`, active only while the model is one of `provides` (the AuthManager providers); `token` gives
- * the access token of that provider's account.
+ * Registers `web_run`, which works only while the model is one of `provides` (the AuthManager providers); `token`
+ * gives the access token of that provider's account. Returns the tool's name.
  */
-export function registerWebRun(pi: ExtensionAPI, baseUrl: string, provides: (provider: string) => boolean, token: (provider: string, signal?: AbortSignal) => Promise<string>): void {
+export function registerWebRun(pi: ExtensionAPI, baseUrl: string, provides: (provider: string) => boolean, token: (provider: string, signal?: AbortSignal) => Promise<string>): string {
 	pi.registerTool({
 		name: NAME,
 		label: NAME,
@@ -247,12 +247,5 @@ export function registerWebRun(pi: ExtensionAPI, baseUrl: string, provides: (pro
 			return new Text(results.map((item) => `${item.title ?? ""} ${theme.fg("dim", item.url ?? "")}`).join("\n"), 0, 0);
 		},
 	});
-	// Other models get no tool they cannot use; pi's own tool choices stay as they are.
-	const follow = (provider: string | undefined): void => {
-		const active = pi.getActiveTools();
-		const wanted = provider !== undefined && provides(provider);
-		if (active.includes(NAME) !== wanted) pi.setActiveTools(wanted ? [...active, NAME] : active.filter((name) => name !== NAME));
-	};
-	pi.on("session_start", (_event, ctx) => { follow(ctx.model?.provider); });
-	pi.on("model_select", (event) => { follow(event.model.provider); });
+	return NAME;
 }
