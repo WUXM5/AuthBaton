@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 // The relay that 换号与重置 used to hold, now on each tool's own page (11-25, Gemini 稿): the queue's header
-// with the one switch and the run history, each row's line and 见底时 opened in place, a drop that takes effect
+// with this tool's switch (11-28: Codex and Claude no longer share one) and the run history, each row's line and 见底时 opened in place, a drop that takes effect
 // as it lands, and the account that takes over beside 在用. Every change sends the whole config, confirm=true.
 
 // MARK: 规则
@@ -45,6 +45,9 @@ enum RelayRules {
 }
 
 extension AccountDirectory {
+    // Whether this tool's relay is on; each page has its own switch.
+    func relayOn(_ provider: String) -> Bool { strategy?.config.enabled.on(provider) == true }
+
     // One tool's rules in relay order; each one's place is its 第 N 位.
     func relayRules(_ provider: String) -> [CodexStrategyConfig.Rule] {
         (strategy?.config.accounts ?? []).filter { rule in accounts.contains { $0.id == rule.id && $0.provider == provider } }
@@ -53,7 +56,7 @@ extension AccountDirectory {
     // Where the rules would move this tool's login if its account reached its line now. The service's own
     // relay_target decides it, the same rule the switch uses; nothing is worked out here.
     func relayNext(_ provider: String) -> String? {
-        guard strategy?.config.enabled == true else { return nil }
+        guard relayOn(provider) else { return nil }
         return provider == "claude" ? strategy?.nextClaude : strategy?.nextCodex
     }
 
@@ -156,17 +159,18 @@ struct RelayUndoToast: View {
 
 // MARK: 队列标题
 
-// 自动接力队列 · N 个参与, and on the right the one switch (共用: Codex and Claude share it), the run history
-// and, where rows can open into cards, 紧凑 / 展开.
+// 自动接力队列 · N 个参与, and on the right this tool's own switch, the run history and, where rows can open
+// into cards, 紧凑 / 展开.
 struct RelayQueueHeader: View {
     @EnvironmentObject private var service: ServiceController
     let directory: AccountDirectory
+    let provider: String
     let count: Int
     var expanded: Binding<Bool>? = nil
     let present: (AccountSheet) -> Void
 
     var body: some View {
-        let enabled = directory.strategy?.config.enabled == true
+        let enabled = directory.relayOn(provider)
         HStack(spacing: 7) {
             Icon(.relay, size: 13, color: Palette.brand, weight: 1.9)
             Text("自动接力队列").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
@@ -174,15 +178,13 @@ struct RelayQueueHeader: View {
             Spacer(minLength: 8)
             HStack(spacing: 6) {
                 Text("自动接力").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink2)
-                Text("共用").font(.system(size: 10)).foregroundStyle(Palette.ink3)
-                    .padding(.horizontal, 5).frame(height: 16).background(Palette.chip, in: Capsule())
-                    .help("Codex 和 Claude 共用这个开关")
                 Toggle("自动接力", isOn: Binding(get: { enabled }, set: { on in
                     service.clearAccountError()
-                    present(on ? .strategyStart : .strategyStop)
+                    present(on ? .strategyStart(provider) : .strategyStop(provider))
                 }))
                 .labelsHidden().toggleStyle(.switch).controlSize(.mini)
-                .disabled(service.accountBusy || directory.strategy == nil || (!enabled && directory.strategy?.run != nil))
+                // A Codex switch waiting to be checked keeps Codex's relay off; Claude's is its own.
+                .disabled(service.accountBusy || directory.strategy == nil || (!enabled && provider == "codex" && directory.strategy?.run != nil))
                 .help(enabled ? "关闭前会再确认一次" : "开启前会再确认一次")
             }
             .padding(.leading, 9).padding(.trailing, 6).frame(height: 26)
@@ -663,7 +665,7 @@ struct RelayRunCard: View {
                 if stuck {
                     Button("忘掉这次") { confirmForget = true }.buttonStyle(.pill(.secondary)).disabled(status.busy)
                 }
-                Button(stuck ? "核对" : "停止并核对…") { present(.strategyStop) }.buttonStyle(.pill(stuck ? .attention : .secondary))
+                Button(stuck ? "核对" : "停止并核对…") { present(.strategyStop("codex")) }.buttonStyle(.pill(stuck ? .attention : .secondary))
             }
             if stuck, !status.message.isEmpty {
                 Text(status.message).font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)

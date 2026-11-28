@@ -437,7 +437,7 @@ extension AccountDirectory {
 
     // The 见底线 notch is only drawn where a rule is actually watching the account.
     func notch(for account: ManagedAccount) -> Int? {
-        guard strategy?.config.enabled == true, let rule = rule(for: account.id), rule.participate else { return nil }
+        guard relayOn(account.provider), let rule = rule(for: account.id), rule.participate else { return nil }
         return rule.below
     }
 

@@ -13,8 +13,8 @@ enum AccountSheet: Identifiable {
     case recover(String)
     case rename(String)
     case history(String?)
-    case strategyStart
-    case strategyStop
+    case strategyStart(String)
+    case strategyStop(String)
     case desktopConnection
 
     var id: String {
@@ -29,8 +29,8 @@ enum AccountSheet: Identifiable {
         case .recover(let id): "recover-\(id)"
         case .rename(let id): "rename-\(id)"
         case .history(let id): "history-\(id ?? "all")"
-        case .strategyStart: "strategy-start"
-        case .strategyStop: "strategy-stop"
+        case .strategyStart(let provider): "strategy-start-\(provider)"
+        case .strategyStop(let provider): "strategy-stop-\(provider)"
         case .desktopConnection: "desktop-connection"
         }
     }
@@ -279,7 +279,7 @@ private struct Bench: View {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text("备用").font(.system(size: 14, weight: .bold))
                     if !groups.isEmpty {
-                        Text(directory.strategy?.config.enabled == true ? "见底时按这个顺序换上" : "随时可以换上")
+                        Text(groups.contains { directory.relayOn($0.0) } ? "见底时按这个顺序换上" : "随时可以换上")
                             .font(.system(size: 11)).foregroundStyle(Palette.ink3)
                     }
                     Spacer()

@@ -415,7 +415,7 @@ struct AccountStrips: View {
                 if !connection.connected {
                     IssueStrip(glyph: .desktop,
                                // This strip sits on the account in use: what its own rule still does.
-                               text: directory.strategy?.config.enabled == true
+                               text: directory.relayOn("codex")
                                    && directory.rule(for: account.id).map { $0.participate && $0.order.resets } == true
                                    ? "Codex 桌面没连上，现在换不了号，见底时只会重置。" : "Codex 桌面没连上，现在换不了号。") {
                         Button("去连接") { AppNavigation.shared.showDesktopConnection() }.buttonStyle(.pill(.link))

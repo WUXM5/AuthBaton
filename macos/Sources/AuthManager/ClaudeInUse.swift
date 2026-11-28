@@ -88,7 +88,7 @@ struct ClaudeStage: View {
     // queue can take over, that, with the best account outside it.
     private var wing: RelayWingKind? {
         guard let code = entries.first(where: { $0.inCode })?.cli, let rule = directory.rule(for: code.id),
-              directory.strategy?.config.enabled == true, rule.participate, rule.order.switches else { return nil }
+              directory.relayOn("claude"), rule.participate, rule.order.switches else { return nil }
         if let id = directory.relayNext("claude"), let account = directory.accounts.first(where: { $0.id == id }) {
             return .next(account, rank: (directory.claudeRules.firstIndex { $0.id == id } ?? 0) + 1)
         }
@@ -165,7 +165,7 @@ struct ClaudeSlotCard: View {
                 // The relay's pointer is about Code: on a page without it, the desktop's account is nobody's next.
                 ClaudeEntryCard(entry: entry, use: use, directory: directory, open: present, switchTo: { switchTo(entry, $0) },
                                 chrome: false, next: ClaudeUse.sides(use, directory).code && entry.cli != nil
-                                    && directory.strategy?.config.enabled == true && directory.strategy?.nextClaude == entry.cli?.id)
+                                    && directory.relayOn("claude") && directory.strategy?.nextClaude == entry.cli?.id)
             } else {
                 placeholder
             }
@@ -282,7 +282,7 @@ struct ClaudeRelayDeck: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            RelayQueueHeader(directory: directory, count: queue.count, expanded: queue.isEmpty ? nil : $expanded) { present(.account($0)) }
+            RelayQueueHeader(directory: directory, provider: "claude", count: queue.count, expanded: queue.isEmpty ? nil : $expanded) { present(.account($0)) }
             if queue.isEmpty {
                 Text("还没有账号参与自动接力").font(.system(size: 12)).foregroundStyle(Palette.ink2)
                     .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -653,7 +653,7 @@ struct ClaudeRelayRow: View {
                 quiet(cli.usage?.refreshing == true || service.quotaRequests.contains(cli.id) ? "正在查询…" : cli.quotaCaption ?? "额度暂不可查")
             } else {
                 ClaudeMiniQuota(windows: Array(cli.primaryWindows.prefix(2)), extras: cli.extraWindows, notch: notch,
-                                skipped: directory.rule(for: cli.id)?.participate == true && directory.strategy?.config.enabled == true, wide: wide)
+                                skipped: directory.rule(for: cli.id)?.participate == true && directory.relayOn("claude"), wide: wide)
                     // Its source does not answer: the last numbers, faded.
                     .opacity(cli.external?.trouble == true ? 0.48 : 1)
             }

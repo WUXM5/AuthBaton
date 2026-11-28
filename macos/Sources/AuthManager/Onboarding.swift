@@ -20,7 +20,7 @@ enum Onboarding {
 
     // Nothing left to point at: a spare account to switch to and the relay on.
     static func finished(_ directory: AccountDirectory, provider: String, count: Int? = nil) -> Bool {
-        (count ?? directory.relay(provider).count) >= 2 && directory.strategy?.config.enabled == true
+        (count ?? directory.relay(provider).count) >= 2 && directory.relayOn(provider)
     }
 
     // The login this Mac already has, as 客户端与服务 reads it (~/.codex/auth.json, or Claude CLI signed in).
@@ -31,7 +31,7 @@ enum Onboarding {
 
 // After the first account: one line with the one next step, gone once dismissed.
 struct OnboardingNext {
-    enum Go { case add(String), relay }
+    enum Go { case add(String), relay(String) }
     let text: String
     let action: String
     let go: Go
@@ -54,8 +54,8 @@ struct OnboardingNext {
         if names.count == 1 {
             return OnboardingNext(text: "已添加「\(names[0])」。再加一个备用号，就能一键换号或开启自动接力。", action: "添加备用号", go: .add(provider))
         }
-        if names.count >= 2, directory.strategy?.config.enabled != true {
-            return OnboardingNext(text: "已有 \(names.count) 个账号，想在额度见底时自动换号，可以开启自动接力。", action: "开启自动接力", go: .relay)
+        if names.count >= 2, !directory.relayOn(provider) {
+            return OnboardingNext(text: "已有 \(names.count) 个账号，想在额度见底时自动换号，可以开启自动接力。", action: "开启自动接力", go: .relay(provider))
         }
         return nil
     }
@@ -75,7 +75,7 @@ struct NextStrip: View {
             Button(next.action) {
                 switch next.go {
                 case .add(let provider): open(.login(provider: provider, accountID: nil))
-                case .relay: open(.strategyStart)
+                case .relay(let provider): open(.strategyStart(provider))
                 }
             }
             .buttonStyle(.pill(.primary, height: 24))

@@ -32,10 +32,43 @@ pub struct Rule {
     /// The account is depleted once its remaining primary quota is at or below this percent.
     pub below: u8,
 }
+/// Each tool's relay is turned on and off on its own page (DB v9; v8 and older had one switch).
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Enabled {
+    pub codex: bool,
+    pub claude: bool,
+}
+impl Enabled {
+    pub fn both(on: bool) -> Self {
+        Self {
+            codex: on,
+            claude: on,
+        }
+    }
+    pub fn on(self, provider: &str) -> bool {
+        match provider {
+            "codex" => self.codex,
+            "claude" => self.claude,
+            _ => false,
+        }
+    }
+    pub fn any(self) -> bool {
+        self.codex || self.claude
+    }
+    pub fn set(&mut self, provider: &str, on: bool) -> Result<()> {
+        match provider {
+            "codex" => self.codex = on,
+            "claude" => self.claude = on,
+            _ => return Err("自动接力只支持 Codex 和 Claude"),
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    pub enabled: bool,
+    pub enabled: Enabled,
     pub accounts: Vec<Rule>,
 }
 impl Config {
@@ -92,7 +125,7 @@ impl Config {
             })
             .collect::<Result<Vec<_>>>()?;
         let config = Self {
-            enabled: old.enabled,
+            enabled: Enabled::both(old.enabled),
             accounts,
         };
         config.validate()?;

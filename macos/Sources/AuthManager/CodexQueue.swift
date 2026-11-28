@@ -36,7 +36,7 @@ struct CodexStage: View {
     // the page's band says why; the card only says that the queue has nobody left.
     private var wing: RelayWingKind? {
         guard let current = directory.current("codex"), let rule = directory.rule(for: current.id),
-              directory.strategy?.config.enabled == true, rule.participate, rule.order.switches else { return nil }
+              directory.relayOn("codex"), rule.participate, rule.order.switches else { return nil }
         let rules = directory.relayRules("codex")
         if let id = directory.relayNext("codex"), let account = directory.accounts.first(where: { $0.id == id }) {
             return .next(account, rank: (rules.firstIndex { $0.id == id } ?? 0) + 1)
@@ -93,7 +93,7 @@ struct CodexRelayDeck: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            RelayQueueHeader(directory: directory, count: queue.count, expanded: queue.isEmpty ? nil : $expanded, present: open)
+            RelayQueueHeader(directory: directory, provider: "codex", count: queue.count, expanded: queue.isEmpty ? nil : $expanded, present: open)
             if queue.isEmpty {
                 Text("还没有账号参与自动接力").font(.system(size: 12)).foregroundStyle(Palette.ink2)
                     .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)

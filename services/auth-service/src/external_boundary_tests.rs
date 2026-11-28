@@ -472,7 +472,7 @@ fn modes_allow_quota_to_all_cards_from_reset_and_switching_and_the_relay_only_at
     assert_eq!(card(&m, &nova)["usage"]["state"], "ready");
     m.request_quota(Some(&nova)).unwrap();
     let rules = |id: &str| Config {
-        enabled: false,
+        enabled: crate::automation::Enabled::both(false),
         accounts: vec![relay_rule(id)],
     };
     // view: quota only.
@@ -555,7 +555,7 @@ fn downgrading_is_refused_in_use_and_takes_the_row_out_of_the_relay_only_when_co
     mode(&mut m, &orbit, "switch");
     m.configure_strategy(
         Config {
-            enabled: false,
+            enabled: crate::automation::Enabled::both(false),
             accounts: vec![relay_rule("lab"), relay_rule(&orbit)],
         },
         false,
@@ -611,7 +611,7 @@ fn the_relay_skips_an_external_row_whose_source_is_down_and_keeps_its_rule() {
     mode(&mut m, &orbit, "switch");
     m.configure_strategy(
         Config {
-            enabled: true,
+            enabled: crate::automation::Enabled::both(true),
             accounts: vec![relay_rule("lab"), relay_rule(&orbit)],
         },
         true,
@@ -864,7 +864,7 @@ fn disconnecting_asks_to_switch_away_first_then_drops_rows_rules_and_the_pairing
     mode(&mut m, &orbit, "switch");
     m.configure_strategy(
         Config {
-            enabled: false,
+            enabled: crate::automation::Enabled::both(false),
             accounts: vec![relay_rule("lab"), relay_rule(&orbit)],
         },
         false,

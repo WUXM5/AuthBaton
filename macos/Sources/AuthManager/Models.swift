@@ -214,8 +214,17 @@ struct ClientSource: Decodable, Equatable, Sendable {
     var evidence: String? = nil
 }
 
+// Each tool's relay has its own switch, on its own page.
+struct RelaySwitches: Codable, Equatable, Sendable {
+    var codex = false
+    var claude = false
+    func on(_ provider: String) -> Bool { provider == "claude" ? claude : provider == "codex" ? codex : false }
+    mutating func set(_ provider: String, _ on: Bool) {
+        if provider == "claude" { claude = on } else if provider == "codex" { codex = on }
+    }
+}
 struct CodexStrategyInput: Encodable, Sendable {
-    let enabled: Bool
+    let enabled: RelaySwitches
     let accounts: [Rule]
     struct Rule: Encodable, Sendable { let id: String; let order: CodexStrategyOrder; let participate: Bool; let below: Int }
 }
@@ -246,7 +255,7 @@ enum CodexStrategyOrder: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 struct CodexStrategyConfig: Decodable, Equatable, Sendable {
-    var enabled: Bool = false
+    var enabled = RelaySwitches()
     var accounts: [Rule] = []
     struct Rule: Decodable, Identifiable, Equatable, Sendable {
         let id: String

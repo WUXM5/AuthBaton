@@ -859,7 +859,7 @@ fn strategy_rules_may_name_cloud_rows() {
     };
     m.configure_strategy(
         Config {
-            enabled: false,
+            enabled: crate::automation::Enabled::both(false),
             accounts: vec![rule("nova"), rule("orbit")],
         },
         false,
@@ -876,7 +876,7 @@ fn strategy_rules_may_name_cloud_rows() {
     assert!(
         m.configure_strategy(
             Config {
-                enabled: false,
+                enabled: crate::automation::Enabled::both(false),
                 accounts: vec![rule("nova"), rule("missing")],
             },
             false,
@@ -1467,7 +1467,7 @@ fn routine_cloud_reads_never_hold_back_what_a_person_asks_for() {
     let orbit = bundle("orbit", "SYNTHETIC-orbit-cloud", now() + 3600);
     add_cloud_row(&mut m, "orbit", "cloud-orbit", &orbit, "other");
     let rules = || Config {
-        enabled: false,
+        enabled: crate::automation::Enabled::both(false),
         accounts: vec![Rule {
             id: "orbit".into(),
             order: Order::SwitchFirst,

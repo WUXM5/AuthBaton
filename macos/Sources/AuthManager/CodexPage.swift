@@ -112,7 +112,7 @@ struct CodexPage: View {
                             }
                             RelayStatusSlot(directory: directory, provider: "codex", present: { sheet = $0 })
                             CodexStage(directory: directory, selection: nav.selection, open: { sheet = $0 })
-                            CodexRelayDeck(directory: directory, note: use.desk || directory.strategy?.config.enabled != true ? nil
+                            CodexRelayDeck(directory: directory, note: use.desk || !directory.relayOn("codex") ? nil
                                            : "只用 CLI 时见底\(directory.resets("codex") ? "只会重置" : "不会换号")。", open: { sheet = $0 })
                             // Outside the relay: by choice, new and without a rule, or handed over by another Mac. An external
                             // source's accounts outside it are in their own group below.
@@ -222,7 +222,7 @@ struct CodexPage: View {
         if let desktop = directory.desktop, desktop.enabled {
             let current = directory.current("codex")
             if !desktop.connected {
-                Banner(glyph: .desktop, text: directory.strategy?.config.enabled == true && directory.resets("codex")
+                Banner(glyph: .desktop, text: directory.relayOn("codex") && directory.resets("codex")
                        ? "Codex 桌面没连上，现在换不了号，见底时只会重置。" : "Codex 桌面没连上，现在换不了号。") {
                     Button("连接详情") { sheet = .desktopConnection }.buttonStyle(.pill(.link))
                     Button(desktop.busy ? "正在重开…" : "以调试模式重新打开") {
