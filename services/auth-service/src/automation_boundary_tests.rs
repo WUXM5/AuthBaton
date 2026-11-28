@@ -1,5 +1,5 @@
 use super::*;
-use crate::automation::{Config, LatchKind, Order, Phase, Rule};
+use crate::automation::{Config, Enabled, LatchKind, Order, Phase, Rule};
 use crate::codex_api::{Access, Request, Response, Transport};
 
 fn response(request: &Request, used: u64) -> Response {
@@ -42,7 +42,7 @@ fn setup(f: &Fixture) -> Accounts {
     quota(&mut m, "b", high, now());
     m.configure_strategy(
         Config {
-            enabled: true,
+            enabled: crate::automation::Enabled::both(true),
             accounts: vec![
                 Rule {
                     id: "a".into(),
@@ -163,7 +163,7 @@ fn lost_prepare_reply_keeps_batch_id_and_can_be_cancelled() {
         Phase::Attention
     );
     assert!(m.db.accounts[0].native);
-    m.stop_strategy(true).unwrap();
+    m.stop_strategy("codex", true).unwrap();
     settle(&mut m);
     assert!(m.db.automation.run.is_none());
     assert_eq!(
@@ -182,7 +182,7 @@ fn tasks_awaiting_input_delay_the_switch_without_stopping_anything_else() {
     settle(&mut m);
     // The bridge refused before it made a batch: nothing was paused, so nothing waits on the user.
     assert!(m.db.automation.run.is_none());
-    assert!(m.db.automation.config.enabled);
+    assert!(m.db.automation.config.enabled.codex);
     assert!(m.automation.message.contains("延后"));
     assert!(m.quota_paused().is_none());
     assert!(m.request_quota(Some("b")).is_ok());
@@ -220,7 +220,7 @@ fn lost_resume_reply_restart_and_missing_renderer_never_replay() {
         .count();
     assert_eq!(count, 1);
     fs::write(f.root.join("fail-cancel"), b"1").unwrap();
-    reopened.stop_strategy(true).unwrap();
+    reopened.stop_strategy("codex", true).unwrap();
     settle(&mut reopened);
     for _ in 0..3 {
         reopened.automation_tick();
@@ -245,7 +245,7 @@ fn lost_resume_reply_restart_and_missing_renderer_never_replay() {
     assert!(reopened.forget_strategy(false).is_err());
     reopened.forget_strategy(true).unwrap();
     assert!(reopened.ensure_idle().is_ok());
-    assert!(!reopened.db.automation.config.enabled);
+    assert!(!reopened.db.automation.config.enabled.codex);
     assert!(!reopened.db.accounts[0].native);
     assert_eq!(reopened.db.automation.latches["a"].kind, LatchKind::Switch);
 }
@@ -466,10 +466,13 @@ fn duplicate_account_in_different_groups_is_rejected_without_saving() {
     assert!(serde_json::from_value::<Config>(wire).is_err());
 }
 
-/// Rewrites the saved current-format database into the pre-v8 two-threshold shape.
+/// Rewrites the saved current-format database into the pre-v8 two-threshold shape, with the one
+/// relay switch those versions had.
 fn legacy_db(m: &Accounts, version: u64, switch_below: u8, resets: &[Option<u8>]) -> Value {
     let mut old = serde_json::to_value(&m.db).unwrap();
     old["version"] = json!(version);
+    let on = old["automation"]["config"]["enabled"]["codex"].clone();
+    old["automation"]["config"]["enabled"] = on;
     let latches = old["automation"]["latches"].take();
     let automation = old["automation"].as_object_mut().unwrap();
     automation.remove("latches");
@@ -529,8 +532,11 @@ fn v4_strategy_migration_preserves_order_thresholds_and_reset_recovery() {
             .save_db(&f.root.join("accounts.sqlite3"), &old)
             .unwrap();
         let migrated = f.manager();
-        assert_eq!(migrated.db.version, 8);
-        assert!(migrated.db.automation.config.enabled);
+        assert_eq!(migrated.db.version, 9);
+        assert_eq!(
+            migrated.db.automation.config.enabled,
+            crate::automation::Enabled::both(true)
+        );
         let rules = &migrated.db.automation.config.accounts;
         assert_eq!((rules[0].order, rules[0].below), (migrated_order, 2));
         // No automatic reset before the upgrade means none after it.
@@ -684,7 +690,7 @@ fn group_reset_new_low_get_falls_back_to_switch() {
     m.automation_tick();
     assert!(m.reset_job.is_none());
     assert_eq!(m.db.automation.run.as_ref().unwrap().target, "b");
-    m.stop_strategy(true).unwrap();
+    m.stop_strategy("codex", true).unwrap();
     settle(&mut m);
 }
 
@@ -1337,7 +1343,7 @@ fn depleted_claude_switches_in_place_beside_running_clients() {
     };
     m.configure_strategy(
         Config {
-            enabled: true,
+            enabled: crate::automation::Enabled::both(true),
             accounts: vec![rule("c"), rule("d")],
         },
         true,
@@ -1462,7 +1468,7 @@ fn the_fable_week_moves_the_claude_login_only_while_claude_code_uses_fable() {
     };
     m.configure_strategy(
         Config {
-            enabled: true,
+            enabled: crate::automation::Enabled::both(true),
             accounts: vec![
                 rule("c", Order::ResetFirst),
                 rule("d", Order::SwitchOnly),
@@ -1898,7 +1904,7 @@ fn a_login_whose_reply_was_lost_is_finished_from_the_desktop_and_sessions_resume
     assert!(m.db.automation.run.is_none());
     assert!(m.db.accounts[1].native);
     assert_eq!(m.db.desktop.selected.as_deref(), Some("b"));
-    assert!(m.db.automation.config.enabled);
+    assert!(m.db.automation.config.enabled.codex);
     let operations = fs::read_to_string(f.root.join("desktop-operations")).unwrap();
     assert_eq!(
         operations
@@ -1962,4 +1968,157 @@ fn default_file_account(m: &Accounts) -> String {
         .as_str()
         .unwrap()
         .to_string()
+}
+
+#[test]
+fn a_v8_database_keeps_its_one_relay_switch_for_both_tools() {
+    for on in [true, false] {
+        let f = Fixture::new();
+        let m = setup(&f);
+        let mut old = serde_json::to_value(&m.db).unwrap();
+        old["version"] = json!(8);
+        old["automation"]["config"]["enabled"] = json!(on);
+        f.platform
+            .save_db(&f.root.join("accounts.sqlite3"), &old)
+            .unwrap();
+        let migrated = f.manager();
+        assert_eq!(migrated.db.version, 9);
+        assert_eq!(migrated.db.automation.config.enabled, Enabled::both(on));
+        assert_eq!(migrated.db.automation.config.accounts.len(), 2);
+    }
+    // Live IPC only takes the current shape.
+    assert!(serde_json::from_value::<Config>(json!({"enabled": true, "accounts": []})).is_err());
+}
+
+/// Claude accounts c (signed in, at its line) and d (above it), switched in place as in
+/// depleted_claude_switches_in_place_beside_running_clients.
+fn claude_pair(f: &Fixture, m: &mut Accounts) {
+    let native = f.native();
+    let mut c = claude("c", "SYNTHETIC_REFRESH_C");
+    let mut d = claude("d", "SYNTHETIC_REFRESH_D");
+    for bundle in [&mut c, &mut d] {
+        bundle.credential["expiresAt"] = json!((now() + 3600) * 1000);
+    }
+    native.initialize(&f.platform, &c).unwrap();
+    f.platform.vault_write("c", &c.encoded()).unwrap();
+    f.platform.vault_write("d", &d.encoded()).unwrap();
+    m.native_override = Some(native);
+    m.client_running = |_| true;
+    m.db.accounts.push(account("c", &c, true));
+    m.db.accounts.push(account("d", &d, false));
+    m.save().unwrap();
+    for (id, bundle, transport) in [("c", &c, claude_low as _), ("d", &d, claude_high as _)] {
+        m.quota.claude_transport = Some(transport);
+        m.quota.start_claude(
+            id,
+            crate::quota::ClaudeAccess::from_bundle(bundle),
+            None,
+            now(),
+        );
+        m.quota.stop(now());
+    }
+}
+fn switch_only(ids: &[&str]) -> Vec<Rule> {
+    ids.iter()
+        .map(|id| Rule {
+            id: (*id).into(),
+            order: Order::SwitchOnly,
+            participate: true,
+            below: 2,
+        })
+        .collect()
+}
+fn signed_in(m: &Accounts, provider: &str) -> String {
+    m.db.accounts
+        .iter()
+        .find(|a| a.provider == provider && a.native)
+        .unwrap()
+        .id
+        .clone()
+}
+
+#[test]
+fn each_tool_turns_its_relay_on_and_off_alone() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_pair(&f, &mut m);
+    let only = |codex, claude| Config {
+        enabled: Enabled { codex, claude },
+        accounts: switch_only(&["c", "d"]),
+    };
+    // Codex's switch on, Claude's off: the Claude account at its line stays, unmarked and unread.
+    m.configure_strategy(only(true, false), true).unwrap();
+    assert!(m.strategy_snapshot()["next_claude"].is_null());
+    m.automation_tick();
+    assert_eq!(signed_in(&m, "claude"), "c");
+    assert!(m.db.automation.latches.is_empty());
+    assert!(!m.automation.account_messages.contains_key("c"));
+    m.mod_report(crate::claude_mod::Report {
+        limited: true,
+        windows: vec![],
+        model: None,
+    });
+    assert_eq!(m.claude_mod.last_query, 0, "readings only hurry a relay that is on");
+    // Claude's on and Codex's off: Claude switches in place.
+    m.configure_strategy(only(false, true), true).unwrap();
+    assert_eq!(m.strategy_snapshot()["next_claude"], "d");
+    m.automation_tick();
+    assert_eq!(signed_in(&m, "claude"), "d");
+    // Turning one off leaves the other as it was.
+    m.configure_strategy(only(true, true), true).unwrap();
+    assert!(m.stop_strategy("claude", false).is_err());
+    m.stop_strategy("claude", true).unwrap();
+    assert_eq!(
+        m.db.automation.config.enabled,
+        Enabled {
+            codex: true,
+            claude: false
+        }
+    );
+    assert!(m.stop_strategy("pi", true).is_err());
+}
+
+#[test]
+fn a_codex_run_waiting_to_be_checked_does_not_hold_back_claudes_relay() {
+    let f = Fixture::new();
+    let mut m = setup(&f);
+    fs::write(f.root.join("fail-auto_prepare"), b"1").unwrap();
+    settle(&mut m);
+    assert_eq!(
+        m.db.automation.run.as_ref().unwrap().phase,
+        Phase::Attention
+    );
+    // The stopped run turns off Codex's switch only.
+    assert_eq!(
+        m.db.automation.config.enabled,
+        Enabled {
+            codex: false,
+            claude: true
+        }
+    );
+    claude_pair(&f, &mut m);
+    let mut config = m.db.automation.config.clone();
+    config.accounts.extend(switch_only(&["c", "d"]));
+    m.configure_strategy(config.clone(), true).unwrap();
+    m.automation_tick();
+    assert_eq!(signed_in(&m, "claude"), "d");
+    // Codex stays where it stopped, even with its switch turned back on: no new batch.
+    config.enabled.codex = true;
+    m.configure_strategy(config, true).unwrap();
+    m.automation_tick();
+    assert_eq!(
+        m.db.automation.run.as_ref().unwrap().phase,
+        Phase::Attention
+    );
+    assert_eq!(signed_in(&m, "codex"), "a");
+    assert_eq!(
+        fs::read_to_string(f.root.join("desktop-operations"))
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        vec!["auto_prepare"]
+    );
+    // Turning Claude's off does not cancel the Codex run.
+    m.stop_strategy("claude", true).unwrap();
+    assert!(!m.db.automation.run.as_ref().unwrap().cancel_requested);
 }

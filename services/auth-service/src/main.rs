@@ -282,9 +282,10 @@ fn response(
                         params.strategy.ok_or("缺少额度策略")?,
                         params.confirm == Some(true),
                     )?,
-                    "accounts.strategy_stop" => {
-                        manager.stop_strategy(params.confirm == Some(true))?
-                    }
+                    "accounts.strategy_stop" => manager.stop_strategy(
+                        params.provider.as_deref().ok_or("缺少账号类型")?,
+                        params.confirm == Some(true),
+                    )?,
                     "accounts.strategy_forget" => {
                         manager.forget_strategy(params.confirm == Some(true))?
                     }

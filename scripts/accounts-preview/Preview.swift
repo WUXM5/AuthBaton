@@ -166,7 +166,10 @@ enum Fixture {
         let codex = (config["accounts"] as! [[String: Any]]).filter { rule in !(rule["id"] as! String).hasPrefix("c-") }
         func rule(_ id: String, _ participate: Bool = true) -> [String: Any] { ["id": id, "order": "switch_only", "participate": participate, "below": 3] }
         config["accounts"] = codex + (variant == "inuseone" ? [rule("c-b3")] : [rule("c-a"), rule("c-b3"), rule("c-b2"), rule("c-b1"), rule("c-b4"), rule("c-lab", false)])
-        config["enabled"] = variant != "inuserulesoff"
+        // Rules off here means Claude's switch; Codex keeps its own.
+        var enabled = config["enabled"] as! [String: Bool]
+        enabled["claude"] = variant != "inuserulesoff"
+        config["enabled"] = enabled
         strategy["config"] = config
         strategy["next_claude"] = variant == "inusenone" || variant == "inuserulesoff" || variant == "inuseone" ? NSNull()
             : (variant == "inusesame" || variant == "inuselow" ? "c-b2" : "c-a")
@@ -374,7 +377,7 @@ enum Fixture {
             "accounts": accounts, "busy": false, "checks_blocked": false, "recovery_needed": false, "maintenance_running": true, "notice": NSNull(),
             "desktop": ["enabled": true, "port": 9522, "connected": false, "managed": false, "busy": false, "message": "调试端口未监听；请使用调试模式启动 Codex 桌面"],
             "cloud": ["mode": "local", "endpoint": "", "label": "我的 Mac", "paired": false, "accounts": [], "devices": [], "selected": [:], "busy": false, "transfers": []],
-            "strategy": ["config": ["enabled": true, "accounts": [
+            "strategy": ["config": ["enabled": ["codex": true, "claude": true], "accounts": [
                 ["id": "synthetic-orbit", "order": "switch_first", "participate": true, "below": 3],
                 ["id": "synthetic-p", "order": "reset_first", "participate": true, "below": 2],
                 ["id": "synthetic-team", "order": "switch_only", "participate": true, "below": 3],
@@ -442,7 +445,7 @@ enum Fixture {
             }
             var strategy = data["strategy"] as! [String: Any]
             var config = strategy["config"] as! [String: Any]
-            config["enabled"] = false
+            config["enabled"] = ["codex": false, "claude": false]
             strategy["config"] = config
             strategy["message"] = ""
             data["strategy"] = strategy
@@ -450,7 +453,7 @@ enum Fixture {
             // Strategy off, and every rule only switches: nothing here may promise a reset.
             var strategy = data["strategy"] as! [String: Any]
             var config = strategy["config"] as! [String: Any]
-            config["enabled"] = false
+            config["enabled"] = ["codex": false, "claude": false]
             config["accounts"] = (config["accounts"] as! [[String: Any]]).map { rule -> [String: Any] in
                 var rule = rule
                 rule["order"] = "switch_only"
@@ -487,7 +490,7 @@ enum Fixture {
         case "offempty":
             // A new install: no accounts yet and the strategy never turned on.
             data["accounts"] = []
-            data["strategy"] = ["config": ["enabled": false, "accounts": []], "busy": false, "message": "", "phase": NSNull(), "run": NSNull(),
+            data["strategy"] = ["config": ["enabled": ["codex": false, "claude": false], "accounts": []], "busy": false, "message": "", "phase": NSNull(), "run": NSNull(),
                                 "last_at": NSNull(), "account_states": []]
         case "attention":
             var list = data["accounts"] as! [[String: Any]]
@@ -673,7 +676,8 @@ enum Fixture {
         default: break
         }
         // What the service's relay_target gives Codex: an account only while Codex 桌面 is connected (11-25).
-        if var strategy = data["strategy"] as? [String: Any], let config = strategy["config"] as? [String: Any], config["enabled"] as? Bool == true,
+        if var strategy = data["strategy"] as? [String: Any], let config = strategy["config"] as? [String: Any],
+           (config["enabled"] as? [String: Bool])?["codex"] == true,
            let desktop = data["desktop"] as? [String: Any], desktop["connected"] as? Bool == true, strategy["next_codex"] == nil {
             strategy["next_codex"] = "synthetic-p"
             data["strategy"] = strategy
@@ -1762,17 +1766,17 @@ extension NSWindow {
         check.expect(Driver.lastMenu.contains { $0.title.hasPrefix("换上 nova") && !$0.enabled }, "普通切换在检查进行中不可点")
         check.expect(main.attachedSheet == nil && check.lastCall("accounts.activate") == nil, "没有打开换号框，也没发请求")
     }
-    section(20, "自动接力开关（Codex 和 Claude 共用）：关闭和打开都先确认") {
+    section(20, "自动接力开关（Codex 和 Claude 各一个）：关闭和打开都先确认，只动这一边") {
         select(.codex)
-        check.visible("共用", "开关旁写「共用」")
+        check.expect(Driver.visible("共用", wait: 0.3) == false, "开关旁不再写「共用」")
         state.calls.removeAll()
         if let master = Driver.views(NSSwitch.self).max(by: { $0.convert($0.bounds, to: nil).midY < $1.convert($1.bounds, to: nil).midY }) {
             Driver.click(master)
-            check.expect(Driver.visible("关闭自动接力"), "关闭前先弹确认")
+            check.expect(Driver.visible("关闭Codex自动接力"), "关闭前先弹确认，写明只关 Codex")
             check.expect(state.calls.isEmpty, "确认前不发请求")
             Driver.press("关闭", .exact)
             let stop = check.lastCall("accounts.strategy_stop") ?? ""
-            check.expect(stop.contains("\"confirm\":true"), "确认后调用 accounts.strategy_stop(confirm:true)")
+            check.expect(stop.contains("\"confirm\":true") && stop.contains("\"provider\":\"codex\""), "确认后调用 accounts.strategy_stop(provider:codex, confirm:true)")
         } else {
             check.expect(false, "找到自动接力开关")
         }
@@ -1782,15 +1786,22 @@ extension NSWindow {
         state.calls.removeAll()
         if let master = Driver.views(NSSwitch.self).max(by: { $0.convert($0.bounds, to: nil).midY < $1.convert($1.bounds, to: nil).midY }) {
             Driver.click(master)
-            check.expect(Driver.visible("开启自动接力？") && Driver.visible("共用这个开关"), "打开前先弹确认，写明 Codex 和 Claude 共用")
+            check.expect(Driver.visible("开启Codex自动接力？") && Driver.visible("只对Codex账号生效"), "打开前先弹确认，写明只对 Codex 生效")
             check.expect(state.calls.isEmpty, "确认前不发请求")
             Driver.press("确认并开启", .exact)
             for _ in 0..<10 where check.lastCall("accounts.strategy") == nil { Driver.settle(0.2) }
             let strategy = check.lastCall("accounts.strategy") ?? ""
-            check.expect(strategy.contains("\"enabled\":true") && strategy.contains("\"confirm\":true"), "确认后发送 enabled:true 的完整规则")
+            check.expect(strategy.contains("\"codex\":true") && strategy.contains("\"claude\":false") && strategy.contains("\"confirm\":true"),
+                         "确认后只打开 Codex 的开关，发送完整规则")
         } else {
             check.expect(false, "找到自动接力开关")
         }
+        // Claude 关着、Codex 开着：两页各写各的。
+        Fixture.load("inuserulesoff", into: state)
+        select(.codex)
+        check.expect(Driver.visible("自动接力关着", wait: 0.5) == false, "Claude 关着不影响 Codex 页")
+        select(.claude)
+        check.visible("自动接力关着", "Claude 页写自己的「自动接力关着」")
     }
     section(21, "松手即生效：新顺序只换这一种工具的规则；页脚写移到第几位，撤销发回原顺序，别的页不显示") {
         Fixture.load("inuse", into: state)
@@ -2130,7 +2141,7 @@ extension NSWindow {
         select(.claude)
         check.expect(Driver.hits("已见底").isEmpty, "没有规则盯着的账号不写「已见底」")
     }
-    section(30, "页上提示条「开启自动接力」：先确认，确认框逐条写这些规则会做的事；确认后发送 enabled:true") {
+    section(30, "页上提示条「开启自动接力」：先确认，确认框逐条写这些规则会做的事；确认后打开 Codex 的开关") {
         UserDefaults.standard.set(Onboarding.started, forKey: Onboarding.codexKey)
         Fixture.load("offconnected", into: state)
         select(.accounts)
@@ -2139,12 +2150,12 @@ extension NSWindow {
         state.calls.removeAll()
         // OCR reads 自 as 目 in this button now and then.
         if !Driver.press("开启", .prefix) { check.expect(false, "找到提示条的「开启自动接力」") }
-        check.expect(Driver.visible("开启自动接力？") && Driver.visible("会自动用掉重置卡"), "先弹确认，逐条写这些规则会做的事")
+        check.expect(Driver.visible("开启Codex自动接力？") && Driver.visible("会自动用掉重置卡"), "先弹确认，逐条写这些规则会做的事")
         check.expect(state.calls.isEmpty, "确认前不发请求")
         Driver.press("确认并开启", .exact)
         for _ in 0..<10 where check.lastCall("accounts.strategy") == nil { Driver.settle(0.2) }
         let strategy = check.lastCall("accounts.strategy") ?? ""
-        check.expect(strategy.contains("\"enabled\":true") && strategy.contains("\"confirm\":true"), "确认后发送 enabled:true 的完整规则")
+        check.expect(strategy.contains("\"codex\":true") && strategy.contains("\"confirm\":true"), "确认后打开 Codex 的开关，发送完整规则")
     }
     section(31, "行内规则：关掉「参与」发送 participate:false；在用的号在队列里只留一行锚点") {
         Fixture.load("connected", into: state)
@@ -2152,7 +2163,7 @@ extension NSWindow {
         check.visible("在上方", "在用的 orbit 在队列里留一行锚点")
         if !Driver.press("先重置") { check.expect(false, "找到 12345678 的规则「≤2% · 先重置」") }
         state.calls.removeAll()
-        // The rule line's switch is the lowest on the page; the shared one sits in the queue's header.
+        // The rule line's switch is the lowest on the page; the relay's own sits in the queue's header.
         if let toggle = Driver.views(NSSwitch.self).min(by: { $0.convert($0.bounds, to: nil).midY < $1.convert($1.bounds, to: nil).midY }) {
             Driver.click(toggle)
             for _ in 0..<10 where check.lastCall("accounts.strategy") == nil { Driver.settle(0.2) }

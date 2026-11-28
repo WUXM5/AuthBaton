@@ -165,7 +165,7 @@ impl Accounts {
         let mut db: Database = match value {
             Some(mut value) => {
                 let version = value["version"].as_u64().ok_or("账号数据库格式无效")?;
-                if !(1..=8).contains(&version) {
+                if !(1..=9).contains(&version) {
                     return Err("账号数据库版本不受支持，未覆盖原内容");
                 }
                 if version <= 7
@@ -177,10 +177,17 @@ impl Accounts {
                     )?)
                     .map_err(|_| "无法迁移旧版额度策略")?;
                 }
+                // DB v8 had one relay switch for Codex and Claude; each keeps what it was.
+                if version == 8
+                    && let Some(enabled) = value.pointer_mut("/automation/config/enabled")
+                {
+                    let on = enabled.as_bool().ok_or("账号数据库格式无效")?;
+                    *enabled = json!({"codex": on, "claude": on});
+                }
                 serde_json::from_value(value).map_err(|_| "账号数据库格式无效")?
             }
             None => Database {
-                version: 8,
+                version: 9,
                 accounts: vec![],
                 switch: None,
                 desktop: crate::desktop::Config::default(),
@@ -188,7 +195,7 @@ impl Accounts {
                 automation: crate::automation::Store::default(),
             },
         };
-        db.version = 8;
+        db.version = 9;
         db.automation.config.validate()?;
         // A POST is only possible after its Attempt is durable. Orphan admission, NotSent and
         // NoCredit receipts prove no consumption and must not lock an account's reset indefinitely.
@@ -206,7 +213,7 @@ impl Accounts {
         });
         if let Some(run) = &mut db.automation.run {
             run.phase = crate::automation::Phase::Attention;
-            db.automation.config.enabled = false;
+            db.automation.config.enabled.codex = false;
             db.automation.last_message =
                 "上次自动流程被中断；请核对桌面会话后结束此流程，不会自动重放中断或接续".into();
         }
@@ -2147,7 +2154,7 @@ impl Accounts {
             .find(|a| a.provider == "claude" && a.native)
             .map(|a| (a.id.clone(), a.label.clone()));
         if let Some((id, _)) = &current
-            && self.db.automation.config.enabled
+            && self.db.automation.config.enabled.claude
             && let Some(rule) = self
                 .db
                 .automation
@@ -2195,7 +2202,8 @@ impl Accounts {
     /// it nears the line; other accounts keep the plain interval.
     fn quota_line(&self, id: &str) -> Option<f64> {
         let config = &self.db.automation.config;
-        if !config.enabled {
+        let provider = &self.db.accounts.iter().find(|a| a.id == id)?.provider;
+        if !config.enabled.on(provider) {
             return None;
         }
         config

@@ -493,7 +493,7 @@ private struct ClaudeSide: View {
                         Pill(rule.order.label, style: style).help(rule.order.explanation)
                         Pill(rule.participate ? "参与" : "不参与")
                     }
-                    if strategy.config.enabled, let message = strategy.accountStates?.first(where: { $0.id == account.id })?.message {
+                    if strategy.config.enabled.claude, let message = strategy.accountStates?.first(where: { $0.id == account.id })?.message {
                         Text(message).font(.system(size: 11)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
@@ -507,7 +507,7 @@ private struct ClaudeSide: View {
                         .disabled(service.accountBusy || strategy.config.accounts.count >= RelayRules.limit)
                     }
                 }
-                if !strategy.config.enabled {
+                if !strategy.config.enabled.claude {
                     Text("自动接力现在关着。").font(.system(size: 11)).foregroundStyle(Palette.ink3)
                 }
                 if let desk {

@@ -39,10 +39,10 @@ struct AccountSheetView: View {
                 if let account = account(id) { RenameSheet(account: account, close: close) }
             case .history(let id):
                 ResetHistoryView(accountID: id)
-            case .strategyStart:
-                StrategyStartSheet(close: close)
-            case .strategyStop:
-                StrategyStopSheet(close: close)
+            case .strategyStart(let provider):
+                StrategyStartSheet(provider: provider, close: close)
+            case .strategyStop(let provider):
+                StrategyStopSheet(provider: provider, close: close)
             case .desktopConnection:
                 CodexConnectSheet(close: close)
             }
@@ -531,17 +531,20 @@ struct RenameSheet: View {
 
 // MARK: 开启自动接力
 
-// Turning the rules on lets AuthBaton switch accounts and spend reset cards by itself: what that means for the
-// rules saved now, one numbered point each. The switch is one for Codex and Claude alike.
+// Turning one tool's rules on lets AuthBaton switch its accounts and spend their reset cards by itself: what that
+// means for the rules saved now, one numbered point each. Codex and Claude each have their own switch.
 struct StrategyStartSheet: View {
     @EnvironmentObject private var service: ServiceController
+    let provider: String
     let close: () -> Void
 
     var body: some View {
         let directory = service.directory
+        let tool = { (id: String) in directory?.accounts.first { $0.id == id }?.provider }
         let rules = (directory?.strategy?.config.accounts ?? []).filter { rule in directory?.accounts.contains { $0.id == rule.id } == true }
-        let points = RelayRules.confirmation(rules) { id in directory?.accounts.first { $0.id == id }?.provider }
-        SheetScaffold(title: "开启自动接力？", lead: "Codex 和 Claude 共用这个开关，随时可关。") {
+        let points = RelayRules.confirmation(rules.filter { tool($0.id) == provider }, tool: tool)
+        let name = provider == "codex" ? "Codex" : "Claude"
+        SheetScaffold(title: "开启 \(name) 自动接力？", lead: "只对 \(name) 账号生效，随时可关。") {
             VStack(alignment: .leading, spacing: 9) {
                 ForEach(Array(points.enumerated()), id: \.offset) { offset, point in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -559,7 +562,7 @@ struct StrategyStartSheet: View {
             Button("暂不开启", action: close).buttonStyle(.pill(.secondary, height: 27)).keyboardShortcut(.cancelAction)
             Button(service.accountBusy ? "正在开启…" : "确认并开启") {
                 guard var config = directory?.strategy?.config else { return }
-                config.enabled = true
+                config.enabled.set(provider, true)
                 config.accounts = rules
                 Task { await submit(service, "accounts.strategy", LoginParams(confirm: true, strategy: config.input), close: close) }
             }
@@ -573,12 +576,15 @@ struct StrategyStartSheet: View {
 
 struct StrategyStopSheet: View {
     @EnvironmentObject private var service: ServiceController
+    let provider: String
     let close: () -> Void
 
     var body: some View {
-        let running = service.directory?.strategy?.run != nil
-        SheetScaffold(title: running ? "停止这次换号并核对？" : "关闭自动接力？",
-                      lead: running ? "不会再暂停、换号或接续，自动接力也会关闭。" : "见底时不再自动换号，也不再自动用重置卡；规则会保留。") {
+        // A run only ever moves Codex 桌面; turning Claude's relay off leaves it alone.
+        let running = provider == "codex" && service.directory?.strategy?.run != nil
+        let name = provider == "codex" ? "Codex" : "Claude"
+        SheetScaffold(title: running ? "停止这次换号并核对？" : "关闭 \(name) 自动接力？",
+                      lead: running ? "不会再暂停、换号或接续，Codex 自动接力也会关闭。" : "见底时不再自动换号，也不再自动用重置卡；规则会保留。") {
             VStack(alignment: .leading, spacing: 9) {
                 if running {
                     CheckItem(kind: .system, text: "已经提交的操作会收尾。")
@@ -590,7 +596,7 @@ struct StrategyStopSheet: View {
         } actions: {
             Button("取消", action: close).buttonStyle(.pill(.secondary, height: 27)).keyboardShortcut(.cancelAction)
             Button(running ? "停止并核对" : "关闭", role: .destructive) {
-                Task { await submit(service, "accounts.strategy_stop", LoginParams(confirm: true), close: close) }
+                Task { await submit(service, "accounts.strategy_stop", LoginParams(provider: provider, confirm: true), close: close) }
             }
             .buttonStyle(.pill(.destructive, height: 27))
             .disabled(service.accountBusy)

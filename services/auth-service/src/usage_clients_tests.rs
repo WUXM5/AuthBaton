@@ -419,7 +419,7 @@ fn the_seven_day_line_holds_automatic_warmups_back() {
         .unwrap();
     // The line counts as set even with the strategy off.
     manager.db.automation.config = Config {
-        enabled: false,
+        enabled: crate::automation::Enabled::both(false),
         accounts: vec![Rule {
             id: "a".into(),
             order: Order::SwitchFirst,
@@ -655,7 +655,7 @@ fn claude_accounts_the_strategy_resets_are_paced_too() {
     let fixture = Fixture::new();
     let mut manager = warmup_manager(&fixture, |_, _, _| panic!("no warm-up planned"));
     manager.db.automation.config = Config {
-        enabled: true,
+        enabled: crate::automation::Enabled::both(true),
         accounts: vec![Rule {
             id: "a".into(),
             order: Order::SwitchFirst,

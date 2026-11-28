@@ -11,7 +11,7 @@ impl Accounts {
         confirmed: bool,
     ) -> Result<()> {
         config.validate()?;
-        if config.enabled && !confirmed {
+        if config.enabled.any() && !confirmed {
             return Err("请确认允许按规则暂停桌面任务、切换账号及用掉已开启账号的重置卡");
         }
         self.ensure_idle()?;
@@ -31,15 +31,22 @@ impl Accounts {
         self.automation.next_check = 0;
         self.save()
     }
-    pub fn stop_strategy(&mut self, confirmed: bool) -> Result<()> {
+    /// Turns one tool's relay off. A run only ever moves Codex 桌面, so only Codex's stops it.
+    pub fn stop_strategy(&mut self, provider: &str, confirmed: bool) -> Result<()> {
         if !confirmed {
             return Err("请确认停止自动策略；已经暂停的会话可能需要在桌面手动继续");
         }
-        self.db.automation.config.enabled = false;
-        if let Some(run) = &mut self.db.automation.run {
+        self.db.automation.config.enabled.set(provider, false)?;
+        let run = self.db.automation.run.as_mut().filter(|_| provider == "codex");
+        self.db.automation.last_message = if let Some(run) = run {
             run.cancel_requested = true;
-        }
-        self.db.automation.last_message = "正在停止自动流程；不会发送新的暂停或接续指令".into();
+            "正在停止自动流程；不会发送新的暂停或接续指令".into()
+        } else {
+            format!(
+                "{} 的自动接力已关闭；规则保留",
+                if provider == "codex" { "Codex" } else { "Claude" }
+            )
+        };
         self.automation.message.clear();
         self.save()
     }
@@ -66,7 +73,7 @@ impl Accounts {
         self.db.automation.retired_batch = Some(run.id.clone());
         self.release_unused_switch_latch();
         self.db.automation.run = None;
-        self.db.automation.config.enabled = false;
+        self.db.automation.config.enabled.codex = false;
         self.db.automation.last_message =
             "已按确认清除自动流程记录；会话请自行核对，认证切换恢复记录仍保留".into();
         self.automation.message.clear();
@@ -76,7 +83,7 @@ impl Accounts {
         let store = &self.db.automation;
         // On and idle, there is nothing to add to "watching N accounts". What the strategy last did stays
         // for ten minutes, as the desktop's last switch does; after that it is no longer news.
-        let stale = store.config.enabled
+        let stale = store.config.enabled.any()
             && store.run.is_none()
             && store
                 .last_at
@@ -269,7 +276,9 @@ impl Accounts {
             .accounts
             .iter()
             .find(|r| r.id == current.id && r.participate)?;
-        (config.enabled && rule.order.switches() && self.strategy_switch_blocker(current).is_none())
+        (config.enabled.on(provider)
+            && rule.order.switches()
+            && self.strategy_switch_blocker(current).is_none())
             .then(|| self.relay_target(current, self.fable_in_use(current)))
             .flatten()
     }
@@ -382,22 +391,41 @@ impl Accounts {
             if let Err(message) = self.advance_automation() {
                 self.automation_attention(message);
             }
-            return;
+            // A Codex run waiting for the person to check holds back only Codex; Claude's relay,
+            // switched on and off on its own, goes on.
+            let waiting = self
+                .db
+                .automation
+                .run
+                .as_ref()
+                .is_some_and(|r| r.phase == Phase::Attention);
+            if !waiting || self.automation.job.is_some() {
+                return;
+            }
         }
-        if !self.db.automation.config.enabled || now() < self.automation.next_check {
+        if !self.db.automation.config.enabled.any() || now() < self.automation.next_check {
             return;
         }
         if self.ensure_idle().is_err() || self.desktop.refresh.is_some() {
             return;
         }
         self.automation.next_check = now() + 5;
+        let enabled = self.db.automation.config.enabled;
+        let run = self.db.automation.run.is_some();
         let ids: Vec<_> = self
             .db
             .automation
             .config
             .accounts
             .iter()
-            .filter(|r| r.participate)
+            .filter(|r| {
+                r.participate
+                    && self.db.accounts.iter().any(|a| {
+                        a.id == r.id
+                            && enabled.on(&a.provider)
+                            && !(run && a.provider == "codex")
+                    })
+            })
             .map(|r| r.id.clone())
             .collect();
         self.automation
@@ -695,7 +723,7 @@ impl Accounts {
         if let Some(run) = &mut self.db.automation.run {
             run.phase = Phase::Attention;
             run.cancel_requested = false;
-            self.db.automation.config.enabled = false;
+            self.db.automation.config.enabled.codex = false;
         }
         self.automation.message = message.into();
         self.db.automation.last_message = message.into();
