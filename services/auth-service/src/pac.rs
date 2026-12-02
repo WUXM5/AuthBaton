@@ -1,5 +1,6 @@
-//! Runs a proxy auto-configuration (PAC) script for one URL with CFNetwork, the engine macOS itself
-//! uses, so the answer is the one the system would give for that URL.
+//! Asks CFNetwork, the engine macOS itself uses, how one URL is routed (by a proxy
+//! auto-configuration (PAC) script, or past a manual proxy by the bypass list), so the answer is
+//! the one the system would give for that URL.
 use crate::platform::Result;
 use std::ffi::c_void;
 use std::ptr::null;
@@ -47,7 +48,26 @@ unsafe extern "C" {
     fn CFNumberGetTypeID() -> usize;
     fn CFStringGetCString(string: CFTypeRef, buffer: *mut u8, size: isize, encoding: u32) -> u8;
     fn CFNumberGetValue(number: CFTypeRef, kind: isize, value: *mut c_void) -> u8;
+    fn CFNumberCreate(alloc: CFTypeRef, kind: isize, value: *const c_void) -> CFTypeRef;
+    fn CFArrayCreate(
+        alloc: CFTypeRef,
+        values: *const CFTypeRef,
+        count: isize,
+        callbacks: *const c_void,
+    ) -> CFTypeRef;
+    fn CFDictionaryCreate(
+        alloc: CFTypeRef,
+        keys: *const CFTypeRef,
+        values: *const CFTypeRef,
+        count: isize,
+        key_callbacks: *const c_void,
+        value_callbacks: *const c_void,
+    ) -> CFTypeRef;
     fn CFRelease(value: CFTypeRef);
+    // Only their addresses are used.
+    static kCFTypeArrayCallBacks: u8;
+    static kCFTypeDictionaryKeyCallBacks: u8;
+    static kCFTypeDictionaryValueCallBacks: u8;
 }
 
 #[link(name = "CFNetwork", kind = "framework")]
@@ -59,11 +79,19 @@ unsafe extern "C" {
     static kCFProxyTypeHTTP: CFTypeRef;
     static kCFProxyTypeHTTPS: CFTypeRef;
     static kCFProxyTypeSOCKS: CFTypeRef;
+    static kCFNetworkProxiesHTTPEnable: CFTypeRef;
+    static kCFNetworkProxiesHTTPProxy: CFTypeRef;
+    static kCFNetworkProxiesHTTPPort: CFTypeRef;
+    static kCFNetworkProxiesHTTPSEnable: CFTypeRef;
+    static kCFNetworkProxiesHTTPSProxy: CFTypeRef;
+    static kCFNetworkProxiesHTTPSPort: CFTypeRef;
+    static kCFNetworkProxiesExceptionsList: CFTypeRef;
     fn CFNetworkCopyProxiesForAutoConfigurationScript(
         script: CFTypeRef,
         url: CFTypeRef,
         error: *mut CFTypeRef,
     ) -> CFTypeRef;
+    fn CFNetworkCopyProxiesForURL(url: CFTypeRef, settings: CFTypeRef) -> CFTypeRef;
 }
 
 /// A Core Foundation object this code created or copied, released on drop.
@@ -126,6 +154,77 @@ pub fn first_route(script: &str, url: &str) -> Result<Route> {
         } else {
             Err(NO_ROUTE)
         }
+    }
+}
+
+/// Whether macOS sends `url` past a manual proxy with these bypass-list entries in its settings;
+/// None when CFNetwork cannot be asked. macOS reads `*` its own way (only as a whole
+/// dot-separated part: `127.*` and `api.*.com` match, `*example.org` matches nothing), so it is
+/// asked rather than imitated.
+pub fn bypassed(entries: &[&str], url: &str) -> Option<bool> {
+    unsafe {
+        let text = |s: &str| {
+            Owned(CFStringCreateWithBytes(
+                null(),
+                s.as_ptr(),
+                s.len() as isize,
+                UTF8,
+                0,
+            ))
+        };
+        let url = Owned(CFURLCreateWithBytes(
+            null(),
+            url.as_ptr(),
+            url.len() as isize,
+            UTF8,
+            null(),
+        ));
+        let entries: Vec<Owned> = entries.iter().map(|entry| text(entry)).collect();
+        // A stand-in proxy: only whether the URL goes past it matters.
+        let host = text("proxy.invalid");
+        let one = 1i64;
+        let one = Owned(CFNumberCreate(null(), SINT64, (&raw const one).cast()));
+        if [&url, &host, &one]
+            .into_iter()
+            .chain(&entries)
+            .any(|value| value.0.is_null())
+        {
+            return None;
+        }
+        let values: Vec<CFTypeRef> = entries.iter().map(|entry| entry.0).collect();
+        let list = Owned(CFArrayCreate(
+            null(),
+            values.as_ptr(),
+            values.len() as isize,
+            (&raw const kCFTypeArrayCallBacks).cast(),
+        ));
+        let keys = [
+            kCFNetworkProxiesHTTPEnable,
+            kCFNetworkProxiesHTTPProxy,
+            kCFNetworkProxiesHTTPPort,
+            kCFNetworkProxiesHTTPSEnable,
+            kCFNetworkProxiesHTTPSProxy,
+            kCFNetworkProxiesHTTPSPort,
+            kCFNetworkProxiesExceptionsList,
+        ];
+        let values = [one.0, host.0, one.0, one.0, host.0, one.0, list.0];
+        let settings = Owned(CFDictionaryCreate(
+            null(),
+            keys.as_ptr(),
+            values.as_ptr(),
+            keys.len() as isize,
+            (&raw const kCFTypeDictionaryKeyCallBacks).cast(),
+            (&raw const kCFTypeDictionaryValueCallBacks).cast(),
+        ));
+        if list.0.is_null() || settings.0.is_null() {
+            return None;
+        }
+        let routes = Owned(CFNetworkCopyProxiesForURL(url.0, settings.0));
+        if routes.0.is_null() || CFArrayGetCount(routes.0) == 0 {
+            return None;
+        }
+        let kind = CFDictionaryGetValue(CFArrayGetValueAtIndex(routes.0, 0), kCFProxyTypeKey);
+        Some(!kind.is_null() && CFEqual(kind, kCFProxyTypeNone) != 0)
     }
 }
 
@@ -208,6 +307,27 @@ mod tests {
         }
         assert_eq!(run("throw new Error(\"x\");", API), Err(FAILED));
         assert_eq!(first_route("syntax error(((", API), Err(FAILED));
+    }
+
+    #[test]
+    fn bypass_entries_match_as_macos_reads_them() {
+        // What CFNetwork answered on macOS 27 (12-02): `*` counts only as a whole part between dots.
+        for (entry, url, direct) in [
+            ("127.*", "https://127.example.com/", true),
+            ("127.*", "https://api.anthropic.com/v1/messages", false),
+            ("10.*", "https://10.1.2.3:8443/", true),
+            ("*.example.*", "https://www.example.org/", true),
+            ("api.*.com", "https://api.anthropic.com/", true),
+            ("API.ANTHROPIC.*", "https://api.anthropic.com/", true),
+            ("*anthropic*", "https://api.anthropic.com/", false),
+            ("*example.org", "https://www.example.org/", false),
+            ("chat*.com", "https://chatgpt.com/", false),
+        ] {
+            assert_eq!(bypassed(&[entry], url), Some(direct), "{entry} {url}");
+        }
+        let both = ["127.*", "api.*.com"];
+        assert_eq!(bypassed(&both, "https://api.anthropic.com/"), Some(true));
+        assert_eq!(bypassed(&both, "https://chatgpt.com/"), Some(false));
     }
 
     #[test]

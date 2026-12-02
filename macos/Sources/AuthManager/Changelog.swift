@@ -21,6 +21,10 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.41.1", month: 12, day: 2, items: [
+            .init(title: "用 FlClash 等代理时也能查额度",
+                  detail: "以前打开这类系统代理后，额度查询、登录检查和续期会发不出去；现在都能正常走代理了。"),
+        ]),
         ReleaseNote(version: "0.41.0", month: 12, day: 2, items: [
             .init(title: "安装前先问你",
                   detail: "新版本先在后台下载好，等你不忙的时候弹窗告诉你改了什么；点「安装并重启应用」几秒就装好，点「退出应用时安装」后 24 小时内不再提醒，期间退出就会装上。"),
