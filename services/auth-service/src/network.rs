@@ -16,7 +16,7 @@ const PROXY_KEYS: [&str; 6] = [
 ];
 
 /// `url` is where the request goes (for an official CLI, its sign-in or main host): a proxy
-/// auto-configuration script decides per URL.
+/// auto-configuration script, and bypass entries curl cannot take, decide per URL.
 fn environment(url: &str) -> Result<Vec<(String, String)>> {
     resolve(
         |key| std::env::var_os(key).map(|v| v.to_string_lossy().into_owned()),
@@ -26,9 +26,11 @@ fn environment(url: &str) -> Result<Vec<(String, String)>> {
                 &["--proxy"],
                 &[],
                 Duration::from_secs(2),
-            )?;
-            String::from_utf8(bytes).map_err(|_| "无法读取系统代理设置")
+            )
+            .map_err(|_| UNREADABLE)?;
+            String::from_utf8(bytes).map_err(|_| UNREADABLE)
         },
+        url,
         |script| pac(script, url),
     )
 }
@@ -57,7 +59,7 @@ fn pac(script: &str, url: &str) -> Result<Vec<(String, String)>> {
     )
     .ok()
     .and_then(|bytes| String::from_utf8(bytes).ok())
-    .ok_or("读不到系统自动代理的 PAC 脚本")?;
+    .ok_or(NO_SCRIPT)?;
     Ok(match crate::pac::first_route(&script, url)? {
         Route::Direct => vec![],
         Route::Http(host, port) => {
@@ -79,6 +81,7 @@ fn pac(script: &str, url: &str) -> Result<Vec<(String, String)>> {
 fn resolve(
     get: impl Fn(&str) -> Option<String>,
     system: impl FnOnce() -> Result<String>,
+    url: &str,
     pac: impl FnOnce(&str) -> Result<Vec<(String, String)>>,
 ) -> Result<Vec<(String, String)>> {
     let explicit: Vec<(String, String)> = PROXY_KEYS
@@ -93,7 +96,7 @@ fn resolve(
     {
         return Ok(explicit);
     }
-    let mut values = parse_system(&system()?, pac)?;
+    let mut values = parse_system(&system()?, url, pac)?;
     if !explicit.is_empty() {
         values.retain(|(key, _)| key != "no_proxy");
     }
@@ -103,10 +106,11 @@ fn resolve(
 
 fn parse_system(
     text: &str,
+    url: &str,
     pac: impl FnOnce(&str) -> Result<Vec<(String, String)>>,
 ) -> Result<Vec<(String, String)>> {
     if !text.trim_start().starts_with("<dictionary> {") {
-        return Err("无法识别系统代理设置");
+        return Err(UNRECOGNIZED);
     }
     let scalar = |key: &str| {
         text.lines().find_map(|line| {
@@ -116,10 +120,10 @@ fn parse_system(
     };
     // macOS runs the script ahead of manual proxies, the bypass list and auto discovery.
     if scalar("ProxyAutoConfigEnable") == Some("1") {
-        return pac(scalar("ProxyAutoConfigURLString").ok_or("系统自动代理没有设置 PAC 脚本地址")?);
+        return pac(scalar("ProxyAutoConfigURLString").ok_or(NO_SCRIPT_URL)?);
     }
     if scalar("ProxyAutoDiscoveryEnable") == Some("1") {
-        return Err("系统开着自动代理发现，暂不支持；请改用 PAC、手动代理或代理环境变量");
+        return Err(DISCOVERY);
     }
     let mut env = vec![];
     for (prefix, key, scheme) in [
@@ -130,13 +134,15 @@ fn parse_system(
         if scalar(&format!("{prefix}Enable")) != Some("1") {
             continue;
         }
-        let host = scalar(&format!("{prefix}Proxy")).ok_or("系统代理缺少地址")?;
+        let host = scalar(&format!("{prefix}Proxy")).ok_or(NO_HOST)?;
         let port = scalar(&format!("{prefix}Port")).and_then(|p| p.parse::<u16>().ok());
         env.push((key.into(), endpoint(scheme, host, port)?));
     }
     // Our requests use public, fully qualified provider hosts. <local> has no effect on them.
     let mut in_exceptions = false;
     let mut exceptions = vec![];
+    // Entries curl's no_proxy cannot take as written, such as `127.*` (FlClash writes those).
+    let mut others = vec![];
     for line in text.lines().map(str::trim) {
         if line == "ExceptionsList : <array> {" {
             in_exceptions = true;
@@ -146,16 +152,22 @@ fn parse_system(
             if value == "<local>" {
                 continue;
             }
-            let value = value.strip_prefix('*').unwrap_or(value);
-            if value.is_empty()
-                || !value
+            let bare = value.strip_prefix('*').unwrap_or(value);
+            if !bare.is_empty()
+                && bare
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b".-:/".contains(&b))
             {
-                return Err("系统代理排除规则暂不支持");
+                exceptions.push(bare);
+            } else {
+                others.push(value);
             }
-            exceptions.push(value);
         }
+    }
+    // macOS reads `*` its own way, so it decides whether those take this URL past the proxy;
+    // ones that do not match it change nothing for it.
+    if !env.is_empty() && !others.is_empty() && crate::pac::bypassed(&others, url).ok_or(BYPASS)? {
+        return Ok(vec![]);
     }
     if !env.is_empty() && !exceptions.is_empty() {
         env.push(("no_proxy".into(), exceptions.join(",")));
@@ -176,9 +188,9 @@ fn endpoint(scheme: &str, host: &str, port: Option<u16>) -> Result<String> {
         {
             host.into()
         }
-        _ => return Err("系统代理地址无效"),
+        _ => return Err(BAD_HOST),
     };
-    let port = port.filter(|p| *p > 0).ok_or("系统代理端口无效")?;
+    let port = port.filter(|p| *p > 0).ok_or(BAD_PORT)?;
     Ok(format!("{scheme}://{host}:{port}"))
 }
 
@@ -202,11 +214,35 @@ pub fn curl(url: &str, args: &[&str], input: &[u8], timeout: Duration) -> Result
 /// A request that provably never left this machine; any other transport failure may have been
 /// received and acted on by the server.
 pub const NOT_SENT: &str = "网络未连通，请求未发出；稍后自动重试";
-/// Proxy settings that no request can use. As with `NOT_SENT`, nothing left this machine.
-pub const PROXY_NOT_SENT: &str =
-    "系统代理用不了（例如读不到 PAC 脚本），请求未发出；代理恢复后自动重试";
+const UNREADABLE: &str = "无法读取系统代理设置";
+const UNRECOGNIZED: &str = "无法识别系统代理设置";
+const NO_SCRIPT_URL: &str = "系统自动代理没有设置 PAC 脚本地址";
+const NO_SCRIPT: &str = "读不到系统自动代理的 PAC 脚本";
+const DISCOVERY: &str = "系统开着自动代理发现，暂不支持；请改用 PAC、手动代理或代理环境变量";
+const NO_HOST: &str = "系统代理缺少地址";
+const BAD_HOST: &str = "系统代理地址无效";
+const BAD_PORT: &str = "系统代理端口无效";
+const BYPASS: &str = "系统代理排除规则暂不支持";
+/// Why the proxy settings cannot carry a request, which is all `environment` fails with. As with
+/// `NOT_SENT`, nothing left this machine.
+const UNUSABLE: [&str; 11] = [
+    UNREADABLE,
+    UNRECOGNIZED,
+    NO_SCRIPT_URL,
+    NO_SCRIPT,
+    DISCOVERY,
+    NO_HOST,
+    BAD_HOST,
+    BAD_PORT,
+    BYPASS,
+    crate::pac::FAILED,
+    crate::pac::NO_ROUTE,
+];
+pub fn proxy_unusable(message: &str) -> bool {
+    UNUSABLE.contains(&message)
+}
 pub fn not_sent(message: &str) -> bool {
-    matches!(message, NOT_SENT | PROXY_NOT_SENT)
+    message == NOT_SENT || proxy_unusable(message)
 }
 
 /// Like `curl`, but keeps the exit status so a caller can classify a failed transfer.
@@ -231,9 +267,9 @@ fn curl_status_with(
     input: &[u8],
     timeout: Duration,
 ) -> Result<(Option<i32>, Vec<u8>)> {
-    // Nothing reaches the network before curl runs, so unusable proxy settings or a curl that
-    // cannot launch leave the request unsent.
-    let environment = environment.map_err(|_| PROXY_NOT_SENT)?;
+    // Nothing reaches the network before curl runs, so unusable proxy settings (reported as they
+    // are) or a curl that cannot launch leave the request unsent.
+    let environment = environment?;
     crate::platform::pipe_status_with_cancel(curl, args, input, timeout, None, &environment)
         .map_err(|message| {
             if message == crate::platform::SPAWN_FAILED {
@@ -249,20 +285,28 @@ mod tests {
     use super::*;
     const SETTINGS: &str = "<dictionary> {\n HTTPEnable : 1\n HTTPProxy : 127.0.0.1\n HTTPPort : 1082\n HTTPSEnable : 1\n HTTPSProxy : 127.0.0.1\n HTTPSPort : 1082\n SOCKSEnable : 1\n SOCKSProxy : 127.0.0.1\n SOCKSPort : 1082\n ExceptionsList : <array> {\n 0 : localhost\n 1 : *.local\n 2 : 10.0.0.0/8\n 3 : <local>\n }\n}";
 
+    const URL: &str = "https://api.anthropic.com/api/oauth/usage";
+
     fn no_pac(_: &str) -> Result<Vec<(String, String)>> {
         panic!("manual or explicit settings never run a PAC script")
     }
 
     #[test]
     fn gui_without_proxy_environment_uses_current_system_settings() {
-        let env = resolve(|_| None, || Ok(SETTINGS.into()), no_pac).unwrap();
+        let env = resolve(|_| None, || Ok(SETTINGS.into()), URL, no_pac).unwrap();
         assert!(env.contains(&("https_proxy".into(), "http://127.0.0.1:1082".into())));
         assert!(env.contains(&("all_proxy".into(), "socks5h://127.0.0.1:1082".into())));
         assert!(env.contains(&("no_proxy".into(), "localhost,.local,10.0.0.0/8".into())));
-        let changed = resolve(|_| None, || Ok(SETTINGS.replace("1082", "12345")), no_pac).unwrap();
+        let changed = resolve(
+            |_| None,
+            || Ok(SETTINGS.replace("1082", "12345")),
+            URL,
+            no_pac,
+        )
+        .unwrap();
         assert!(changed.contains(&("https_proxy".into(), "http://127.0.0.1:12345".into())));
         assert!(
-            resolve(|_| None, || Ok("<dictionary> {\n}".into()), no_pac)
+            resolve(|_| None, || Ok("<dictionary> {\n}".into()), URL, no_pac)
                 .unwrap()
                 .is_empty()
         );
@@ -273,7 +317,13 @@ mod tests {
         let own = |key: &'static str| move |k: &str| (k == key).then(|| format!("own-{k}"));
         for key in PROXY_KEYS {
             assert_eq!(
-                resolve(own(key), || panic!("must not read system settings"), no_pac).unwrap(),
+                resolve(
+                    own(key),
+                    || panic!("must not read system settings"),
+                    URL,
+                    no_pac
+                )
+                .unwrap(),
                 vec![(key.to_string(), format!("own-{key}"))]
             );
         }
@@ -282,12 +332,13 @@ mod tests {
             resolve(
                 |k| (k == "https_proxy").then(String::new),
                 || panic!(),
+                URL,
                 no_pac
             )
             .unwrap(),
             vec![("https_proxy".to_string(), String::new())]
         );
-        let env = resolve(own("NO_PROXY"), || Ok(SETTINGS.into()), no_pac).unwrap();
+        let env = resolve(own("NO_PROXY"), || Ok(SETTINGS.into()), URL, no_pac).unwrap();
         assert!(!env.iter().any(|(key, _)| key == "no_proxy"));
         assert!(env.contains(&("NO_PROXY".into(), "own-NO_PROXY".into())));
         assert!(env.contains(&("https_proxy".into(), "http://127.0.0.1:1082".into())));
@@ -297,22 +348,21 @@ mod tests {
     fn a_request_that_never_started_is_classified_as_not_sent() {
         let unusable = parse_system(
             &SETTINGS.replace("HTTPEnable : 1", "ProxyAutoDiscoveryEnable : 1"),
+            URL,
             no_pac,
         );
         let args = ["--version"];
         let curl = Path::new("/usr/bin/curl");
         assert_eq!(
             curl_status_with(unusable, curl, &args, b"", Duration::from_secs(5)),
-            Err(PROXY_NOT_SENT)
+            Err(DISCOVERY)
         );
         let missing = Path::new("/nonexistent/authmanager-curl");
         assert_eq!(
             curl_status_with(Ok(vec![]), missing, &args, b"", Duration::from_secs(5)),
             Err(NOT_SENT)
         );
-        assert!(
-            not_sent(PROXY_NOT_SENT) && not_sent(NOT_SENT) && !not_sent("网络中断，未收到回应")
-        );
+        assert!(not_sent(DISCOVERY) && not_sent(NOT_SENT) && !not_sent("网络中断，未收到回应"));
     }
 
     #[test]
@@ -325,10 +375,43 @@ mod tests {
             SETTINGS.replace("HTTPEnable : 1", "ProxyAutoConfigEnable : 1"),
             SETTINGS.replace("HTTPEnable : 1", "ProxyAutoDiscoveryEnable : 1"),
         ] {
-            assert!(parse_system(&value, no_pac).is_err());
+            let error = parse_system(&value, URL, no_pac).unwrap_err();
+            // The real reason reaches the account, and still counts as never sent.
+            assert!(not_sent(error), "{error}");
         }
-        let env = parse_system(&SETTINGS.replace("127.0.0.1", "::1"), no_pac).unwrap();
+        let env = parse_system(&SETTINGS.replace("127.0.0.1", "::1"), URL, no_pac).unwrap();
         assert!(env.contains(&("https_proxy".into(), "http://[::1]:1082".into())));
+    }
+
+    #[test]
+    fn bypass_entries_curl_cannot_take_are_decided_by_macos_for_this_url() {
+        // FlClash writes `127.*`-style entries; they used to stop every request.
+        let flclash = SETTINGS.replace(
+            " 2 : 10.0.0.0/8\n 3 : <local>\n",
+            " 2 : 127.*\n 3 : 10.*\n 4 : 192.168.*\n 5 : *zhihu.com\n",
+        );
+        let env = parse_system(&flclash, URL, no_pac).unwrap();
+        assert!(env.contains(&("https_proxy".into(), "http://127.0.0.1:1082".into())));
+        assert!(env.contains(&("no_proxy".into(), "localhost,.local,zhihu.com".into())));
+        // One that takes this host past the proxy, as macOS reads it, sends the request direct.
+        let own = SETTINGS.replace(" 3 : <local>\n", " 3 : api.*.com\n");
+        assert_eq!(parse_system(&own, URL, no_pac), Ok(vec![]));
+        let other = "https://chatgpt.com/backend-api/wham/usage";
+        assert!(
+            parse_system(&own, other, no_pac)
+                .unwrap()
+                .contains(&("https_proxy".into(), "http://127.0.0.1:1082".into()))
+        );
+        // Ones macOS never matches here change nothing and are not handed to curl.
+        let odd = SETTINGS.replace(
+            " 3 : <local>\n",
+            " 3 : *anthropic*\n 4 : under_score.test\n",
+        );
+        let env = parse_system(&odd, URL, no_pac).unwrap();
+        assert!(env.contains(&("no_proxy".into(), "localhost,.local,10.0.0.0/8".into())));
+        // Without a proxy there is nothing to go past.
+        let off = flclash.replace("Enable : 1", "Enable : 0");
+        assert_eq!(parse_system(&off, URL, no_pac), Ok(vec![]));
     }
 
     #[test]
@@ -344,6 +427,7 @@ mod tests {
         let env = resolve(
             |_| None,
             || Ok(pac.clone()),
+            URL,
             |script| {
                 assert_eq!(script, "http://127.0.0.1:10000/pac");
                 Ok(routed.clone())
@@ -352,17 +436,22 @@ mod tests {
         assert_eq!(env, Ok(routed));
         // DIRECT from the script means no proxy at all, not the manual one.
         assert_eq!(
-            resolve(|_| None, || Ok(pac.clone()), |_| Ok(vec![])),
+            resolve(|_| None, || Ok(pac.clone()), URL, |_| Ok(vec![])),
             Ok(vec![])
         );
         // A script that gives nothing usable leaves the request unsent rather than direct.
-        let failed = resolve(|_| None, || Ok(pac.clone()), |_| Err(crate::pac::NO_ROUTE));
+        let failed = resolve(
+            |_| None,
+            || Ok(pac.clone()),
+            URL,
+            |_| Err(crate::pac::NO_ROUTE),
+        );
         assert_eq!(failed, Err(crate::pac::NO_ROUTE));
         let unset = pac.replace(
             " ProxyAutoConfigURLString : http://127.0.0.1:10000/pac\n",
             "",
         );
-        assert!(parse_system(&unset, no_pac).is_err());
+        assert!(parse_system(&unset, URL, no_pac).is_err());
     }
 
     #[test]

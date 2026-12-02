@@ -377,7 +377,7 @@ fn a_renewal_blocked_by_proxy_settings_counts_as_unsent() {
         _: bool,
     ) -> Result<(u16, Value)> {
         assert!(url.ends_with("/v1/oauth/token"));
-        Err(crate::network::PROXY_NOT_SENT)
+        Err(crate::pac::NO_ROUTE)
     }
     let fixture = Fixture::new();
     let native = fixture.native();
@@ -403,7 +403,7 @@ fn a_renewal_blocked_by_proxy_settings_counts_as_unsent() {
     }
     .run();
     assert_eq!(out.state, "retry");
-    assert_eq!(out.message, crate::network::PROXY_NOT_SENT);
+    assert_eq!(out.message, crate::pac::NO_ROUTE);
     assert!(
         fixture
             .platform
