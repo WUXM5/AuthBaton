@@ -148,6 +148,7 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
         pinned = true
         popover.behavior = .transient
         show()
+        AppUpdater.shared.personHere()
     }
 
     func popoverDidClose(_ notification: Notification) {

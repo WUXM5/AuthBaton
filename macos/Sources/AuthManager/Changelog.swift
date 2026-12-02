@@ -21,6 +21,12 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.41.0", month: 12, day: 2, items: [
+            .init(title: "安装前先问你",
+                  detail: "新版本先在后台下载好，等你不忙的时候弹窗告诉你改了什么；点「安装并重启应用」几秒就装好，点「退出应用时安装」后 24 小时内不再提醒，期间退出就会装上。"),
+            .init(title: "每小时检查一次更新",
+                  detail: "以前一天查一次，现在新版本发出后一小时内就会开始下载。"),
+        ]),
         ReleaseNote(version: "0.40.1", month: 12, day: 2, items: [
             .init(title: "无感换号插件要更新时会提醒你",
                   detail: "侧栏、菜单栏和 Claude 页都会提醒，点「更新插件」，输一次管理员密码就好。"),
@@ -133,7 +139,8 @@ enum Changelog {
 @MainActor final class ChangelogModel: ObservableObject {
     static let shared = ChangelogModel()
     static let seenKey = "changelog.seen"
-    // "<version>|<unix seconds>", written just before an update installs itself unattended.
+    // "<version>|<unix seconds>", written just before an update installs itself unattended. Only 0.40.0–0.40.1 do that;
+    // later versions ask first (AppUpdater), but the relaunch into them from those two still comes unattended.
     static let quietKey = "changelog.quietRelaunch"
 
     enum Shown: Equatable {
