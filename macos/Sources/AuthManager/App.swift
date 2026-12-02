@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         Task { await ServiceController.shared.refreshQuotaIfNeeded() }
         ChangelogModel.shared.activated()
+        AppUpdater.shared.personHere()
     }
 
     func applicationDidResignActive(_ notification: Notification) {

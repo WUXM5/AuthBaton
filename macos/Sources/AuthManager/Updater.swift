@@ -2,17 +2,27 @@ import AppKit
 import Sparkle
 
 // Sparkle runs only in builds that name a feed: scripts/build.sh writes SUFeedURL when AUTHMANAGER_UPDATE_FEED is set.
-// Updates download on their own and install as soon as AuthBaton is left alone (11-28, 用户「同意方案A」): while one waits
-// for the app to quit, Sparkle resumes it instead of reading the feed, and AuthBaton seldom quits, so releases in a row
-// were installed one by one. Quitting still installs one that has not gone in yet.
+// It looks every hour and downloads a new version on its own. Once one is ready, Sparkle's window asks whether to install
+// it now, at a moment that interrupts nobody (12-02, 用户「不打扰时弹」「第二天再弹」「在弹窗前就先下载好」): within
+// five minutes of launch with AuthBaton in front, after five minutes with no input, or when someone brings AuthBaton to
+// the front or clicks its menu bar item. 「退出应用时安装」 puts that version off for a day; quitting installs a downloaded
+// update whatever was chosen.
 @MainActor
 final class AppUpdater: NSObject, SPUUpdaterDelegate {
     static let shared = AppUpdater()
     static let enabled = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil
+    // "<version>|<unix seconds>": no asking about that version before then.
+    static let remindKey = "update.remindAfter"
+    static let launchGrace: TimeInterval = 300
+    static let awayAfter: TimeInterval = 300
+    static let remindLater: TimeInterval = 86400
 
     private var controller: SPUStandardUpdaterController?
     private var pendingRelaunch: (() -> Void)?
-    private var pendingInstall: (() -> Void)?
+    // Downloaded and waiting to be offered, and whether Sparkle's window is asking now.
+    private var ready: SUAppcastItem?
+    private var asking = false
+    private let launchedAt = Date()
 
     func start() {
         guard Self.enabled, controller == nil else { return }
@@ -23,21 +33,15 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
         controller?.checkForUpdates(nil)
     }
 
+    // Someone came to AuthBaton: its window came to the front, or the menu bar item was clicked.
+    func personHere() {
+        offer(here: true)
+    }
+
     // "Install and Relaunch" quits the app and the service with it. Wait until no login or operation is in flight and
     // no sheet is open: AppKit refuses to quit while a window has a sheet, and Sparkle does not ask a second time.
     private var canRelaunch: Bool {
         ServiceController.shared.canRestart && NSApp.windows.allSatisfy { $0.attachedSheet == nil }
-    }
-
-    // A relaunch on its own cuts nothing short and nobody is looking: no switch, batch, transfer or network change in
-    // flight, and neither the window nor the menu bar panel is open (the menu bar item's own window always is).
-    private var unattended: Bool {
-        guard canRelaunch else { return false }
-        let working = ServiceController.shared.directory.map { d in
-            d.desktop?.busy == true || d.desktop?.action?.pending == true || d.strategy?.busy == true
-                || d.cloud?.busy == true || d.claudeDesktop?.busy == true || d.network?.switching == true
-        } ?? false
-        return !working && !NSApp.windows.contains { $0.isVisible && $0.className != "NSStatusBarWindow" }
     }
 
     func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
@@ -47,12 +51,22 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
         return true
     }
 
-    // A downloaded update goes in once AuthBaton has been left alone for 30 seconds; Sparkle relaunches it.
+    // Downloaded and checked, set to go in on quit; Sparkle alone would wait a week before saying anything. Returning
+    // false ends this session, so that checkForUpdates() can bring up Sparkle's window for it (a held session refuses).
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
-        let waiting = pendingInstall != nil
-        pendingInstall = immediateInstallHandler
-        if !waiting { Task { await installWhenUnattended() } }
-        return true
+        let waiting = ready != nil
+        ready = item
+        if !waiting { Task { await offerWhenCalm() } }
+        return false
+    }
+
+    func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate updateItem: SUAppcastItem, state: SPUUserUpdateState) {
+        asking = false
+        switch choice {
+        case .dismiss: Self.remind(updateItem.versionString, after: Date().addingTimeInterval(Self.remindLater))
+        case .skip: Self.remind(updateItem.versionString, after: .distantFuture)
+        default: break
+        }
     }
 
     private func relaunchWhenIdle() async {
@@ -64,21 +78,34 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
         relaunch?()
     }
 
-    private func installWhenUnattended() async {
-        var quietSince: Date?
-        while let install = pendingInstall {
-            if !unattended {
-                quietSince = nil
-            } else if let since = quietSince, Date().timeIntervalSince(since) >= 30 {
-                // The relaunch is nobody opening AuthBaton: what changed waits for them (12-01).
-                ChangelogModel.markQuietRelaunch(version: ChangelogModel.shared.current)
-                // Sparkle 2.3+ takes it again if the quit is turned down; keep it until the app is gone.
-                install()
-                quietSince = nil
-            } else if quietSince == nil {
-                quietSince = Date()
-            }
-            try? await Task.sleep(for: .seconds(5))
+    private func offerWhenCalm() async {
+        while ready != nil {
+            offer(here: false)
+            try? await Task.sleep(for: .seconds(30))
         }
+    }
+
+    private func offer(here: Bool) {
+        guard let item = ready, !asking, Date() >= Self.remindAfter(item.versionString),
+              let updater = controller?.updater, !updater.sessionInProgress else { return }
+        // Just opened, and still in front: started at login with someone already typing elsewhere does not count.
+        let fresh = NSApp.isActive && Date().timeIntervalSince(launchedAt) < Self.launchGrace
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        guard here || fresh || idle >= Self.awayAfter else { return }
+        asking = true
+        // Sparkle's window opens behind other apps' windows otherwise (the menu bar click, the person away).
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        controller?.checkForUpdates(nil)
+    }
+
+    static func remindAfter(_ version: String) -> Date {
+        guard let mark = UserDefaults.standard.string(forKey: remindKey) else { return .distantPast }
+        let parts = mark.split(separator: "|").map(String.init)
+        guard parts.count == 2, parts[0] == version, let at = Double(parts[1]) else { return .distantPast }
+        return Date(timeIntervalSince1970: at)
+    }
+
+    static func remind(_ version: String, after date: Date) {
+        UserDefaults.standard.set("\(version)|\(date.timeIntervalSince1970)", forKey: remindKey)
     }
 }

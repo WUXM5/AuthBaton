@@ -32,7 +32,8 @@ UPDATE_PLIST=""
 if [ -n "${AUTHMANAGER_UPDATE_FEED:-}" ]; then
   UPDATE_PLIST="<key>SUFeedURL</key><string>$AUTHMANAGER_UPDATE_FEED</string>
 <key>SUEnableAutomaticChecks</key><true/>
-<key>SUAutomaticallyUpdate</key><true/>"
+<key>SUAutomaticallyUpdate</key><true/>
+<key>SUScheduledCheckInterval</key><integer>3600</integer>"
 fi
 # AUTHMANAGER_BUNDLE_ID keeps the bundle ID of an existing install.
 cat > "$APP/Contents/Info.plist" <<PLIST
