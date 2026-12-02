@@ -227,6 +227,8 @@ pub struct DesktopStatus {
     /// names it.
     pub open_account: Option<String>,
     pub open_org: Option<String>,
+    /// AuthManager: Claude runs and its Code tab cannot start a session until Claude is signed in to again.
+    pub code_relogin: bool,
 }
 
 /// Where an account stands for switching Claude to it.
@@ -468,6 +470,7 @@ pub fn overview(ctx: &Ctx) -> Overview {
             signed_in: ov.logins.signed_in.clone(),
             open_account: ov.app.open_account.clone(),
             open_org: ov.app.open_org.clone(),
+            code_relogin: ov.app.code_relogin,
         },
         next_account,
         picks,

@@ -70,6 +70,8 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
             if !unattended {
                 quietSince = nil
             } else if let since = quietSince, Date().timeIntervalSince(since) >= 30 {
+                // The relaunch is nobody opening AuthBaton: what changed waits for them (12-01).
+                ChangelogModel.markQuietRelaunch(version: ChangelogModel.shared.current)
                 // Sparkle 2.3+ takes it again if the quit is turned down; keep it until the app is gone.
                 install()
                 quietSince = nil

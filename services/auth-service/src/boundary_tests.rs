@@ -17,12 +17,18 @@ mod desktop_boundary_tests;
 mod external_boundary_tests;
 #[path = "interrupted_boundary_tests.rs"]
 mod interrupted_boundary_tests;
+#[path = "network_boundary_tests.rs"]
+mod network_boundary_tests;
+#[path = "order_boundary_tests.rs"]
+mod order_boundary_tests;
 #[path = "pi_boundary_tests.rs"]
 mod pi_boundary_tests;
 #[path = "reset_boundary_tests.rs"]
 mod reset_boundary_tests;
 #[path = "usage_clients_tests.rs"]
 mod usage_clients_tests;
+#[path = "warmup_boundary_tests.rs"]
+mod warmup_boundary_tests;
 use crate::login::LoginState;
 use crate::platform::{read_json, write_json};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};

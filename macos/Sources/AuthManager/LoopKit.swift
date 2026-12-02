@@ -149,6 +149,10 @@ enum Glyph: Sendable {
     case chat, code, tray, globe
     // An external source: two links of a chain.
     case link
+    // The administrator password a system install asks for, and taking it back (12-01, 无感换号).
+    case lock, undo
+    // The queue in order of the week resets (⇅), and a switch back it waits to make (↺) (12-01, auto order).
+    case sort, back
 
     fileprivate var data: [String] {
         switch self {
@@ -190,6 +194,10 @@ enum Glyph: Sendable {
         case .tray: ["M3 9h14v5.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", "M3 9l2-4.5h10L17 9", "M7.5 12h5"]
         case .globe: [circle(10, 10, 7.2), "M2.8 10h14.4", "M10 2.8a11 11 0 0 1 0 14.4", "M10 2.8a11 11 0 0 0 0 14.4"]
         case .link: ["M8.1 11.9 11.9 8.1", "M6.6 13.4a3.25 3.25 0 0 1 0-4.6l1.5-1.5a3.25 3.25 0 0 1 4.6 0", "M13.4 6.6a3.25 3.25 0 0 1 0 4.6l-1.5 1.5a3.25 3.25 0 0 1-4.6 0"]
+        case .lock: [rect(4.5, 9, 11, 8.5, 2), "M6.8 9V6.6a3.2 3.2 0 0 1 6.4 0V9"]
+        case .undo: ["M4.5 7.5h7.8a4 4 0 0 1 0 8H8.5", "M7.8 4.2 4.5 7.5l3.3 3.3"]
+        case .sort: ["M7 16V4M4 7l3-3 3 3", "M13 4v12M10 13l3 3 3-3"]
+        case .back: ["M3.5 10a6.5 6.5 0 1 0 2-4.7", "M5 2.5v3.6h3.6"]
         }
     }
 
@@ -197,7 +205,7 @@ enum Glyph: Sendable {
         switch self {
         case .claude: 1.9
         case .plus, .check, .terminal: 1.9
-        case .alert, .refresh: 1.7
+        case .alert, .refresh, .back: 1.7
         default: 1.6
         }
     }

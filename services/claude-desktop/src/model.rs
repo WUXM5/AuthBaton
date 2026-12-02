@@ -290,6 +290,9 @@ pub struct AppState {
     pub open_account: Option<String>,
     /// That account's organization, when Desktop's log names it.
     pub open_org: Option<String>,
+    /// AuthManager: Desktop runs and its Code tab cannot start a session until Claude is signed in to again
+    /// (the server finds its claude.ai sign-in too old); Chat works.
+    pub code_relogin: bool,
 }
 
 impl AppState {

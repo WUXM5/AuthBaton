@@ -1,0 +1,465 @@
+import AppKit
+import SwiftUI
+
+// 更新说明 (12-01, Gemini 稿 PendingGemChangelog): what each version changed, a few plain lines each. The first time
+// someone opens the window after an update it says what is new, once; the panel says so too until it has been seen.
+// The sidebar's version and AuthBaton → 更新记录… show every version again.
+struct ReleaseNote: Identifiable {
+    struct Item: Identifiable {
+        let title: String
+        let detail: String
+        var id: String { title }
+    }
+    let version: String
+    let month: Int
+    let day: Int
+    let items: [Item]
+    var id: String { version }
+    var date: String { "\(month)月\(day)日" }
+}
+
+enum Changelog {
+    // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
+    static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.40.1", month: 12, day: 2, items: [
+            .init(title: "无感换号插件要更新时会提醒你",
+                  detail: "侧栏、菜单栏和 Claude 页都会提醒，点「更新插件」，输一次管理员密码就好。"),
+        ]),
+        ReleaseNote(version: "0.40.0", month: 12, day: 1, items: [
+            .init(title: "Claude 预热默认自动，按你的作息排时间",
+                  detail: "按最近几周你什么时候开始用 Claude，在开工前几小时先开 5 小时窗口，开工后不久就迎来第一次回满。"),
+            .init(title: "多个账号错开预热",
+                  detail: "按自动接力的顺序依次错开，回满时间也错开，不会一起见底、一起干等。"),
+            .init(title: "不会提前动用备用号",
+                  detail: "本周 7 天额度还没开始计时、到了见底线，或连续 3 天没用 Claude，都不发；账号详情里一句话写明为什么是这个时间。"),
+            .init(title: "想固定时间也可以",
+                  detail: "在「每天从几点开始」里选一个整点就行；升级后以前设的时间也会改成自动。"),
+            .init(title: "新增更新说明",
+                  detail: "更新后第一次打开窗口会告诉你这一版改了什么；侧栏左下角的版本号和菜单「更新记录…」随时能再看。"),
+        ]),
+        ReleaseNote(version: "0.39.0", month: 12, day: 1, items: [
+            .init(title: "自动接力优先用快到期的号",
+                  detail: "队列按各号周额度的重置时间自动排，快重置又用不完的排前面，少浪费额度。"),
+            .init(title: "没见底也会换回更急的号",
+                  detail: "排前面的号 5 小时回满后会自动换回来；你拖动过顺序或手动换过号，就按你的顺序保持 10 小时。"),
+            .init(title: "重置卡留到真要用的时候",
+                  detail: "周额度一天内就会自然重置、又有别的号可用时，先换号，不用掉周卡。"),
+            .init(title: "新加 Claude 账号更顺手",
+                  detail: "认出 Claude 桌面登录过的号，一步就能用它登录 Code；Code 无感换号默认勾上，并写明为什么要输系统密码。"),
+            .init(title: "只登了 Claude 桌面时提醒补登 Code",
+                  detail: "还没有 Code 账号，或 Chat 在用的号没补登时，页面、侧栏和菜单栏会提醒，免得额度和换号用不上。"),
+        ]),
+        ReleaseNote(version: "0.38.2", month: 12, day: 1, items: [
+            .init(title: "Claude 桌面要重新登录时直接提醒",
+                  detail: "桌面的 Code 标签因为登录太旧开不了会话时，Claude Chat 卡底部和菜单栏会写明，不用等发消息失败才发现。"),
+            .init(title: "点一下就去重新登录",
+                  detail: "「打开 Claude」把正在运行的 Claude 切到前面，在里面点「重新登录」就好；登录好后，提醒自动消失。"),
+        ]),
+        ReleaseNote(version: "0.38.1", month: 11, day: 29, items: [
+            .init(title: "开机比代理先启动也不会卡住",
+                  detail: "网络或代理一恢复，几秒内就重新检查、查额度。"),
+            .init(title: "Claude 和 Codex 互不拖累",
+                  detail: "一家连不上时只停这一家的后台检查，另一家照常。"),
+            .init(title: "关机打断的检查会自己重来",
+                  detail: "开着自动维护的号开机后自动重查，不用再手动核对。"),
+            .init(title: "队列里的「N 张」可以直接点",
+                  detail: "点了弹出和「用 1 张重置卡」一样的确认框。"),
+        ]),
+        ReleaseNote(version: "0.38.0", month: 11, day: 28, items: [
+            .init(title: "Codex 和 Claude 的自动接力分开开关",
+                  detail: "可以只让 Claude 自动换号、Codex 手动换，反过来也行。"),
+            .init(title: "一边停下不挡另一边",
+                  detail: "Codex 换号停下等你核对时，Claude 的自动接力照常进行。"),
+        ]),
+        ReleaseNote(version: "0.37.3", month: 11, day: 28, items: [
+            .init(title: "更新一次装到最新",
+                  detail: "下载好的更新在 AuthBaton 空闲、窗口和菜单栏面板都关着时自己装上，连着发两版也不用装两轮。"),
+            .init(title: "适配 Codex 26.11 换号",
+                  detail: "Codex 换号时会换一个窗口，现在到新窗口里确认结果，不再误报换号失败。"),
+            .init(title: "Chat 在用的号也写额度",
+                  detail: "Code 和桌面都在用时，队列里能看到 Chat 在用的号还剩多少。"),
+            .init(title: "可以接外部账号来源",
+                  detail: "在「个人云端」页用配对串连上外部凭据中心，里面的账号、额度和重置卡都会显示。"),
+            .init(title: "切网只等 AI 客户端",
+                  detail: "浏览器、curl 等其他程序不再挡着切换网络。"),
+        ]),
+        ReleaseNote(version: "0.36.0", month: 11, day: 26, items: [
+            .init(title: "回满时间写到钟点",
+                  detail: "以前满一天只写整天，现在写「明天 16:00 回满」「周四 16:00 回满」；不到 1 小时照旧倒计时。"),
+            .init(title: "写的时间到了一定已经回满",
+                  detail: "时间都往后取整；鼠标停上去能看还剩多久和完整日期。"),
+        ]),
+        ReleaseNote(version: "0.35.2", month: 11, day: 26, items: [
+            .init(title: "自动接力搬到 Codex 页和 Claude 页",
+                  detail: "「换号与重置」页撤掉了，开关、规则和执行记录都在各页的「自动接力队列」里，拖动就能调顺序。"),
+            .init(title: "在用的号旁边能看到下一个",
+                  detail: "鼠标停上去会弹出卡片，显示额度、重置卡，还能点「提前换」。"),
+            .init(title: "桌面的登录改叫 Chat",
+                  detail: "开着 Code 无感换号时，Claude 桌面自己的登录只给 Chat 和 Cowork 用，界面上就叫 Chat。"),
+            .init(title: "菜单栏跟着你最后看的页面",
+                  detail: "右键可以固定显示 Codex 或 Claude；鼠标停上去弹出面板，点一下钉住。"),
+            .init(title: "个人云端按账号选谁续期",
+                  detail: "每个账号都能选由这台 Mac 还是云端续期，在「…」菜单里切换。"),
+        ]),
+    ]
+
+    // Release versions part by part, "0.40.0" after "0.39.12"; a build number or suffix does not count.
+    static func compare(_ a: String, _ b: String) -> Int {
+        func parts(_ version: String) -> [Int] {
+            let numbers = version.split(separator: ".").prefix(3).map { Int($0.prefix { $0.isNumber }) ?? 0 }
+            return numbers + Array(repeating: 0, count: 3 - numbers.count)
+        }
+        for (x, y) in zip(parts(a), parts(b)) where x != y { return x < y ? -1 : 1 }
+        return 0
+    }
+
+    static func note(_ version: String) -> ReleaseNote? { notes.first { compare($0.version, version) == 0 } }
+
+    // The versions after from, up to and including to, newest first; all up to to when from is unknown.
+    static func between(_ from: String?, _ to: String) -> [ReleaseNote] {
+        notes.filter { note in
+            guard compare(note.version, to) <= 0 else { return false }
+            guard let from else { return compare(note.version, to) == 0 }
+            return compare(note.version, from) > 0
+        }
+    }
+}
+
+// When to show what changed. The version seen last is kept in UserDefaults. It shows when someone opens the window
+// themselves, never in the moment an update relaunches AuthBaton on its own (12-01): the update marks that relaunch,
+// and the window that comes up with it waits for the person to open it or come back to it. It counts as seen only once
+// someone closes it (知道了, Esc, a click outside) or the panel's ×: a window that came up with nobody there (an update
+// from a version that does not mark its relaunch) and closed again shows it next time.
+@MainActor final class ChangelogModel: ObservableObject {
+    static let shared = ChangelogModel()
+    static let seenKey = "changelog.seen"
+    // "<version>|<unix seconds>", written just before an update installs itself unattended.
+    static let quietKey = "changelog.quietRelaunch"
+
+    enum Shown: Equatable {
+        // What changed since from; nil from: someone who had AuthBaton before these notes existed.
+        case update(from: String?)
+        case all
+    }
+
+    var current = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? Changelog.notes[0].version
+    // An update not shown yet, from the version seen before it (nil: an existing user's first notes).
+    struct Pending: Equatable { let from: String? }
+    @Published var pending: Pending?
+    @Published var shown: Shown?
+    // This launch is an update relaunching AuthBaton on its own.
+    var quiet = false
+    // The window is on screen, and whether someone opened it or came back to it.
+    private var windowShown = false
+    private var present = false
+    private var leftSinceLaunch = false
+
+    static func markQuietRelaunch(version: String) {
+        UserDefaults.standard.set("\(version)|\(Date().timeIntervalSince1970)", forKey: quietKey)
+    }
+
+    // At launch, before any window.
+    func launch() {
+        let defaults = UserDefaults.standard
+        if let mark = defaults.string(forKey: Self.quietKey) {
+            defaults.removeObject(forKey: Self.quietKey)
+            let parts = mark.split(separator: "|").map(String.init)
+            // Only a relaunch that installed something counts; a quit that did not happen leaves the old version.
+            if parts.count == 2, parts[0] != current, let at = Double(parts[1]), Date().timeIntervalSince1970 - at < 600 {
+                quiet = true
+                // The window may have come up before this ran.
+                present = false
+            }
+        }
+        if let seen = defaults.string(forKey: Self.seenKey) { settle(from: seen) }
+    }
+
+    // The service's first answer, when no version has been recorded yet: someone who already has accounts or has been
+    // through a guide is getting these notes for the first time; a fresh install only records the version.
+    func firstSight(existing: Bool) {
+        guard UserDefaults.standard.string(forKey: Self.seenKey) == nil, pending == nil else { return }
+        if existing { settle(from: nil) } else { record() }
+    }
+
+    private func settle(from seen: String?) {
+        // The same version installed again, or an older one: nothing to say.
+        if let seen, Changelog.compare(current, seen) <= 0 { return }
+        guard !Changelog.between(seen, current).isEmpty else { record(); return }
+        pending = Pending(from: seen)
+        show()
+    }
+
+    func windowAppeared() {
+        windowShown = true
+        guard !quiet else { return }
+        opened()
+    }
+
+    // What was up goes with the window; not closed by anyone, it is not seen and shows again next time.
+    func windowGone() {
+        windowShown = false
+        present = false
+        shown = nil
+    }
+
+    // Someone opened the window: the menu bar, the Dock, a menu command.
+    func opened() {
+        present = true
+        show()
+    }
+
+    func resigned() { leftSinceLaunch = true }
+
+    // Back to AuthBaton with its window up. The activation that comes with a relaunch does not count.
+    func activated() {
+        guard windowShown, leftSinceLaunch else { return }
+        opened()
+    }
+
+    private func show() {
+        guard present, shown == nil, let pending else { return }
+        shown = .update(from: pending.from)
+    }
+
+    // The panel's line: open what changed now, wherever the window is.
+    func showUpdate() {
+        guard let pending else { return }
+        shown = .update(from: pending.from)
+    }
+
+    func showAll() { shown = .all }
+
+    // Closed by someone (知道了, 关闭, Esc, a click outside): an update not seen yet is seen now, every version included.
+    func close() {
+        shown = nil
+        if pending != nil { record() }
+    }
+
+    // Seen (closed, or the panel's ×): the panel's line goes and it does not show again for this version.
+    func record() {
+        pending = nil
+        let defaults = UserDefaults.standard
+        if let seen = defaults.string(forKey: Self.seenKey), Changelog.compare(current, seen) <= 0 { return }
+        defaults.set(current, forKey: Self.seenKey)
+    }
+}
+
+// MARK: 弹框
+
+// Over the window, centred; Esc, a click outside it and 知道了 close it.
+struct ChangelogOverlay: View {
+    @ObservedObject private var model = ChangelogModel.shared
+
+    var body: some View {
+        if let shown = model.shown {
+            ZStack {
+                Color.black.opacity(0.2)
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.close() }
+                    .accessibilityHidden(true)
+                ChangelogCard(shown: shown, current: model.current, close: { model.close() }, all: { model.showAll() })
+                    .padding(.vertical, 32)
+            }
+            .ignoresSafeArea()
+            .onExitCommand { model.close() }
+        }
+    }
+}
+
+struct ChangelogCard: View {
+    let shown: ChangelogModel.Shown
+    let current: String
+    let close: () -> Void
+    let all: () -> Void
+    // The versions in between start folded; Preview renders draw them open.
+    @State var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 11) {
+                BrandTile(size: 31)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.system(size: 14, weight: .bold)).foregroundStyle(Palette.ink)
+                    if let subtitle { Text(subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).monospacedDigit() }
+                }
+            }
+            .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 14)
+            Rectangle().fill(Palette.divider).frame(height: 1)
+            // Long enough to run past the window, it scrolls; otherwise the card is as tall as what it says.
+            ViewThatFits(in: .vertical) {
+                content
+                ScrollView { content }
+            }
+            Rectangle().fill(Palette.divider).frame(height: 1)
+            HStack(spacing: 9) {
+                if case .update = shown { Button("全部更新记录", action: all).buttonStyle(.pill(.link)) }
+                Spacer(minLength: 0)
+                Button(isUpdate ? "知道了" : "关闭", action: close)
+                    .buttonStyle(.pill(.primary, height: 27))
+                    .keyboardShortcut(.defaultAction)
+                    // Esc.
+                    .background { Button("", action: close).keyboardShortcut(.cancelAction).opacity(0).accessibilityHidden(true) }
+            }
+            .padding(.horizontal, 20).padding(.vertical, 12)
+        }
+        .frame(width: 420)
+        .loopCard(radius: 15, raised: true)
+    }
+
+    private var isUpdate: Bool { if case .update = shown { true } else { false } }
+
+    private var title: String { isUpdate ? "已更新到 \(current)" : "更新记录" }
+
+    private var subtitle: String? {
+        switch shown {
+        case .update(let from):
+            let line = [from.map { "从 \($0) 升级" }, Changelog.note(current)?.date].compactMap { $0 }.joined(separator: " · ")
+            return line.isEmpty ? nil : line
+        case .all:
+            return "当前 v\(current)"
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            switch shown {
+            case .update(let from):
+                let range = Changelog.between(from, current)
+                let main = range.first { Changelog.compare($0.version, current) == 0 }
+                let skipped = range.filter { Changelog.compare($0.version, current) != 0 }
+                if let main { items(main) }
+                if !skipped.isEmpty { skippedBox(skipped, open: expanded || main == nil) }
+            case .all:
+                ForEach(Changelog.notes) { note in
+                    VStack(alignment: .leading, spacing: 10) {
+                        heading(note)
+                        items(note)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 20).padding(.vertical, 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func heading(_ note: ReleaseNote) -> some View {
+        Text("\(note.version) · \(note.date)").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink2).monospacedDigit()
+    }
+
+    private func items(_ note: ReleaseNote) -> some View {
+        VStack(alignment: .leading, spacing: 11) {
+            ForEach(note.items) { item in
+                HStack(alignment: .top, spacing: 9) {
+                    Circle().fill(Palette.brand).frame(width: 5, height: 5).padding(.top, 6)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
+                        Text(item.detail).font(.system(size: 11)).foregroundStyle(Palette.ink2)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    // The versions in between, folded into one line until opened.
+    private func skippedBox(_ notes: [ReleaseNote], open: Bool) -> some View {
+        let names = notes.prefix(3).map(\.version).joined(separator: "、") + (notes.count > 3 ? "…" : "")
+        return VStack(alignment: .leading, spacing: 0) {
+            Button { withAnimation(.easeOut(duration: 0.18)) { expanded.toggle() } } label: {
+                HStack(spacing: 6) {
+                    Text("之前跳过的 \(notes.count) 个版本（\(names)）").font(.system(size: 11)).foregroundStyle(Palette.ink2)
+                        .monospacedDigit().lineLimit(1)
+                    Spacer(minLength: 6)
+                    Text(open ? "收起" : "展开").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.solid)
+                    Icon(.chevronDown, size: 9, color: Palette.solid, weight: 2.4).rotationEffect(.degrees(open ? 180 : 0))
+                }
+                .padding(.horizontal, 12).frame(height: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(notes) { note in
+                        VStack(alignment: .leading, spacing: 10) {
+                            heading(note)
+                            items(note)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 12)
+            }
+        }
+        .loopPanel(radius: 10)
+    }
+}
+
+// MARK: 菜单栏
+
+// After an update, until it has been seen: one brand line in the panel. It opens the window on what changed; × counts as seen.
+struct ChangelogHint: View {
+    @ObservedObject private var model = ChangelogModel.shared
+    let openWindow: () -> Void
+
+    var body: some View {
+        if model.pending != nil {
+            HStack(spacing: 0) {
+                Button {
+                    model.showUpdate()
+                    openWindow()
+                } label: {
+                    HStack(spacing: 8) {
+                        BrandMark(color: Palette.brand).frame(width: 13, height: 13)
+                        Text("已更新到 \(model.current) · 看看变了什么").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.deep)
+                            .monospacedDigit().lineLimit(1)
+                        Spacer(minLength: 4)
+                        Icon(.chevronRight, size: 10, color: Palette.deep, weight: 2.2)
+                    }
+                    .padding(.leading, 10).padding(.trailing, 4).frame(height: 34)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("打开 AuthBaton 看这一版改了什么")
+                Button { model.record() } label: {
+                    Icon(.close, size: 10, color: Palette.ink3, weight: 2).frame(width: 28, height: 34).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("不看了")
+                .accessibilityLabel("不看更新说明")
+            }
+            .background(Palette.wash, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.brand.opacity(0.35), lineWidth: 1))
+            .padding(.top, 9)
+        }
+    }
+}
+
+// MARK: 侧栏
+
+// Bottom left of the sidebar: the version in grey; the pointer on it shows 更新记录 ›, a click shows every version.
+struct VersionLink: View {
+    @ObservedObject private var model = ChangelogModel.shared
+    @State private var hovering = false
+
+    var body: some View {
+        Button { model.showAll() } label: {
+            HStack(spacing: 4) {
+                Text("v\(model.current)").font(.system(size: 11)).foregroundStyle(Palette.ink3).monospacedDigit()
+                Spacer(minLength: 4)
+                if hovering {
+                    Text("更新记录").font(.system(size: 11, weight: .medium)).foregroundStyle(Palette.solid)
+                    Icon(.chevronRight, size: 9, color: Palette.solid, weight: 2.2)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background {
+                if hovering { RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Palette.hover) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("看每一版改了什么")
+        .accessibilityLabel("更新记录，当前 v\(model.current)")
+    }
+}

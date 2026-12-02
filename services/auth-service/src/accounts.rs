@@ -57,6 +57,9 @@ struct Database {
     reset_attempts: Vec<crate::resets::Attempt>,
     #[serde(default)]
     automation: crate::automation::Store,
+    /// The person's use of Claude, for automatic warm-up (DB v11).
+    #[serde(default)]
+    activity: crate::habit::Activity,
 }
 struct Job {
     id: String,
@@ -111,6 +114,7 @@ pub struct Accounts {
     relay_last_fingerprint: String,
     relay_pending_switch: Option<String>,
     network: crate::network_switch::Runtime,
+    netwatch: crate::network_watch::Runtime,
     #[cfg(test)]
     reset_transport: Option<crate::codex_api::Transport>,
     #[cfg(test)]
@@ -152,6 +156,7 @@ impl Accounts {
             hotspot.is_file().then_some(hotspot),
             manager.sources.codex_home.clone(),
         );
+        manager.netwatch = crate::network_watch::Runtime::start();
         Ok(manager)
     }
     fn with_platform(
@@ -162,10 +167,12 @@ impl Accounts {
         platform: Platform,
     ) -> Result<Self> {
         let value = platform.load_db(&root.join("accounts.sqlite3"))?;
+        let mut before_auto_order = false;
+        let mut before_auto_warmup = false;
         let mut db: Database = match value {
             Some(mut value) => {
                 let version = value["version"].as_u64().ok_or("账号数据库格式无效")?;
-                if !(1..=9).contains(&version) {
+                if !(1..=11).contains(&version) {
                     return Err("账号数据库版本不受支持，未覆盖原内容");
                 }
                 if version <= 7
@@ -184,19 +191,35 @@ impl Accounts {
                     let on = enabled.as_bool().ok_or("账号数据库格式无效")?;
                     *enabled = json!({"codex": on, "claude": on});
                 }
+                before_auto_order = version <= 9;
+                before_auto_warmup = version <= 10;
                 serde_json::from_value(value).map_err(|_| "账号数据库格式无效")?
             }
             None => Database {
-                version: 9,
+                version: 11,
                 accounts: vec![],
                 switch: None,
                 desktop: crate::desktop::Config::default(),
                 reset_attempts: vec![],
                 automation: crate::automation::Store::default(),
+                activity: crate::habit::Activity::default(),
             },
         };
-        db.version = 9;
+        db.version = 11;
+        // Use is recorded from the first start that knows it; days before are unknown, not idle.
+        if db.activity.since == 0 {
+            db.activity.since = now();
+        }
         db.automation.config.validate()?;
+        // DB v10 brought auto order, on for Claude: a relay already on is told once, and gets the
+        // shortest stay before its first switch back, so the notice comes first.
+        if before_auto_order {
+            db.automation.order_notice = db.automation.config.enabled.claude;
+            db.automation.last_switch = crate::auto_order::Tools {
+                codex: Some(now()),
+                claude: Some(now()),
+            };
+        }
         // A POST is only possible after its Attempt is durable. Orphan admission, NotSent and
         // NoCredit receipts prove no consumption and must not lock an account's reset indefinitely.
         // A switch latch has no Attempt; it holds until the account's quota recovers.
@@ -263,6 +286,7 @@ impl Accounts {
             relay_last_fingerprint: String::new(),
             relay_pending_switch: None,
             network: crate::network_switch::Runtime::off(),
+            netwatch: crate::network_watch::Runtime::off(),
             #[cfg(test)]
             reset_transport: None,
             #[cfg(test)]
@@ -291,8 +315,17 @@ impl Accounts {
                 account.state = "uncertain".into();
                 account.message = crate::claude::UNCERTAIN.into();
             } else if account.state == "checking" {
-                account.state = "attention".into();
-                account.message = "上次检查被中断，请手动核对后恢复维护".into();
+                // Often a shutdown cutting a check off (the user, 11-29). The check first takes
+                // back a login the CLI renewed in its profile (`codex_leftover`), so one under
+                // automatic maintenance checks again now; otherwise a person starts that check.
+                if account.automatic {
+                    account.state = "retry".into();
+                    account.message = "上次检查被中断，正在重新检查".into();
+                    account.next_check = now();
+                } else {
+                    account.state = "attention".into();
+                    account.message = "上次检查被中断，请手动检查一次".into();
+                }
             }
         }
         // Desktop switches no longer keep a journal (an older version may have left one): the poll
@@ -320,6 +353,10 @@ impl Accounts {
         let mut renamed = false;
         for index in 0..manager.db.accounts.len() {
             renamed |= manager.unmask(index);
+        }
+        if before_auto_warmup {
+            manager.warmup_migrate();
+            renamed = true;
         }
         if renamed {
             // A failed save shows as the storage notice; the names are worked out again next start.
@@ -353,8 +390,9 @@ impl Accounts {
             &self.root.join("accounts.sqlite3"),
             &serde_json::to_value(&self.db).unwrap(),
         );
-        if result.is_err() {
-            self.storage_fault.set(true);
+        match result {
+            Ok(()) => self.warmup.dirty.set(None),
+            Err(_) => self.storage_fault.set(true),
         }
         result
     }
@@ -756,7 +794,7 @@ impl Accounts {
                 failures: 0,
                 quota: vec![],
                 pending_profile: None,
-                warmup: None,
+                warmup: warmup_accounts::new_warmup(&bundle.provider),
                 warmup_off: None,
             }
         };
@@ -857,7 +895,7 @@ impl Accounts {
                 failures: 0,
                 quota: vec![],
                 pending_profile: None,
-                warmup: None,
+                warmup: warmup_accounts::new_warmup(provider),
                 warmup_off: None,
             });
             self.db.accounts.len() - 1
@@ -1633,6 +1671,9 @@ impl Accounts {
         self.tick_claude_desktop_relay();
         self.tick_chrome_sync();
         self.network.tick();
+        for provider in self.netwatch.tick(now()) {
+            self.network_back(provider);
+        }
         self.cloud_tick();
         self.external_tick();
         if self
@@ -1676,6 +1717,9 @@ impl Accounts {
                 due(a, now())
                     && !self.cloud.config.bindings.contains_key(&a.id)
                     && !self.is_external(&a.id)
+                    // Without a way to its provider only a held result is written back: that
+                    // sends nothing.
+                    && (!self.netwatch.down(&a.provider) || self.unsaved.contains_key(&a.id))
             })
             .min_by_key(|a| a.next_check)
             .map(|a| a.id.clone());
@@ -1702,6 +1746,32 @@ impl Accounts {
                 a.message = message.into();
             }
             let _ = self.save();
+        }
+    }
+    /// The way to `provider` is back (the user, 11-29): its renewals and quota that did not get
+    /// through go again now, their back-off cleared, instead of waiting up to an hour. Failures
+    /// with an answer (refused, limited) keep their back-off.
+    fn network_back(&mut self, provider: &str) {
+        let time = now();
+        let mut changed = false;
+        let mut ids = vec![];
+        for a in self
+            .db
+            .accounts
+            .iter_mut()
+            .filter(|a| a.provider == provider)
+        {
+            ids.push(a.id.clone());
+            if a.failures > 0 && unanswered(&a.state) {
+                a.failures = 0;
+                a.next_check = a.next_check.min(time);
+                changed = true;
+            }
+        }
+        self.last_scan = 0;
+        self.quota.network_back(&ids, time);
+        if changed && let Err(message) = self.save() {
+            self.notice = Some(message.into());
         }
     }
     fn finish_job(&mut self) {
@@ -1753,6 +1823,18 @@ impl Accounts {
                         Some(&job.id),
                         "AuthBaton 续期了桌面绑定的账号；桌面下次要令牌时直接给它",
                     );
+                }
+                // The way to its provider (11-29): an answer shows it works; a failure a missing
+                // network explains has it probed.
+                let a = &self.db.accounts[index];
+                if result.online {
+                    self.netwatch.reached(&a.provider, now());
+                } else if unanswered(&a.state) {
+                    self.netwatch.suspect(&a.provider, now());
+                }
+                // Its quota waited for this login; it need not wait out the rest of its interval.
+                if result.online || result.refreshed {
+                    self.quota.renewed(&job.id, now());
                 }
             }
             Ok(JobResult::Observed(bundle, delegated)) => {
@@ -2066,21 +2148,7 @@ impl Accounts {
 
         let mut fallbacks = Vec::new();
         if let Some(active_acct) = &active {
-            let mut ordered_ids: Vec<String> = self
-                .db
-                .automation
-                .config
-                .accounts
-                .iter()
-                .filter(|r| r.participate)
-                .map(|r| r.id.clone())
-                .collect();
-            for a in &self.db.accounts {
-                if a.provider == "claude" && !ordered_ids.contains(&a.id) {
-                    ordered_ids.push(a.id.clone());
-                }
-            }
-            for id in ordered_ids {
+            for id in self.relay_fallback_order() {
                 if id == active_acct.id {
                     continue;
                 }
@@ -2141,6 +2209,7 @@ impl Accounts {
     pub fn mod_report(&mut self, report: crate::claude_mod::Report) -> Value {
         let time = now();
         self.claude_mod.last_report = Some(time);
+        self.warmup_turn(time);
         // Fable use that starts after a quiet spell is looked at at once: the last reading may
         // already have the account's Fable quota at its line, which only counts while in use.
         let fable_started = report.fable() && !self.claude_mod.fable_in_use(time);
@@ -2225,11 +2294,28 @@ impl Accounts {
     }
     fn quota_tick(&mut self) {
         self.quota.poll(now());
+        // The way to each provider, as its quota queries found it (11-29).
+        for (id, state) in self.quota.take_finished() {
+            let Ok(index) = self.index(&id) else {
+                continue;
+            };
+            let provider = &self.db.accounts[index].provider;
+            match state {
+                "ready" => self.netwatch.reached(provider, now()),
+                "retry" => self.netwatch.suspect(provider, now()),
+                _ => {}
+            }
+            if state == "ready" {
+                self.order_sample(&id);
+                self.warmup_observe(&id);
+            }
+        }
         self.warmup_finish();
         let warmup = self.warmup.check_due(now());
         if warmup {
             self.warmup_plan();
         }
+        self.activity_flush();
         // Quota work does not reserve the authentication job or require official clients to exit.
         // Start after our credential commits finish; the network worker receives no store/writer.
         if self.storage_fault.get()
@@ -2246,8 +2332,13 @@ impl Accounts {
         if warmup {
             self.warmup_start();
         }
+        // Without a way to its provider only what a person asked for goes; the probe brings back
+        // the rest.
         if let Some(account) = self.db.accounts.iter().find(|a| {
-            quota_eligible(a) && self.quota_access_ready(a) && self.quota.due(&a.id, now())
+            quota_eligible(a)
+                && self.quota_access_ready(a)
+                && self.quota.due(&a.id, now())
+                && (!self.netwatch.down(&a.provider) || self.quota.requested(&a.id))
         }) {
             let bundle = self.bundle(account);
             let id = account.id.clone();
@@ -2286,6 +2377,8 @@ mod cloud_accounts;
 mod desktop_accounts;
 #[path = "external_accounts.rs"]
 mod external_accounts;
+#[path = "order_accounts.rs"]
+mod order_accounts;
 #[path = "pi_accounts.rs"]
 mod pi_accounts;
 #[path = "reset_accounts.rs"]
@@ -2444,6 +2537,10 @@ fn next_due(metadata: Option<&Metadata>, time: u64) -> u64 {
         .and_then(|m| m.expires_at)
         .map(|t| (time + 1800).min(t.saturating_sub(600).max(time + 30)))
         .unwrap_or(time + 1800)
+}
+/// A check that got no answer, which a missing network explains.
+fn unanswered(state: &str) -> bool {
+    matches!(state, "retry" | "uncertain")
 }
 fn backoff(failures: u32) -> u64 {
     match failures {

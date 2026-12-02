@@ -49,7 +49,7 @@ fn confirmation_durable_intent_and_unknown_result_reuse_one_credit_after_restart
             let journal = read_json(PATH.lock().unwrap().as_ref().unwrap())
                 .unwrap()
                 .unwrap();
-            assert_eq!(journal["version"], 9);
+            assert_eq!(journal["version"], 11);
             assert_eq!(
                 journal["reset_attempts"][0]["request_id"],
                 request_id.as_str()
@@ -168,7 +168,7 @@ fn reset_history_pages_are_read_only_and_legacy_times_are_not_invented() {
         .save_db(&fixture.root.join("accounts.sqlite3"), &old)
         .unwrap();
     let m = fixture.manager();
-    assert_eq!(m.db.version, 9);
+    assert_eq!(m.db.version, 11);
     let before = fs::read(fixture.root.join("accounts.sqlite3")).unwrap();
     let page = m.reset_history(None, None, Some(30)).unwrap();
     assert_eq!(page["entries"].as_array().unwrap().len(), 30);

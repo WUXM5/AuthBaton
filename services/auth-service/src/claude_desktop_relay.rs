@@ -478,7 +478,7 @@ impl Runtime {
                         }
                     }
                     Err(msg) => {
-                        state.last_error = Some(msg);
+                        state.last_error = (msg != ADMIN_CANCELLED).then_some(msg);
                     }
                 }
             }
@@ -786,18 +786,25 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-fn run_osascript_admin(shell_script: &str) -> Result<(), String> {
+// The one line macOS lets an app add under "AuthBaton 想要进行更改。" in its administrator password prompt (12-01).
+const INSTALL_PROMPT: &str = "为 Claude 桌面安装 Code 无感换号插件到系统目录，可随时卸载。";
+const UNINSTALL_PROMPT: &str = "从系统目录卸载 Claude 桌面的 Code 无感换号插件。";
+// 取消 in that prompt changes nothing and is not reported: no error line, no second prompt, 无感换号 stays off (12-01).
+const ADMIN_CANCELLED: &str = "已取消管理员授权，未修改系统文件";
+
+fn run_osascript_admin(shell_script: &str, prompt: &str) -> Result<(), String> {
     let output = Command::new("/usr/bin/osascript")
         .env_clear()
         .args([
             "-e",
             "on run argv",
             "-e",
-            "do shell script (item 1 of argv) with administrator privileges",
+            "do shell script (item 1 of argv) with prompt (item 2 of argv) with administrator privileges",
             "-e",
             "end run",
             "--",
             shell_script,
+            prompt,
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -809,7 +816,7 @@ fn run_osascript_admin(shell_script: &str) -> Result<(), String> {
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     if stderr.contains("User canceled") || stderr.contains("(-128)") {
-        Err("已取消管理员授权，未修改系统文件".to_string())
+        Err(ADMIN_CANCELLED.to_string())
     } else {
         Err("系统目录写入未完成，请重试管理员授权".to_string())
     }
@@ -928,7 +935,7 @@ fn run_admin_install(stage_parent: &Path) -> Result<(), String> {
 
     let staged_mkt = stage_dir.join(MARKETPLACE_NAME);
     let script = build_install_script(MANAGED_DIR, &staged_mkt, &staged_settings, true);
-    run_osascript_admin(&script)
+    run_osascript_admin(&script, INSTALL_PROMPT)
 }
 
 fn run_admin_uninstall(stage_parent: &Path) -> Result<(), String> {
@@ -958,7 +965,7 @@ fn run_admin_uninstall(stage_parent: &Path) -> Result<(), String> {
     };
 
     let script = build_uninstall_script(MANAGED_DIR, staged_settings.as_deref(), true);
-    run_osascript_admin(&script)
+    run_osascript_admin(&script, UNINSTALL_PROMPT)
 }
 
 // ------------------------------------------------------------------------ Local Unix socket broker

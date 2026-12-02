@@ -546,6 +546,8 @@ impl Runtime {
         let failed = operation.as_ref().is_some_and(|o| o.ok == Some(false));
         let attention = if failed {
             Some("上次操作没成功")
+        } else if ov.desktop.code_relogin {
+            Some("Claude 桌面要重新登录")
         } else if restart_needed {
             Some("要重启一次 Claude")
         } else if !ov.symlinked_folders.is_empty() || broken {
@@ -631,6 +633,7 @@ impl Runtime {
         json!({
             "installed": ov.desktop.installed || ov.desktop.data_found,
             "running": ov.desktop.running,
+            "code_relogin": ov.desktop.code_relogin,
             "version": ov.desktop.version,
             "switch_supported": ov.desktop.can_switch,
             "background": ov.sync.background,
@@ -859,6 +862,11 @@ mod tests {
     impl Fixture {
         /// Claude is closed and signed in to Ada, who has two sessions; Bob's list is empty.
         fn new(name: &str) -> Fixture {
+            Fixture::with_claude(name, false)
+        }
+
+        /// The same, with Claude running or not.
+        fn with_claude(name: &str, running: bool) -> Fixture {
             let root = std::env::temp_dir().join(format!(
                 "authmanager-claude-desktop-{name}-{}",
                 std::process::id()
@@ -903,7 +911,7 @@ mod tests {
                 paths,
                 config,
                 FakeDesktop {
-                    running: Some(false),
+                    running: Some(running),
                     active: None,
                 },
                 LogSink::Silent,
@@ -1008,6 +1016,32 @@ mod tests {
                 })
                 .is_err()
         );
+    }
+
+    #[test]
+    fn claude_wanting_a_new_sign_in_is_told_while_it_runs() {
+        use std::io::Write as _;
+        let line = |text: &str| format!("2026-12-01 10:00:00 [info] {text}\n");
+        let stale = line("Cannot start session local_x: OAuthError (session_stale_relogin detail=GET /authorize reports this sign-in as too old)");
+        let mut fixture = Fixture::with_claude("relogin", true);
+        let log = fixture.root.join("logs/main.log");
+        fs::write(&log, &stale).unwrap();
+        let snapshot = fixture.settle();
+        assert_eq!(snapshot["code_relogin"], true);
+        assert_eq!(snapshot["attention"], "Claude 桌面要重新登录");
+        // Signed in again in Claude: the notice and the sidebar's dot go.
+        let dropped = line("[oauth] dropped the stored session_stale_relogin failures: the sessionKey changed or is gone");
+        fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(dropped.as_bytes()).unwrap();
+        fixture.runtime.next_refresh = Instant::now();
+        let snapshot = fixture.settle();
+        assert_eq!(snapshot["code_relogin"], false);
+        assert!(snapshot["attention"].is_null(), "{}", snapshot["attention"]);
+        // Claude closed: nothing is said, whatever its log says.
+        let mut closed = Fixture::new("relogin-closed");
+        fs::write(closed.root.join("logs/main.log"), &stale).unwrap();
+        let snapshot = closed.settle();
+        assert_eq!(snapshot["code_relogin"], false);
+        assert!(snapshot["attention"].is_null());
     }
 
     #[test]

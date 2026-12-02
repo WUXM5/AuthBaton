@@ -557,6 +557,8 @@ struct StrategyStartSheet: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .loopPanel(radius: 10)
+            // With auto order on (12-01, Gemini 稿): the queue may switch back before the account in use is at its line.
+            if directory?.queue(provider)?.on == true { order }
             SheetError()
         } actions: {
             Button("暂不开启", action: close).buttonStyle(.pill(.secondary, height: 27)).keyboardShortcut(.cancelAction)
@@ -568,6 +570,24 @@ struct StrategyStartSheet: View {
             }
             .buttonStyle(.pill(.primary, height: 27)).keyboardShortcut(.defaultAction)
             .disabled(service.accountBusy || directory?.strategy == nil)
+        }
+    }
+}
+
+extension StrategyStartSheet {
+    private var order: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(provider == "codex"
+                 ? "按周额度到期自动排序，快重置且用不完的号排前面。就算当前号还没见底，只要排第 1 的号更紧且满足条件，也会在 Codex 没有任务在跑时换回它，不暂停任何对话。"
+                 : "默认按周额度到期自动排序，快重置且用不完的号排前面。就算当前号还没见底，只要排第 1 的号更紧且满足条件，也会自动换回它。")
+                .font(.system(size: 11.5)).foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 12).padding(.trailing, 10).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Palette.wash.opacity(0.55))
+                .overlay(alignment: .leading) { Rectangle().fill(Palette.brand).frame(width: 3) }
+            Text("手动拖动队列或手动换号后，会按你的顺序保持 10 小时；可在队列标题的排序菜单里随时关闭。")
+                .font(.system(size: 11)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

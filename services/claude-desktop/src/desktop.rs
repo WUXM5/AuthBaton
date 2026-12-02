@@ -11,6 +11,9 @@
 //! What we tell people is open is narrower: the account Desktop signed in to last, with the
 //! organization from the log only when the newest line is about that account.
 //!
+//! AuthManager: the same log also tells when Desktop's Code tab cannot start a session until Claude is
+//! signed in to again ([`RELOGIN`]).
+//!
 //! AuthManager: macOS only; Claude is started with an empty environment (`env_clear`), so
 //! nothing of the service's environment reaches it; [`Watch`] also hears the steps of a switch
 //! after Claude has quit ([`Step`]). A quit waits only for Claude's own processes (not what
@@ -24,6 +27,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -33,6 +37,18 @@ const INIT_MARKER: &str = "[LocalSessionManager] Initialization succeeded";
 /// about 10 MB. A shorter tail can miss the line of the account in use after a few days, and
 /// fall back to an older file's line about another account.
 const TAIL_BYTES: u64 = 12 * 1024 * 1024;
+/// AuthManager: Desktop asks for a Code token with its own claude.ai sign-in, and the server refuses while that
+/// sign-in is too old (`session_stale_relogin`), until the person signs in to Claude again; Chat keeps working.
+/// Every line naming that code says so (`Cannot start session …`, `/authorize not sent …`, `short-circuiting …`,
+/// `restored the stored …` after a restart), except two about Claude's stored refusals: [`RELOGIN_DROPPED`] (signed
+/// in again, or another account) says it is over, and [`RELOGIN_CLEARING`] does not count, as `restored` or
+/// `dropped` always follows it. A new run of Claude ([`APP_START`]) counts as over too: when the sign-in is
+/// still too old Claude writes `restored` within seconds. Risk: the wording of the two lines may change with
+/// Claude's version (7.37 on a colleague's Mac, 6.28 here); the error code and the restart still decide then.
+const RELOGIN: &[u8] = b"session_stale_relogin";
+const RELOGIN_DROPPED: &[u8] = b"dropped the stored session_stale_relogin";
+const RELOGIN_CLEARING: &[u8] = b"clearing latched session_stale_relogin";
+const APP_START: &[u8] = b"Starting app {";
 
 pub fn detect(ctx: &Ctx) -> AppState {
     let running = is_running(ctx);
@@ -78,6 +94,8 @@ pub fn detect(ctx: &Ctx) -> AppState {
             sources.push("Desktop log");
         }
     }
+    // Only while Claude runs: once it has quit there is nothing to sign in to.
+    let code_relogin = running && relogin_logged(ctx);
     let (open_account, open_org) = match open.filter(|_| running) {
         Some((acct, org)) => (Some(acct), org),
         None => (None, None),
@@ -101,6 +119,7 @@ pub fn detect(ctx: &Ctx) -> AppState {
         init_marker,
         open_account,
         open_org,
+        code_relogin,
     }
 }
 
@@ -354,9 +373,12 @@ pub struct InitLine {
     pub at: Option<f64>,
 }
 
-pub fn last_init(ctx: &Ctx) -> Option<InitLine> {
-    let mut files: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&ctx.paths.desktop_logs)
-        .ok()?
+/// Desktop's four newest `main*.log` files, newest first.
+fn log_files(ctx: &Ctx) -> Vec<PathBuf> {
+    let Ok(dir) = fs::read_dir(&ctx.paths.desktop_logs) else {
+        return Vec::new();
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = dir
         .flatten()
         .filter(|e| {
             let n = e.file_name().to_string_lossy().into_owned();
@@ -365,8 +387,12 @@ pub fn last_init(ctx: &Ctx) -> Option<InitLine> {
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    files.into_iter().take(4).map(|(_, path)| path).collect()
+}
+
+pub fn last_init(ctx: &Ctx) -> Option<InitLine> {
     let mut scans = ctx.caches.log_scan.lock().unwrap();
-    for (_, path) in files.into_iter().take(4) {
+    for path in log_files(ctx) {
         let scan = scans.entry(path.clone()).or_default();
         if let Some((acct, org)) = scan_log(&path, scan) {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -374,6 +400,19 @@ pub fn last_init(ctx: &Ctx) -> Option<InitLine> {
         }
     }
     None
+}
+
+/// AuthManager: what the newest decisive line ([`RELOGIN`]) says, from the newest log file that has one.
+fn relogin_logged(ctx: &Ctx) -> bool {
+    let mut scans = ctx.caches.log_scan.lock().unwrap();
+    for path in log_files(ctx) {
+        let scan = scans.entry(path.clone()).or_default();
+        scan_log(&path, scan);
+        if let Some(relogin) = scan.relogin {
+            return relogin;
+        }
+    }
+    false
 }
 
 /// Account and org from the newest "Initialization succeeded" line in Desktop's log.
@@ -397,9 +436,10 @@ fn find_all(hay: &[u8], needle: &[u8]) -> Vec<usize> {
 
 /// Re-read only what was appended since the last call (with some overlap).
 fn scan_log(path: &Path, scan: &mut LogScan) -> Option<(String, String)> {
-    let len = fs::metadata(path).ok()?.len();
-    if len < scan.offset {
-        *scan = LogScan::default(); // rotated or truncated
+    let meta = fs::metadata(path).ok()?;
+    let len = meta.len();
+    if len < scan.offset || meta.ino() != scan.ino {
+        *scan = LogScan { ino: meta.ino(), ..LogScan::default() }; // rotated or truncated
     }
     if scan.offset == 0 {
         scan.offset = len.saturating_sub(TAIL_BYTES);
@@ -420,8 +460,40 @@ fn scan_log(path: &Path, scan: &mut LogScan) -> Option<(String, String)> {
             scan.found_time = line_time(&buf[line..idx]);
         }
     }
+    if let Some(relogin) = relogin_news(&buf, start == 0) {
+        scan.relogin = Some(relogin);
+    }
     scan.offset = start + buf.len() as u64;
     scan.found.clone()
+}
+
+/// AuthManager: what the newest decisive line ([`RELOGIN`]) in `buf` says: `true` sign in to Claude again. A line
+/// that starts before `buf` is left out unless `buf` starts the file: it was read whole before, and here its
+/// start may be cut off (`…the stored session_stale_relogin…` is not the line `dropped` begins).
+fn relogin_news(buf: &[u8], from_start: bool) -> Option<bool> {
+    let mut hits = find_all(buf, RELOGIN);
+    hits.extend(find_all(buf, APP_START));
+    hits.sort_unstable();
+    hits.into_iter().rev().find_map(|idx| {
+        let begin = match buf[..idx].iter().rposition(|b| *b == b'\n') {
+            Some(n) => n + 1,
+            None if from_start => 0,
+            None => return None,
+        };
+        let end = buf[idx..].iter().position(|b| *b == b'\n').map_or(buf.len(), |n| idx + n);
+        let line = &buf[begin..end];
+        if has(line, APP_START) || has(line, RELOGIN_DROPPED) {
+            Some(false)
+        } else if has(line, RELOGIN_CLEARING) {
+            None
+        } else {
+            Some(true)
+        }
+    })
+}
+
+fn has(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
 }
 
 /// The local time a log line starts with, as electron-log writes it (`2026-09-30 11:57:01 …`,
@@ -860,5 +932,142 @@ mod tests {
         // Opening it again fails: that is what is reported.
         let failed = left_as_found(Err(NotReady::StillOpen.into()), || true, || anyhow::bail!("no"));
         assert!(format!("{:#}", failed.unwrap_err()).starts_with("opening Claude again"));
+    }
+
+    /// Lines as Claude writes them to `main.log`.
+    fn log(lines: &[&str]) -> Vec<u8> {
+        lines.iter().map(|l| format!("2026-12-01 10:00:00 [info] {l}\n")).collect::<String>().into_bytes()
+    }
+
+    const STALE: &str =
+        "Cannot start session local_x: OAuthError (session_stale_relogin detail=GET /authorize reports this sign-in as too old)";
+    const RESTORED: &str = "[oauth] restored the stored session_stale_relogin failures: the sessionKey is unchanged, so the person must sign in again";
+    const DROPPED: &str = "[oauth] dropped the stored session_stale_relogin failures: the sessionKey changed or is gone";
+    const CLEARING: &str = "[oauth] clearing latched session_stale_relogin failures";
+    const STARTING: &str = "Starting app {";
+
+    #[test]
+    fn the_newest_decisive_line_says_whether_claude_must_be_signed_in_to_again() {
+        let news = |lines: &[&str]| relogin_news(&log(lines), true);
+        assert_eq!(news(&["started", "[updater] nothing new"]), None);
+        assert_eq!(news(&[STALE]), Some(true));
+        assert_eq!(news(&["[oauth-v2] short-circuiting fresh /authorize on latched session_stale_relogin for cacheKey=acct:x"]), Some(true));
+        assert_eq!(
+            news(&["oauth: /authorize not sent: the server says this sign-in is too old (session_stale_relogin), so the person must sign in again"]),
+            Some(true)
+        );
+        // Signed in again, or to another account. Clearing alone does not count: restored or dropped follows.
+        assert_eq!(news(&[STALE, CLEARING, DROPPED]), Some(false));
+        assert_eq!(news(&[STALE, CLEARING]), Some(true));
+        assert_eq!(news(&[STALE, DROPPED, CLEARING]), Some(false));
+        // A new run of Claude is fine, until Claude restores the refusals it kept.
+        assert_eq!(news(&[STALE, STARTING, "  version: '6.28899.6',", "}"]), Some(false));
+        assert_eq!(news(&[STALE, DROPPED, STARTING, CLEARING, RESTORED]), Some(true));
+    }
+
+    #[test]
+    fn a_line_cut_off_at_the_start_of_a_read_does_not_count() {
+        let whole = log(&[DROPPED]);
+        // The read begins inside the line, after "dropped the ": what is left reads like a refusal.
+        let cut = &whole[whole.windows(6).position(|w| w == b"stored").unwrap()..];
+        assert_eq!(relogin_news(cut, false), None);
+        assert_eq!(relogin_news(&whole, true), Some(false));
+        // Lines that start within the read count.
+        let mut more = cut.to_vec();
+        more.extend(log(&[STALE]));
+        assert_eq!(relogin_news(&more, false), Some(true));
+    }
+
+    /// Claude's log folder, with Claude running or not.
+    struct Logs {
+        _dir: crate::testing::TempDir,
+        ctx: Ctx,
+    }
+
+    impl Logs {
+        fn new(running: bool) -> Logs {
+            let dir = crate::testing::tempdir().unwrap();
+            let mut paths = crate::paths::Paths::new(dir.path().join("Claude"), dir.path().join("state"));
+            paths.desktop_logs = dir.path().join("Logs");
+            fs::create_dir_all(&paths.desktop_logs).unwrap();
+            let fake = crate::ctx::FakeDesktop { running: Some(running), active: None };
+            let ctx = Ctx::new(paths, crate::config::Config::default(), fake, crate::ctx::LogSink::Silent);
+            Logs { _dir: dir, ctx }
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.ctx.paths.desktop_logs.join(name)
+        }
+
+        /// A whole file, last written `age` seconds ago.
+        fn write(&self, name: &str, content: &[u8], age: u64) {
+            fs::write(self.path(name), content).unwrap();
+            self.touch(name, age);
+        }
+
+        fn touch(&self, name: &str, age: u64) {
+            let file = fs::File::options().write(true).open(self.path(name)).unwrap();
+            file.set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
+        }
+
+        /// What Claude writes to `main.log` now.
+        fn append(&self, text: &[u8]) {
+            use std::io::Write as _;
+            fs::OpenOptions::new().append(true).open(self.path("main.log")).unwrap().write_all(text).unwrap();
+        }
+
+        fn relogin(&self) -> bool {
+            detect(&self.ctx).code_relogin
+        }
+    }
+
+    #[test]
+    fn the_newest_log_with_a_say_decides_and_is_read_as_it_grows() {
+        let logs = Logs::new(true);
+        logs.write("main2.log", &log(&[DROPPED]), 7200);
+        logs.write("main1.log", &log(&[STALE]), 3600);
+        logs.write("main.log", &log(&["started"]), 0);
+        // The newest file says nothing; the next one does, and the older one after it is not asked.
+        assert!(logs.relogin());
+        logs.append(&log(&[CLEARING]));
+        assert!(logs.relogin(), "clearing alone changes nothing");
+        logs.append(&log(&[DROPPED]));
+        assert!(!logs.relogin());
+        logs.append(&log(&[STARTING, CLEARING, RESTORED]));
+        assert!(logs.relogin());
+        // Half a line is read once it is whole.
+        logs.append(b"2026-12-01 10:00:01 [info] [oauth] dropped the stored session_stale_relo");
+        assert!(logs.relogin());
+        logs.append(b"gin failures: the sessionKey changed or is gone\n");
+        assert!(!logs.relogin());
+        logs.append(&log(&[STALE]));
+        assert!(logs.relogin());
+
+        // Nothing is said while Claude is closed.
+        let closed = Logs::new(false);
+        closed.write("main.log", &log(&[STALE]), 0);
+        assert!(!closed.relogin());
+    }
+
+    #[test]
+    fn a_log_claude_rotated_is_read_afresh() {
+        let logs = Logs::new(true);
+        let noise = vec!["[updater] checked for updates, nothing new this time around"; 60];
+        let mut old = log(&[STALE]);
+        old.extend(log(&noise));
+        logs.write("main1.log", &old, 3600);
+        logs.write("main.log", &log(&["started"]), 60);
+        assert!(logs.relogin());
+        // Signed in again early on, then a longer stretch than the old main1.log.
+        logs.append(&log(&[DROPPED]));
+        logs.append(&log(&noise));
+        logs.append(&log(&noise));
+        assert!(!logs.relogin());
+        // Claude starts a new main.log and renames the others: main1.log is another file now.
+        fs::rename(logs.path("main1.log"), logs.path("main2.log")).unwrap();
+        fs::rename(logs.path("main.log"), logs.path("main1.log")).unwrap();
+        logs.touch("main1.log", 30);
+        logs.write("main.log", &log(&["started"]), 0);
+        assert!(!logs.relogin(), "main1.log is the one that was main.log");
     }
 }

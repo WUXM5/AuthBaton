@@ -1,0 +1,856 @@
+//! Auto order (12-01): the queue's ranking in the relay, switching back and each of its thresholds,
+//! the person's hold, the weekly card kept, Codex switching back without pausing, the v10
+//! migration and the burn kept across restarts. Synthetic accounts and readings only.
+use super::*;
+use crate::automation::{Config, Enabled, Order, Rule};
+
+const H: u64 = 3600;
+
+/// Claude accounts, the first signed in; each in the organization given.
+fn claude_accounts(f: &Fixture, m: &mut Accounts, ids: &[(&str, &str)]) {
+    let native = f.native();
+    let mut first = None;
+    for (index, (id, org)) in ids.iter().enumerate() {
+        let mut bundle = claude(id, &format!("SYNTHETIC_REFRESH_{id}"));
+        bundle.credential["expiresAt"] = json!((now() + 3600) * 1000);
+        bundle.identity["organizationUuid"] = json!(org);
+        f.platform.vault_write(id, &bundle.encoded()).unwrap();
+        m.db.accounts.push(account(id, &bundle, index == 0));
+        first.get_or_insert(bundle);
+    }
+    native
+        .initialize(&f.platform, first.as_ref().unwrap())
+        .unwrap();
+    m.native_override = Some(native);
+    m.client_running = |_| true;
+    m.save().unwrap();
+}
+fn rules(ids: &[(&str, Order)]) -> Vec<Rule> {
+    ids.iter()
+        .map(|(id, order)| Rule {
+            id: (*id).into(),
+            order: *order,
+            participate: true,
+            below: 3,
+        })
+        .collect()
+}
+fn relay(m: &mut Accounts, codex: bool, claude: bool, accounts: Vec<Rule>) {
+    m.configure_strategy(
+        Config {
+            enabled: Enabled { codex, claude },
+            accounts,
+        },
+        true,
+    )
+    .unwrap();
+}
+/// A reading taken now: (used percent, hours to reset) of the five-hour and the seven-day window.
+fn read(m: &mut Accounts, id: &str, five: (f64, Option<u64>), week: (f64, Option<u64>)) {
+    let at = |h: Option<u64>| h.map(|h| now() + h * H);
+    m.quota.record_reading(
+        id,
+        (five.0, at(five.1)),
+        (week.0, at(week.1)),
+        None,
+        None,
+        now(),
+    );
+}
+fn tick(m: &mut Accounts) {
+    m.automation.next_check = 0;
+    m.automation.placed_at = 0;
+    m.automation_tick();
+}
+fn signed_in(m: &Accounts, provider: &str) -> String {
+    m.db.accounts
+        .iter()
+        .find(|a| a.provider == provider && a.native)
+        .unwrap()
+        .id
+        .clone()
+}
+fn queue(m: &Accounts, provider: &str) -> Value {
+    m.strategy_snapshot()["queue"][provider].clone()
+}
+
+/// c signed in with most of a far week left; d with 60% left that resets in 20 hours, more than it
+/// can use by then (no slack). Same organization unless d's org says otherwise.
+fn back_case(tweak: impl FnOnce(&Fixture, &mut Accounts)) -> (Fixture, Accounts) {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(&f, &mut m, &[("c", "org-1"), ("d", "org-1")]);
+    relay(
+        &mut m,
+        false,
+        true,
+        rules(&[("c", Order::SwitchOnly), ("d", Order::SwitchOnly)]),
+    );
+    read(&mut m, "c", (10.0, Some(3)), (10.0, Some(150)));
+    read(&mut m, "d", (0.0, None), (40.0, Some(20)));
+    tweak(&f, &mut m);
+    tick(&mut m);
+    (f, m)
+}
+
+#[test]
+fn the_signed_in_account_with_quota_is_switched_back_to_the_pressed_one_and_it_is_recorded() {
+    let (_f, mut m) = back_case(|_, m| {
+        let q = queue(m, "claude");
+        assert_eq!(q["on"], true);
+        let order: Vec<_> = q["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].clone())
+            .collect();
+        assert_eq!(order, ["d", "c"]);
+        assert_eq!(q["accounts"][0]["slack_hours"], 0.0);
+        assert!(
+            q["accounts"][0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("没有富余时间")
+        );
+        assert_eq!(q["switch_back"]["target"], "d");
+        assert!(q["switch_back"]["waiting"].is_null());
+        // c and d share org-1: the page says the cache carries over.
+        assert_eq!(q["switch_back"]["same_org"], true);
+        // The page's next account follows the queue too.
+        assert_eq!(m.strategy_snapshot()["next_claude"], "d");
+    });
+    assert_eq!(signed_in(&m, "claude"), "d");
+    assert!(m.automation.message.contains("换回 d"));
+    // The next look sees the switch: the shortest stay starts and the record is written.
+    tick(&mut m);
+    assert!(
+        m.db.automation
+            .last_switch
+            .claude
+            .is_some_and(|t| t + 5 >= now())
+    );
+    let history = m.reset_history(None, None, None).unwrap();
+    let entry = &history["entries"][0];
+    assert_eq!(entry["outcome"], "switch_back");
+    assert_eq!(entry["account_id"], "d");
+    // Reset times are written on the local clock, as the page writes them.
+    let reset = m
+        .quota
+        .order_reading("d", now())
+        .unwrap()
+        .week
+        .unwrap()
+        .resets_at
+        .unwrap();
+    let at = entry["started_at"].as_u64().unwrap();
+    assert_eq!(
+        entry["message"],
+        format!(
+            "换回 d：{}，还剩 60%",
+            crate::auto_order::when("周额度", reset, at, "重置")
+        )
+    );
+    assert!(!entry["message"].as_str().unwrap().contains("小时后"));
+    assert_eq!(history["total"], 1);
+    // From d, c trails: nothing to switch back to.
+    assert!(queue(&m, "claude")["switch_back"].is_null());
+    assert!(!m.snapshot().to_string().contains("SYNTHETIC_"));
+}
+
+#[test]
+fn each_switch_back_threshold_alone_holds_the_login() {
+    let stays = |m: &Accounts| signed_in(m, "claude") == "c";
+    // Lead: c's own slack 5 hours behind d's is not enough; 6 is.
+    let (_f, m) = back_case(|_, m| read(m, "c", (10.0, Some(3)), (70.0, Some(19))));
+    assert!(stays(&m) && queue(&m, "claude")["switch_back"].is_null());
+    let (_f, m) = back_case(|_, m| read(m, "c", (10.0, Some(3)), (70.0, Some(20))));
+    assert!(!stays(&m));
+    // Slack, one organization: at most 48 hours.
+    let (_f, m) = back_case(|_, m| read(m, "d", (0.0, None), (40.0, Some(80))));
+    assert!(stays(&m));
+    let (_f, m) = back_case(|_, m| read(m, "d", (0.0, None), (40.0, Some(77))));
+    assert!(!stays(&m));
+    // Across organizations: at most 24 hours.
+    let other_org = |f: &Fixture, m: &mut Accounts, reset: u64| {
+        let mut bundle = claude("d", "SYNTHETIC_REFRESH_d");
+        bundle.credential["expiresAt"] = json!((now() + 3600) * 1000);
+        bundle.identity["organizationUuid"] = json!("org-2");
+        f.platform.vault_write("d", &bundle.encoded()).unwrap();
+        m.db.accounts[1] = account("d", &bundle, false);
+        read(m, "d", (0.0, None), (40.0, Some(reset)));
+    };
+    let (_f, m) = back_case(|f, m| other_org(f, m, 60));
+    assert!(stays(&m));
+    let (_f, m) = back_case(|_, m| read(m, "d", (0.0, None), (40.0, Some(60))));
+    assert!(
+        !stays(&m),
+        "the same 30 hours of slack is close enough within one organization"
+    );
+    let (_f, m) = back_case(|f, m| other_org(f, m, 40));
+    assert!(!stays(&m));
+    // Across organizations the page warns that the cache is rebuilt (seen while it waits out a stay).
+    let (_f, m) = back_case(|f, m| {
+        other_org(f, m, 40);
+        m.db.automation.last_switch.claude = Some(now() - 20 * 60);
+    });
+    assert!(stays(&m));
+    assert_eq!(queue(&m, "claude")["switch_back"]["same_org"], false);
+    // Shortest stay: 30 minutes after any switch.
+    let (_f, m) = back_case(|_, m| m.db.automation.last_switch.claude = Some(now() - 20 * 60));
+    assert!(stays(&m));
+    let back = &queue(&m, "claude")["switch_back"];
+    assert_eq!(back["waiting"], "stay");
+    assert!(
+        back["at"]
+            .as_u64()
+            .is_some_and(|t| t.abs_diff(now() + 10 * 60) <= 5)
+    );
+    let (_f, m) = back_case(|_, m| m.db.automation.last_switch.claude = Some(now() - 31 * 60));
+    assert!(!stays(&m));
+    // Five-hour room: 20 above the target's line, else it waits for the window to refill.
+    let (_f, m) = back_case(|_, m| read(m, "d", (80.0, Some(2)), (40.0, Some(20))));
+    assert!(stays(&m));
+    assert_eq!(queue(&m, "claude")["switch_back"]["waiting"], "refill");
+    let (_f, m) = back_case(|_, m| read(m, "d", (77.0, Some(2)), (40.0, Some(20))));
+    assert!(!stays(&m));
+    // Week room: 3 above the target's line.
+    let (_f, m) = back_case(|_, m| read(m, "d", (0.0, None), (95.0, Some(20))));
+    assert!(stays(&m));
+    let (_f, m) = back_case(|_, m| read(m, "d", (0.0, None), (94.0, Some(20))));
+    assert!(!stays(&m));
+    // A reading older than five minutes decides nothing.
+    let (_f, m) = back_case(|_, m| {
+        m.quota.record_reading(
+            "d",
+            (0.0, None),
+            (40.0, Some(now() + 20 * H)),
+            None,
+            None,
+            now() - 400,
+        )
+    });
+    assert!(stays(&m));
+    assert_eq!(queue(&m, "claude")["switch_back"]["waiting"], "reading");
+    // An account set to only reset is never switched away from.
+    let (_f, m) = back_case(|_, m| m.db.automation.config.accounts[0].order = Order::ResetOnly);
+    assert!(stays(&m) && queue(&m, "claude")["switch_back"].is_null());
+    // Held, auto order off, or the relay off: no switch back.
+    let (_f, m) = back_case(|_, m| m.hold("claude"));
+    assert!(stays(&m) && queue(&m, "claude")["switch_back"].is_null());
+    let (_f, m) = back_case(|_, m| m.auto_order_command("claude", "off").unwrap());
+    assert!(stays(&m));
+    let (_f, m) = back_case(|_, m| m.db.automation.config.enabled.claude = false);
+    assert!(stays(&m));
+}
+
+#[test]
+fn while_fable_is_in_use_a_switch_back_skips_an_account_whose_fable_week_is_low() {
+    let fable = |used: f64| {
+        move |_: &Fixture, m: &mut Accounts| {
+            m.claude_mod.fable_at = Some(now());
+            m.quota.record_reading(
+                "d",
+                (0.0, None),
+                (40.0, Some(now() + 20 * H)),
+                Some(used),
+                None,
+                now(),
+            );
+        }
+    };
+    let (_f, m) = back_case(fable(98.0));
+    assert_eq!(signed_in(&m, "claude"), "c");
+    let (_f, m) = back_case(fable(50.0));
+    assert_eq!(signed_in(&m, "claude"), "d");
+}
+
+#[test]
+fn a_held_queue_keeps_the_persons_order_and_still_switches_at_the_line() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(
+        &f,
+        &mut m,
+        &[("c", "org-1"), ("e", "org-1"), ("d", "org-1")],
+    );
+    let order = rules(&[
+        ("c", Order::SwitchOnly),
+        ("e", Order::SwitchOnly),
+        ("d", Order::SwitchOnly),
+    ]);
+    relay(&mut m, false, true, order.clone());
+    // c is at its line; d's week is pressed, e's is far.
+    read(&mut m, "c", (99.0, Some(3)), (10.0, Some(150)));
+    read(&mut m, "e", (0.0, None), (10.0, Some(150)));
+    read(&mut m, "d", (0.0, None), (40.0, Some(5)));
+    assert_eq!(m.strategy_snapshot()["next_claude"], "d");
+    // A drag holds the person's order; a change that is not a reorder holds nothing.
+    let mut changed = order.clone();
+    changed[1].below = 4;
+    relay(&mut m, false, true, changed);
+    assert!(m.db.automation.hold_until.claude.is_none());
+    relay(
+        &mut m,
+        false,
+        true,
+        rules(&[
+            ("e", Order::SwitchOnly),
+            ("c", Order::SwitchOnly),
+            ("d", Order::SwitchOnly),
+        ]),
+    );
+    let until = m.db.automation.hold_until.claude.unwrap();
+    assert!(until.abs_diff(now() + 10 * H) <= 5);
+    let q = queue(&m, "claude");
+    assert_eq!(q["hold_until"], until);
+    let ids: Vec<_> = q["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].clone())
+        .collect();
+    assert_eq!(ids, ["e", "c", "d"]);
+    // While held an account about to waste its week is named, the signed-in one never.
+    assert_eq!(q["urgent"], json!(["d"]));
+    // Undo puts the order and the hold back as they were.
+    relay(&mut m, false, true, order.clone());
+    m.restore_hold("claude", 0).unwrap();
+    assert!(m.db.automation.hold_until.claude.is_none());
+    assert!(m.restore_hold("claude", now() + 11 * H).is_err());
+    // A drag that lands on the order the person had set still holds: the queue showed another.
+    m.hold_after_drag("claude").unwrap();
+    assert!(m.db.automation.hold_until.claude.is_some());
+    m.restore_hold("claude", 0).unwrap();
+    assert!(m.hold_after_drag("pi").is_err());
+    // Held again: at the line the switch goes by the person's order, to e.
+    m.hold("claude");
+    assert_eq!(m.strategy_snapshot()["next_claude"], "e");
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "e");
+    // Resuming ends the hold now.
+    m.auto_order_command("claude", "resume").unwrap();
+    assert!(queue(&m, "claude")["hold_until"].is_null());
+    tick(&mut m);
+    // Taking the switch back the queue has in view (提前换 to it) is no choice against the queue.
+    assert_eq!(queue(&m, "claude")["switch_back"]["target"], "d");
+    m.activate_by_person("d", true).unwrap();
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "d");
+    assert!(m.db.automation.hold_until.claude.is_none());
+    // Any other switch by hand holds the order, once it has landed.
+    m.activate_by_person("e", true).unwrap();
+    assert!(m.db.automation.hold_until.claude.is_none());
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "e");
+    assert!(m.db.automation.hold_until.claude.is_some());
+    assert!(m.auto_order_command("claude", "sideways").is_err());
+    assert!(m.auto_order_command("pi", "on").is_err());
+}
+
+#[test]
+fn the_queue_marks_accounts_that_moved_in_an_automatic_reorder() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(
+        &f,
+        &mut m,
+        &[("c", "org-1"), ("d", "org-1"), ("e", "org-1")],
+    );
+    relay(
+        &mut m,
+        false,
+        true,
+        rules(&[
+            ("c", Order::SwitchOnly),
+            ("d", Order::SwitchOnly),
+            ("e", Order::SwitchOnly),
+        ]),
+    );
+    m.db.automation.last_switch.claude = Some(now());
+    read(&mut m, "c", (10.0, Some(3)), (10.0, Some(150)));
+    read(&mut m, "d", (0.0, None), (40.0, Some(100)));
+    read(&mut m, "e", (0.0, None), (40.0, Some(120)));
+    tick(&mut m);
+    assert!(queue(&m, "claude")["accounts"][0]["move"].is_null());
+    // e's week now resets first: it moves up past d.
+    read(&mut m, "e", (0.0, None), (40.0, Some(60)));
+    tick(&mut m);
+    let q = queue(&m, "claude");
+    let moves: Vec<_> = q["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["id"].clone(), a["move"].clone()))
+        .collect();
+    assert_eq!(
+        moves,
+        [
+            (json!("e"), json!("up")),
+            (json!("d"), json!("down")),
+            (json!("c"), Value::Null)
+        ]
+    );
+    assert!(q["moved_at"].is_u64());
+}
+
+fn grant(clears: Value, kind: Option<&str>) -> Value {
+    let mut grant = json!({"id":"grant-1","label":"Synthetic","resets_total":1,"resets_left":1,"usable_now":true,
+        "paused":false,"use_requires_limit":false,"ends_at":"2099-01-01T00:00:00Z","clears":clears});
+    if let Some(kind) = kind {
+        grant["type"] = json!(kind);
+    }
+    json!({"cedar_ember":{"eligible":true,"at_limit":true,"next_grant_id":"grant-1","grants":[grant]}})
+}
+
+#[test]
+fn at_the_line_a_card_whose_window_resets_soon_is_kept_and_the_login_moves_instead() {
+    fn no_claim(
+        _: &crate::claude_resets::Access,
+        _: &crate::claude_resets::Request,
+    ) -> Result<(u16, Value)> {
+        panic!("a kept card must not be claimed")
+    }
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(&f, &mut m, &[("c", "org-1"), ("d", "org-1")]);
+    relay(
+        &mut m,
+        false,
+        true,
+        rules(&[("c", Order::ResetFirst), ("d", Order::SwitchOnly)]),
+    );
+    m.claude_reset_transport = Some(no_claim);
+    read(&mut m, "d", (0.0, None), (10.0, Some(150)));
+    let depleted = crate::automation::Observation {
+        remaining: 1.0,
+        checked_at: now(),
+        expires_at: now() + H,
+    };
+    let decide = |m: &mut Accounts, five_reset: u64, week_reset: u64, card: Value| {
+        m.quota.record_reading(
+            "c",
+            (99.0, Some(now() + five_reset)),
+            (50.0, Some(now() + week_reset)),
+            None,
+            Some(&card),
+            now(),
+        );
+        let c = m.db.accounts[0].clone();
+        m.strategy_action(&c, &depleted)
+    };
+    use crate::automation::Action;
+    let full = grant(json!(["five_hour", "seven_day"]), None);
+    let weekly = grant(json!(["seven_day"]), Some("weekly"));
+    let session = grant(json!(["five_hour"]), None);
+    // A full or weekly card with the week resetting within 24 hours is kept; later it is spent.
+    assert_eq!(
+        decide(&mut m, 3 * H, 10 * H, full.clone()),
+        Action::Switch("d".into())
+    );
+    assert_eq!(
+        decide(&mut m, 3 * H, 10 * H, weekly.clone()),
+        Action::Switch("d".into())
+    );
+    assert_eq!(
+        decide(&mut m, 3 * H, 25 * H, full.clone()),
+        Action::Reset("grant-1".into())
+    );
+    // A five-hour card is kept within 30 minutes of the five-hour reset.
+    assert_eq!(
+        decide(&mut m, 20 * 60, 100 * H, session.clone()),
+        Action::Switch("d".into())
+    );
+    assert_eq!(
+        decide(&mut m, 40 * 60, 100 * H, session.clone()),
+        Action::Reset("grant-1".into())
+    );
+    // A card that lapses before the week resets is spent: it would be lost anyway.
+    let mut lapsing = full.clone();
+    lapsing["cedar_ember"]["grants"][0]["ends_at"] =
+        json!(super::desktop_boundary_tests::iso(now() + 5 * H));
+    assert_eq!(
+        decide(&mut m, 3 * H, 10 * H, lapsing),
+        Action::Reset("grant-1".into())
+    );
+    // With nowhere to go the card is spent as before.
+    m.db.automation.config.accounts[1].participate = false;
+    assert_eq!(
+        decide(&mut m, 3 * H, 10 * H, full.clone()),
+        Action::Reset("grant-1".into())
+    );
+    m.db.automation.config.accounts[1].participate = true;
+    // A hold freezes the order, not the card protection; only auto order off spends it.
+    m.hold("claude");
+    assert_eq!(
+        decide(&mut m, 3 * H, 10 * H, full.clone()),
+        Action::Switch("d".into())
+    );
+    m.auto_order_command("claude", "off").unwrap();
+    assert_eq!(
+        decide(&mut m, 3 * H, 10 * H, full.clone()),
+        Action::Reset("grant-1".into())
+    );
+    // Kept for real: the login moves and the record says why.
+    m.auto_order_command("claude", "on").unwrap();
+    decide(&mut m, 3 * H, 18 * H, full);
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "d");
+    assert!(m.db.reset_attempts.is_empty());
+    assert!(m.automation.message.contains("没用完整重置卡"));
+    tick(&mut m);
+    let history = m.reset_history(Some("c"), None, None).unwrap();
+    let entry = &history["entries"][0];
+    assert_eq!(entry["outcome"], "card_kept");
+    let reset = m
+        .quota
+        .order_reading("c", now())
+        .unwrap()
+        .week
+        .unwrap()
+        .resets_at
+        .unwrap();
+    let at = entry["started_at"].as_u64().unwrap();
+    assert_eq!(
+        entry["message"],
+        format!(
+            "没用完整重置卡：{}，换到 d",
+            crate::auto_order::when("周额度", reset, at, "自然重置")
+        )
+    );
+}
+
+#[test]
+fn codex_switches_back_only_while_no_turn_runs_and_pauses_nothing() {
+    let f = Fixture::new();
+    let (mut m, _, _) = super::desktop_boundary_tests::setup(&f);
+    m.desktop.observed(&json!({"target":"synthetic-target","instance":"synthetic-instance","owner":"codex:a:workspace-a","hash":"synthetic","mode":"chatgptAuthTokens","boundOwner":"codex:a:workspace-a"})).unwrap();
+    relay(
+        &mut m,
+        true,
+        false,
+        rules(&[("a", Order::SwitchOnly), ("b", Order::SwitchOnly)]),
+    );
+    // Codex's queue keeps the person's order until they turn auto order on.
+    assert_eq!(queue(&m, "codex")["on"], false);
+    read(&mut m, "a", (10.0, Some(3)), (10.0, Some(150)));
+    read(&mut m, "b", (0.0, None), (40.0, Some(20)));
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "codex"), "a");
+    assert!(queue(&m, "codex")["switch_back"].is_null());
+    m.auto_order_command("codex", "on").unwrap();
+    m.desktop.turns_running = |_| Ok(true);
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "codex"), "a");
+    assert_eq!(queue(&m, "codex")["switch_back"]["waiting"], "codex_tasks");
+    assert!(!f.root.join("desktop-operations").exists());
+    m.desktop.turns_running = |_| Ok(false);
+    // The rollouts are read again a minute after the last look.
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "codex"), "a");
+    m.automation.codex_checked_at -= 60;
+    tick(&mut m);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while let Some(job) = m.desktop.job.as_ref() {
+        assert!(std::time::Instant::now() < deadline);
+        if job.is_finished() {
+            m.desktop_tick();
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    assert_eq!(signed_in(&m, "codex"), "b");
+    let operations = fs::read_to_string(f.root.join("desktop-operations")).unwrap();
+    assert_eq!(
+        operations.lines().collect::<Vec<_>>(),
+        ["preflight", "apply"]
+    );
+    assert!(m.db.automation.run.is_none());
+    tick(&mut m);
+    let history = m.reset_history(None, None, None).unwrap();
+    assert_eq!(history["entries"][0]["outcome"], "switch_back");
+    assert_eq!(history["entries"][0]["provider"], "codex");
+}
+
+#[test]
+fn version_10_turns_claude_auto_order_on_and_tells_an_existing_relay_once() {
+    let f = Fixture::new();
+    let fresh = f.manager();
+    assert_eq!(
+        fresh.db.automation.auto_order,
+        Enabled {
+            codex: false,
+            claude: true
+        }
+    );
+    assert!(!fresh.db.automation.order_notice);
+    for on in [true, false] {
+        let f = Fixture::new();
+        let mut m = f.manager();
+        claude_accounts(&f, &mut m, &[("c", "org-1"), ("d", "org-1")]);
+        relay(
+            &mut m,
+            false,
+            on,
+            rules(&[("c", Order::SwitchOnly), ("d", Order::SwitchOnly)]),
+        );
+        let mut old = serde_json::to_value(&m.db).unwrap();
+        old["version"] = json!(9);
+        let automation = old["automation"].as_object_mut().unwrap();
+        for key in [
+            "auto_order",
+            "hold_until",
+            "last_switch",
+            "order_notice",
+            "rates",
+            "records",
+        ] {
+            assert!(automation.remove(key).is_some(), "{key}");
+        }
+        f.platform
+            .save_db(&f.root.join("accounts.sqlite3"), &old)
+            .unwrap();
+        let mut migrated = f.manager();
+        assert_eq!(migrated.db.version, 11);
+        assert_eq!(
+            migrated.db.automation.auto_order,
+            Enabled {
+                codex: false,
+                claude: true
+            }
+        );
+        assert_eq!(migrated.db.automation.order_notice, on);
+        assert_eq!(queue(&migrated, "claude")["notice"], on);
+        assert_eq!(queue(&migrated, "codex")["notice"], false);
+        // The first switch back waits the shortest stay, so the notice comes first.
+        assert!(
+            migrated
+                .db
+                .automation
+                .last_switch
+                .claude
+                .is_some_and(|t| t + 5 >= now())
+        );
+        migrated.auto_order_command("claude", "dismiss").unwrap();
+        let reopened = f.manager();
+        assert!(!reopened.db.automation.order_notice);
+        assert_eq!(reopened.db.version, 11);
+    }
+    // A database from a later version is refused without being touched.
+    let f = Fixture::new();
+    let m = f.manager();
+    let mut later = serde_json::to_value(&m.db).unwrap();
+    later["version"] = json!(12);
+    f.platform
+        .save_db(&f.root.join("accounts.sqlite3"), &later)
+        .unwrap();
+    assert!(
+        Accounts::with_platform(
+            &f.root,
+            &f.root.join("home"),
+            m.sources.clone(),
+            None,
+            f.platform.clone()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn the_burn_learned_from_readings_survives_a_restart() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(&f, &mut m, &[("c", "org-1")]);
+    let reading = |m: &mut Accounts, at: u64, five: f64, week: f64| {
+        m.quota.record_reading(
+            "c",
+            (five, Some(now() + 3 * H)),
+            (week, Some(now() + 100 * H)),
+            None,
+            None,
+            at,
+        );
+        m.order_sample("c");
+    };
+    reading(&mut m, now() - 600, 10.0, 30.0);
+    reading(&mut m, now() - 300, 30.0, 33.0);
+    // The same reading again teaches nothing more.
+    m.order_sample("c");
+    let rates = m.db.automation.rates["c"].clone();
+    assert_eq!(rates.days.len(), 1);
+    assert_eq!((rates.days[0].five, rates.days[0].week), (20.0, 3.0));
+    assert!(rates.week_reset.is_some());
+    let reopened = f.manager();
+    assert_eq!(reopened.db.automation.rates["c"], rates);
+}
+
+/// Codex accounts a (signed in) and b (pressed), auto order on, for the switch back Codex would plan.
+fn codex_back(a_week_reset: u64) -> Value {
+    let f = Fixture::new();
+    let (mut m, _, _) = super::desktop_boundary_tests::setup(&f);
+    m.desktop.observed(&json!({"target":"synthetic-target","instance":"synthetic-instance","owner":"codex:a:workspace-a","hash":"synthetic","mode":"chatgptAuthTokens","boundOwner":"codex:a:workspace-a"})).unwrap();
+    relay(
+        &mut m,
+        true,
+        false,
+        rules(&[("a", Order::SwitchOnly), ("b", Order::SwitchOnly)]),
+    );
+    m.auto_order_command("codex", "on").unwrap();
+    read(&mut m, "a", (10.0, Some(3)), (70.0, Some(a_week_reset)));
+    read(&mut m, "b", (0.0, None), (40.0, Some(20)));
+    queue(&m, "codex")["switch_back"].clone()
+}
+
+#[test]
+fn codex_switches_back_only_twelve_hours_ahead() {
+    // a's own slack is about 8 hours: enough for Claude's 6, not for Codex's 12.
+    assert!(codex_back(22).is_null());
+    let back = codex_back(26);
+    assert_eq!(back["target"], "b");
+}
+
+#[test]
+fn a_signed_in_account_that_needs_signing_in_is_not_switched_away_from_by_the_queue() {
+    let (_f, m) = back_case(|_, m| m.db.accounts[0].state = "reauth".into());
+    assert_eq!(signed_in(&m, "claude"), "c");
+    assert!(queue(&m, "claude")["switch_back"].is_null());
+}
+
+#[test]
+fn code_seamless_switching_tries_accounts_in_the_relays_order_then_the_rest() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(
+        &f,
+        &mut m,
+        &[
+            ("c", "org-1"),
+            ("d", "org-1"),
+            ("e", "org-1"),
+            ("x", "org-1"),
+        ],
+    );
+    relay(
+        &mut m,
+        false,
+        true,
+        rules(&[
+            ("c", Order::SwitchOnly),
+            ("d", Order::SwitchOnly),
+            ("e", Order::SwitchOnly),
+        ]),
+    );
+    read(&mut m, "c", (10.0, Some(3)), (10.0, Some(150)));
+    read(&mut m, "d", (0.0, None), (40.0, Some(100)));
+    read(&mut m, "e", (0.0, None), (40.0, Some(20)));
+    // x takes no part in the relay: it comes after the queue.
+    assert_eq!(m.relay_fallback_order(), ["e", "d", "c", "x"]);
+    m.hold("claude");
+    assert_eq!(m.relay_fallback_order(), ["c", "d", "e", "x"]);
+}
+
+/// Codex accounts a (signed in) and b, with the desktop connected on a.
+fn codex_pair(f: &Fixture, order: Order) -> Accounts {
+    let (mut m, _, _) = super::desktop_boundary_tests::setup(f);
+    m.desktop.observed(&json!({"target":"synthetic-target","instance":"synthetic-instance","owner":"codex:a:workspace-a","hash":"synthetic","mode":"chatgptAuthTokens","boundOwner":"codex:a:workspace-a"})).unwrap();
+    relay(
+        &mut m,
+        true,
+        false,
+        rules(&[("a", order), ("b", Order::SwitchOnly)]),
+    );
+    m.auto_order_command("codex", "on").unwrap();
+    m
+}
+fn settle_desktop(m: &mut Accounts) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while let Some(job) = m.desktop.job.as_ref() {
+        assert!(std::time::Instant::now() < deadline);
+        if job.is_finished() {
+            m.desktop_tick();
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn a_switch_by_hand_holds_the_queue_only_once_the_switch_lands() {
+    let f = Fixture::new();
+    let mut m = codex_pair(&f, Order::SwitchOnly);
+    // The desktop refuses: the switch never lands, so nothing holds, and the wait runs out.
+    fs::write(f.root.join("fail-preflight"), "busy").unwrap();
+    m.activate_by_person("b", true).unwrap();
+    settle_desktop(&mut m);
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "codex"), "a");
+    assert!(m.db.automation.hold_until.codex.is_none());
+    m.automation.pending_hold.get_mut("codex").unwrap().1 = now();
+    tick(&mut m);
+    assert!(m.automation.pending_hold.is_empty());
+    // Asked again and landed: the hold starts with the switch.
+    fs::remove_file(f.root.join("fail-preflight")).unwrap();
+    m.activate_by_person("b", true).unwrap();
+    assert!(m.db.automation.hold_until.codex.is_none());
+    settle_desktop(&mut m);
+    assert_eq!(signed_in(&m, "codex"), "b");
+    tick(&mut m);
+    assert!(m.db.automation.hold_until.codex.is_some());
+    assert!(m.automation.pending_hold.is_empty());
+}
+
+#[test]
+fn codex_keeps_a_card_only_while_no_turn_runs() {
+    let f = Fixture::new();
+    let mut m = codex_pair(&f, Order::ResetFirst);
+    read(&mut m, "b", (0.0, None), (10.0, Some(150)));
+    let credits = json!({"available_count":1,"credits":[{"id":"credit","reset_type":"codex_rate_limits",
+        "status":"available","expires_at":"2099-01-01T00:00:00Z"}]});
+    m.quota.record_reading(
+        "a",
+        (99.0, Some(now() + 3 * H)),
+        (50.0, Some(now() + 10 * H)),
+        None,
+        Some(&credits),
+        now(),
+    );
+    let depleted = crate::automation::Observation {
+        remaining: 1.0,
+        checked_at: now(),
+        expires_at: now() + H,
+    };
+    use crate::automation::Action;
+    let a = m.db.accounts[0].clone();
+    m.desktop.turns_running = |_| Ok(false);
+    assert_eq!(m.strategy_action(&a, &depleted), Action::Switch("b".into()));
+    // A turn runs: switching would pause it, so the card is spent as before.
+    m.desktop.turns_running = |_| Ok(true);
+    assert_eq!(
+        m.strategy_action(&a, &depleted),
+        Action::Reset("credit".into())
+    );
+}
+
+#[test]
+fn waiting_for_codex_turns_reads_the_rollouts_at_most_once_a_minute() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static READS: AtomicUsize = AtomicUsize::new(0);
+    fn busy(_: &std::path::Path) -> Result<bool> {
+        READS.fetch_add(1, Ordering::SeqCst);
+        Ok(true)
+    }
+    READS.store(0, Ordering::SeqCst);
+    let f = Fixture::new();
+    let mut m = codex_pair(&f, Order::SwitchOnly);
+    read(&mut m, "a", (10.0, Some(3)), (10.0, Some(150)));
+    read(&mut m, "b", (0.0, None), (40.0, Some(20)));
+    m.desktop.turns_running = busy;
+    for _ in 0..3 {
+        tick(&mut m);
+    }
+    assert_eq!(READS.load(Ordering::SeqCst), 1);
+    assert_eq!(queue(&m, "codex")["switch_back"]["waiting"], "codex_tasks");
+    m.automation.codex_checked_at -= 60;
+    tick(&mut m);
+    assert_eq!(READS.load(Ordering::SeqCst), 2);
+    assert_eq!(signed_in(&m, "codex"), "a");
+}

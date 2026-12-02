@@ -6,6 +6,9 @@ import SwiftUI
 struct LoginView: View {
     var account: ManagedAccount? = nil
     var cloudAccountID: String? = nil
+    // A new Claude Code login for an account Claude 桌面 already knows (用 … 登 Code, 12-01): the email to pick in the
+    // browser. The login starts as the sheet opens.
+    var expect: String? = nil
     @EnvironmentObject private var service: ServiceController
     @Environment(\.dismiss) private var dismiss
     @State private var provider: String
@@ -21,9 +24,10 @@ struct LoginView: View {
     @State private var copiedLink: String?
     @State private var manualOpen = false
 
-    init(provider: String, account: ManagedAccount? = nil, cloudAccountID: String? = nil) {
+    init(provider: String, account: ManagedAccount? = nil, cloudAccountID: String? = nil, expect: String? = nil) {
         self.account = account
         self.cloudAccountID = cloudAccountID
+        self.expect = expect
         _provider = State(initialValue: provider)
     }
 
@@ -61,6 +65,11 @@ struct LoginView: View {
         .task(id: importing && adding ? provider : "") {
             if importing && adding { await service.readClientSignIns() }
         }
+        .task {
+            if expect != nil, adding, attempt == nil, !service.loginBusy {
+                await service.startLogin(provider: provider, label: "", accountID: nil, cloudAccountID: nil)
+            }
+        }
         .onChange(of: signInEmail) { _, email in if !importNameTyped { importName = email ?? "" } }
         .onChange(of: provider) { _, _ in importNameTyped = false; importName = signInEmail ?? "" }
         .onChange(of: newAccountLabel) { _, label in if !savedNameTyped { savedName = label ?? "" } }
@@ -83,6 +92,7 @@ struct LoginView: View {
     }
 
     private var title: String {
+        if let expect, adding { return "用 \(expect) 登 Code" }
         if attempt != nil { return "登录 \(name)" }
         if cloudAccountID != nil { return account.map { "更新「\($0.displayName)」的云端登录" } ?? "重新登录并更新云端" }
         if let account { return "重新登录「\(account.displayName)」" }
@@ -93,7 +103,9 @@ struct LoginView: View {
 
     private var intro: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if adding {
+            if adding, let expect {
+                expecting(expect).padding(.top, 15)
+            } else if adding {
                 PillSegments(segments: [.init(value: "codex", title: "Codex", glyph: .codex), .init(value: "claude", title: "Claude Code", glyph: .claude)],
                              selection: provider, select: { provider = $0 }, fill: true)
                     .padding(.top, 15)
@@ -117,7 +129,7 @@ struct LoginView: View {
                 Text("授权完成后，更新这个账号保存的登录；现在的默认登录不变。")
                     .font(.system(size: 12)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true).padding(.top, 15)
             }
-            if importing && adding {
+            if importing && adding && expect == nil {
                 NameField(text: typed($importName, $importNameTyped), note: "默认用登录邮箱，可以改。现在的默认登录不变。")
                     .padding(.top, 14)
             } else if adding {
@@ -130,7 +142,7 @@ struct LoginView: View {
             HStack(spacing: 9) {
                 Spacer()
                 Button("取消") { dismiss() }.buttonStyle(.pill(.secondary, height: 27)).keyboardShortcut(.cancelAction)
-                if importing && adding {
+                if importing && adding && expect == nil {
                     Button(service.accountBusy ? "正在导入…" : "导入") {
                         Task {
                             // A blank name lets the service name the account after its login email.
@@ -163,6 +175,22 @@ struct LoginView: View {
         }
         service.clearLogin()
         dismiss()
+    }
+
+    // The account Claude 桌面 knows, to pick in the browser: Code needs the same person signed in once more.
+    private func expecting(_ email: String) -> some View {
+        HStack(spacing: 10) {
+            Seal(email, style: .inUse, size: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(accountName: email).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                Text("在浏览器里选这个邮箱登录 Claude Code，之后就能查它的额度、加入自动接力。")
+                    .font(.system(size: 11)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .loopPanel(radius: 12)
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: 登录中
@@ -251,6 +279,9 @@ struct LoginView: View {
             Text(attempt.message).font(.system(size: 11)).foregroundStyle(Palette.ink3)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 24).padding(.top, 5)
+            if let expect, adding, attempt.isActive {
+                expecting(expect).padding(.top, 12)
+            }
             if let code = attempt.userCode {
                 VStack(spacing: 7) {
                     Text("在浏览器中输入这个授权码").font(.system(size: 11)).foregroundStyle(Palette.ink3)

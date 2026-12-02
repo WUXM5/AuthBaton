@@ -8,6 +8,7 @@ struct MenuBarPanel: View {
     @ObservedObject private var bar = MenuBarController.shared
     @AppStorage(MenuBarShows.key) private var shows = ""
     @AppStorage(MenuBarShows.lastKey) private var lastPage = ""
+    @AppStorage(ClaudeUse.key) private var claudeUse = "auto"
     let openWindow: () -> Void
     @State private var expanded: String?
     @State private var working = false
@@ -24,6 +25,7 @@ struct MenuBarPanel: View {
             header
             if let directory {
                 rings(directory).padding(.top, 9)
+                ChangelogHint(openWindow: openWindow)
                 issues(directory)
                 ForEach(["codex", "claude"], id: \.self) { provider in
                     switchList(provider, directory: directory)
@@ -163,11 +165,14 @@ struct MenuBarPanel: View {
     // MARK: 要处理
 
     @ViewBuilder private func issues(_ directory: AccountDirectory) -> some View {
-        let issues = directory.issues(dismissed: reminders.dismissed)
+        // While a queue holds the person's order, an account whose week runs out unused counts here too (12-01).
+        let issues = directory.issues(dismissed: reminders.dismissed) + directory.orderIssues
         if !issues.isEmpty {
             Button {
                 if issues.count == 1, let id = issues[0].account, let account = directory.accounts.first(where: { $0.id == id }) {
                     AppNavigation.shared.show(account: account)
+                } else if issues.count == 1, let page = issues[0].page {
+                    AppNavigation.shared.show(page)
                 } else {
                     AppNavigation.shared.show(.accounts)
                 }
@@ -195,8 +200,12 @@ struct MenuBarPanel: View {
     // MARK: 换账号
 
     @ViewBuilder private func switchList(_ provider: String, directory: AccountDirectory) -> some View {
-        // An external source's account is listed only where its mode lets it be switched to here.
-        let others = directory.relay(provider).filter { !$0.native && $0.external?.allowsSwitch != false }
+        // An external source's account is listed only where its mode lets it be switched to here; in the order the queue
+        // goes through them now (12-01), those without a rule last.
+        let order = directory.relayOrder(provider)
+        let others = directory.relay(provider).filter { !$0.native && $0.external?.allowsSwitch != false }.enumerated()
+            .sorted { (order.firstIndex(of: $0.element.id) ?? order.count + $0.offset) < (order.firstIndex(of: $1.element.id) ?? order.count + $1.offset) }
+            .map(\.element)
         // Claude's list moves Claude Code; with 无感换号 the desktop's Code tab follows it (11-22: the window's Code slot).
         let relayOn = directory.claudeDesktop?.codeRelay?.enabled == true
         let title = provider == "claude" ? (relayOn ? "换 Code 账号（无感）" : "换 Claude Code 账号") : "换 \(GlyphTile.name(provider)) 账号"
@@ -384,7 +393,10 @@ struct MenuBarPanel: View {
         let current = desktop.current
         let next = desktop.picks?.next.flatMap { handle in desktop.accounts.first { $0.handle == handle } }
         let confirming = expanded == "claude_desktop"
+        // Claude 桌面 wanting a new sign-in comes before how the sessions are (12-01); the row opens the Claude page.
+        let relogin = desktop.codeRelogin && !desktop.busy
         let state: String = desktop.busy ? (desktop.operation?.kind == "add" ? "正在添加账号…" : "正在换号…")
+            : relogin ? "Claude 桌面要重新登录 ›"
             : desktop.restartNeeded ? "要重启一次 Claude" : desktop.pending > 0 ? "\(desktop.pending) 处待同步"
             : desktop.background ? "会话一致" : "后台同步关着"
         // Named as the window's desktop slot: with 无感换号 on, this is the desktop's chat / work only (Claude Chat).
@@ -401,8 +413,11 @@ struct MenuBarPanel: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(current.map { "在用 \($0.title)" } ?? "没认出在用的账号")
                         .font(.system(size: 12)).lineLimit(1)
-                    Text(state).font(.system(size: 10)).lineLimit(1)
-                        .foregroundStyle(desktop.restartNeeded || desktop.attention != nil ? Palette.attentionText : Palette.ink3)
+                    HStack(spacing: 4) {
+                        if relogin { Circle().fill(Palette.attentionDot).frame(width: 5, height: 5) }
+                        Text(state).font(.system(size: 10)).lineLimit(1)
+                            .foregroundStyle(desktop.restartNeeded || desktop.attention != nil ? Palette.attentionText : Palette.ink3)
+                    }
                 }
                 Spacer(minLength: 3.5)
                 if let next, desktop.switchSupported {
@@ -426,6 +441,7 @@ struct MenuBarPanel: View {
                 AppNavigation.shared.show(.claude)
                 openWindow()
             }
+            if let known = directory.flatMap({ $0.claudeChatOnly(ClaudeUse.resolve(claudeUse, $0)) }) { chatOnly(known) }
             if confirming, let next {
                 VStack(alignment: .leading, spacing: 7) {
                     Text("换上 \(next.title)？Claude 桌面会退出再打开；还有任务在跑的话，Claude 会先问你。"
@@ -448,6 +464,32 @@ struct MenuBarPanel: View {
                 .padding(.horizontal, 3.5).padding(.bottom, 3.5)
             }
         }
+    }
+
+    // Only Claude 桌面's sign-ins and no Code account (12-01, Gemini 稿 C1): Code's quota and the relay wait for one Code
+    // login; the button opens it in the window for the account Chat uses.
+    private func chatOnly(_ known: [ClaudeDesktopStatus.Account]) -> some View {
+        let target = known.first { $0.inUse } ?? known[0]
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 6) {
+                Icon(.alert, size: 13, color: Palette.attention)
+                Text("尚无 Code 账号，无法查额度与自动接力").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.attentionText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button {
+                AppNavigation.shared.show(.claude)
+                AppNavigation.shared.codeLogin = target.loginEmail
+                openWindow()
+            } label: {
+                Text("用 \(target.loginEmail) 登 Code").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.pill(.primary, height: 24))
+            .disabled(service.accountBusy)
+        }
+        .padding(10)
+        .background(Palette.attentionWash, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.attentionDash.opacity(0.5), lineWidth: 1))
+        .padding(.horizontal, 3.5).padding(.bottom, 3.5)
     }
 
     private var footer: some View {

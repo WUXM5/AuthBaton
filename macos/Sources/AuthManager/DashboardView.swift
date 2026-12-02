@@ -20,6 +20,8 @@ final class AppNavigation: ObservableObject {
     @Published var desktopSheet = false
     // The relay queue on the Codex or Claude page opens this account's line (见底线, 见底时, 参与) in place.
     @Published var ruleEditor: String?
+    // The Claude page opens the Claude Code login for this email (the menu bar's 用 … 登 Code).
+    @Published var codeLogin: String?
 
     func show(_ page: Page, select: String? = nil) {
         self.page = page
@@ -85,6 +87,10 @@ struct DashboardView: View {
         .frame(minWidth: 833, minHeight: 527)
         .foregroundStyle(Palette.ink)
         .tint(Palette.solid)
+        // What changed in this version, over the whole window (12-01).
+        .overlay { ChangelogOverlay() }
+        .onAppear { ChangelogModel.shared.windowAppeared() }
+        .onDisappear { ChangelogModel.shared.windowGone() }
     }
 
     @ViewBuilder private var page: some View {
@@ -157,14 +163,22 @@ private struct Sidebar: View {
                 .accessibilityLabel(desktopTrouble ? "Codex，Codex 桌面\(wiring?.lost == true ? "没连上" : "还没接管")" : "Codex")
                 // Claude Code and Claude 桌面 share one page; the dot is the desktop's own trouble.
                 let claudeDesktop = directory?.claudeDesktop
+                // Only Claude 桌面's sign-ins and no Code account (12-01, C1): nothing to count, only Chat.
+                let chatOnly = directory.flatMap { $0.claudeChatOnly(ClaudeUse.resolve(useSetting, $0)) } != nil
+                let relayUpdate = claudeDesktop?.codeRelay?.needsUpdate == true
                 item(.claude, "Claude", glyph: .provider("claude")) {
-                    if claudeDesktop?.attention != nil {
+                    if claudeDesktop?.attention != nil || relayUpdate {
                         Circle().fill(Palette.attentionDot).frame(width: 6, height: 6)
+                    } else if chatOnly {
+                        HStack(spacing: 4) {
+                            Circle().fill(Palette.attentionDot).frame(width: 5, height: 5)
+                            Text("仅 Chat").font(.system(size: 11, weight: .medium)).foregroundStyle(Palette.attentionText)
+                        }
                     } else if let lowest = claudeLowest(directory) {
                         trailingText("\(lowest)%")
                     }
                 }
-                .accessibilityLabel(claudeDesktop?.attention.map { "Claude，\($0)" } ?? "Claude")
+                .accessibilityLabel(claudeDesktop?.attention.map { "Claude，\($0)" } ?? (relayUpdate ? "Claude，无感换号插件要更新" : chatOnly ? "Claude，仅 Chat：尚无 Code 账号" : "Claude"))
                 Color.clear.frame(height: 12)
                 item(.clients, "客户端与服务", glyph: .clients) {
                     if !service.isConnected && !service.isConnecting {
@@ -191,6 +205,7 @@ private struct Sidebar: View {
             }
             .padding(.top, 17)
             Spacer(minLength: 0)
+            VersionLink()
         }
         .padding(.horizontal, 8)
         .padding(.top, 43)
