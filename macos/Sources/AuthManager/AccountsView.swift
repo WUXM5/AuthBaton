@@ -193,7 +193,8 @@ private struct HeroCard: View {
                             if let warmup = current.warmup, warmup.enabled {
                                 HStack(spacing: 5) {
                                     Icon(.sun, size: 11, color: Palette.ink2)
-                                    Text(String(format: "每天 %02d:00 起预热", warmup.hour))
+                                    Text(warmup.automatic ? warmup.startClock.map { "自动预热 · \($0)" } ?? (warmup.paused ? "自动 · 暂不预热" : "自动预热")
+                                         : "每天 \(warmup.hourClock) 起预热")
                                 }
                                 .font(.system(size: 11)).foregroundStyle(Palette.ink2)
                                 .padding(.horizontal, 9).frame(height: 20)

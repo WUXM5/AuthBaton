@@ -1,7 +1,8 @@
 //! Claude five-hour window warm-up. The window starts at an account's first request (observed:
 //! counted from that time rounded down to 10 minutes, not to the hour), so one tiny official CLI
 //! turn starts it early. From the daily start hour, each time a window ends another turn starts
-//! the next one, while it can still end before the next day's start: four windows a day.
+//! the next one, while it can still end before the next day's start: four windows a day. An
+//! automatic plan (v0.40) takes each day's start and stop from `crate::habit` instead.
 //! Nothing here stores or logs credentials.
 use crate::platform::Result;
 use serde::{Deserialize, Serialize};
@@ -36,7 +37,7 @@ const CHECK: u64 = 30;
 const TIMEOUT: Duration = Duration::from_secs(120);
 const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Plan {
     /// Local hour, 0–23, at which each day's warm-ups start.
     pub hour: u8,
@@ -49,6 +50,14 @@ pub struct Plan {
     pub sent: Option<u64>,
     #[serde(default)]
     pub last: Option<Record>,
+    /// Follows the person's habits (v0.40): each day's start and stop come from `crate::habit`
+    /// instead of `hour` and `SPAN`.
+    #[serde(default)]
+    pub auto: bool,
+    /// The automatic span of the day whose first window has started: that day keeps it, however
+    /// the order changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<crate::habit::Span>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
@@ -63,6 +72,8 @@ pub struct Reading {
     pub resets_at: Option<u64>,
     /// Remaining percent of the seven-day window.
     pub weekly: Option<f64>,
+    /// The seven-day window's reset time; none while its week has not started counting.
+    pub week_resets_at: Option<u64>,
 }
 #[derive(Debug, PartialEq)]
 pub enum Step {
@@ -81,12 +92,21 @@ impl Plan {
     /// Start of the day whose span `time` is in, unless a window this plan started is running.
     pub fn day(&self, time: u64) -> Option<u64> {
         let day = slot(self.hour, time).filter(|d| time < d + SPAN)?;
-        self.sent
-            .is_none_or(|sent| time >= sent + SHORTEST)
-            .then_some(day)
+        self.settled(time).then_some(day)
+    }
+    /// The same for an automatic plan, whose day runs from the span's start to its stop: the
+    /// span's start names the day.
+    pub fn auto_day(&self, time: u64, span: Option<&crate::habit::Span>) -> Option<u64> {
+        let span = span.filter(|s| s.start <= time && time <= s.stop)?;
+        self.settled(time).then_some(span.start)
+    }
+    /// No window this plan started is running.
+    fn settled(&self, time: u64) -> bool {
+        self.sent.is_none_or(|sent| time >= sent + SHORTEST)
     }
     /// `tried`: when the account's last attempt (automatic or by hand) ended; only a reading
     /// taken `LAG` after it shows the window that attempt may have started.
+    #[cfg(test)]
     pub fn step(
         &self,
         time: u64,
@@ -94,28 +114,7 @@ impl Plan {
         reading: Option<&Reading>,
         line: f64,
     ) -> Step {
-        let Some(day) = self.day(time) else {
-            return Step::Rest;
-        };
-        let Some(reading) = reading.filter(|r| {
-            r.checked_at <= time
-                && time - r.checked_at <= FRESH
-                && tried.is_none_or(|t| r.checked_at >= t + LAG)
-        }) else {
-            return Step::Wait;
-        };
-        match reading.resets_at {
-            // A reset time already past when read means the window had ended.
-            Some(end) if end > reading.checked_at => {
-                if time >= end + SETTLE {
-                    Step::Query(end + SETTLE)
-                } else {
-                    Step::Rest
-                }
-            }
-            _ if reading.weekly.is_some_and(|w| w <= line) => Step::Hold,
-            _ => Step::Send(day),
-        }
+        decide(self.day(time), time, tried, reading, line)
     }
     /// When the next warm-up is expected: as the running window resets if a new one may start
     /// then, otherwise at the next day's start. None while one is due now.
@@ -127,6 +126,38 @@ impl Plan {
         } else {
             slot(self.hour, after + 86400)
         }
+    }
+}
+
+/// What a plan does now, given the day `time` belongs to (`Plan::day` or `Plan::auto_day`).
+pub fn decide(
+    day: Option<u64>,
+    time: u64,
+    tried: Option<u64>,
+    reading: Option<&Reading>,
+    line: f64,
+) -> Step {
+    let Some(day) = day else {
+        return Step::Rest;
+    };
+    let Some(reading) = reading.filter(|r| {
+        r.checked_at <= time
+            && time - r.checked_at <= FRESH
+            && tried.is_none_or(|t| r.checked_at >= t + LAG)
+    }) else {
+        return Step::Wait;
+    };
+    match reading.resets_at {
+        // A reset time already past when read means the window had ended.
+        Some(end) if end > reading.checked_at => {
+            if time >= end + SETTLE {
+                Step::Query(end + SETTLE)
+            } else {
+                Step::Rest
+            }
+        }
+        _ if reading.weekly.is_some_and(|w| w <= line) => Step::Hold,
+        _ => Step::Send(day),
     }
 }
 
@@ -167,6 +198,15 @@ pub struct Runtime {
     tried: HashMap<String, u64>,
     /// Plans are looked at every `CHECK` seconds, not every tick.
     next_check: u64,
+    /// Each Claude account's last five-hour reading, to tell real use from the next; memory only.
+    pub seen: HashMap<String, crate::habit::Seen>,
+    /// When each Claude account was last seen in use on this Mac (Claude Code's default login or
+    /// Chat's); memory only.
+    pub in_use: HashMap<String, u64>,
+    /// What automatic warm-up made of each account at the last look.
+    pub board: HashMap<String, crate::habit::Auto>,
+    /// Since when use recorded in memory has waited for a save.
+    pub dirty: std::cell::Cell<Option<u64>>,
     #[cfg(test)]
     pub launch: Option<Launch>,
 }
@@ -186,6 +226,8 @@ impl Runtime {
     pub fn forget(&mut self, id: &str) {
         self.failures.remove(id);
         self.tried.remove(id);
+        self.seen.remove(id);
+        self.in_use.remove(id);
         self.manual.retain(|m| m != id);
     }
     /// The window failures counted against has ended or started; the next empty one starts afresh.
@@ -430,9 +472,7 @@ mod tests {
     fn plan(hour: u8) -> Plan {
         Plan {
             hour,
-            slot: None,
-            sent: None,
-            last: None,
+            ..Default::default()
         }
     }
     fn reading(checked_at: u64, resets_at: Option<u64>, weekly: f64) -> Reading {
@@ -440,6 +480,7 @@ mod tests {
             checked_at,
             resets_at,
             weekly: Some(weekly),
+            week_resets_at: None,
         }
     }
     #[test]

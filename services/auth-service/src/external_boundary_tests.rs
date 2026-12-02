@@ -767,11 +767,20 @@ fn external_rows_never_enter_renewal_warmup_pi_the_cloud_or_claude_desktop() {
         );
     }
     assert_eq!(
-        m.configure_warmup(&orbit, true, Some(6)),
+        m.configure_warmup(&orbit, true, None, Some(6)),
         Err("外部账号不预热")
     );
     assert_eq!(m.warmup_now(&orbit), Err("外部账号不预热"));
     assert!(row(&m, &orbit).warmup.is_none() && row(&m, &orbit).warmup_off.is_none());
+    // DB v11 turns Claude warm-up on for every account but external ones.
+    let mut old = serde_json::to_value(&m.db).unwrap();
+    old["version"] = json!(10);
+    f.platform
+        .save_db(&f.root.join("accounts.sqlite3"), &old)
+        .unwrap();
+    let reopened = f.manager();
+    assert!(reopened.is_external(&orbit));
+    assert!(row(&reopened, &orbit).warmup.is_none() && row(&reopened, &orbit).warmup_off.is_none());
     assert!(m.pi_accounts()["accounts"].as_array().unwrap().is_empty());
     assert_eq!(m.pi_access(Some(&nova)), Err("外部账号不提供给 pi"));
     // The routine scan never picks them, however due they look.

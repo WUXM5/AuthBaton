@@ -278,8 +278,12 @@ fn claude_warmup_starts_each_window_as_the_last_one_ends_with_the_account_token(
     });
     let codex = codex_bundle();
     manager.db.accounts.push(account("codex", &codex, false));
-    assert!(manager.configure_warmup("codex", true, Some(6)).is_err());
-    assert!(manager.configure_warmup("a", true, Some(24)).is_err());
+    assert!(
+        manager
+            .configure_warmup("codex", true, None, Some(6))
+            .is_err()
+    );
+    assert!(manager.configure_warmup("a", true, None, Some(24)).is_err());
     // Outside the day's span nothing is sent, even with the window idle.
     let time = now();
     let outside = (0..24u8)
@@ -288,7 +292,9 @@ fn claude_warmup_starts_each_window_as_the_last_one_ends_with_the_account_token(
                 .is_some_and(|s| time >= s + crate::warmup::SPAN && s + 86400 > time + 600)
         })
         .unwrap();
-    manager.configure_warmup("a", true, Some(outside)).unwrap();
+    manager
+        .configure_warmup("a", true, None, Some(outside))
+        .unwrap();
     idle(&mut manager);
     tick(&mut manager);
     assert!(!manager.warmup.running("a"));
@@ -298,7 +304,9 @@ fn claude_warmup_starts_each_window_as_the_last_one_ends_with_the_account_token(
     assert_eq!(Some(next), crate::warmup::slot(outside, time + 86400));
     // Within it, a reading of the idle window sends.
     let current = current_hour();
-    manager.configure_warmup("a", true, Some(current)).unwrap();
+    manager
+        .configure_warmup("a", true, None, Some(current))
+        .unwrap();
     manager.quota.stop(now());
     idle(&mut manager);
     tick(&mut manager);
@@ -346,7 +354,7 @@ fn claude_warmup_starts_each_window_as_the_last_one_ends_with_the_account_token(
     tick(&mut reopened);
     assert!(!reopened.warmup.running("a"));
     // Switching off keeps the hour and the last send; switching on again does not resend.
-    reopened.configure_warmup("a", false, None).unwrap();
+    reopened.configure_warmup("a", false, None, None).unwrap();
     let off = &reopened.snapshot()["accounts"][0]["warmup"];
     assert_eq!(
         (
@@ -356,14 +364,16 @@ fn claude_warmup_starts_each_window_as_the_last_one_ends_with_the_account_token(
         ),
         (json!(false), json!(current), Value::Null)
     );
-    reopened.configure_warmup("a", true, Some(current)).unwrap();
+    reopened
+        .configure_warmup("a", true, None, Some(current))
+        .unwrap();
     idle(&mut reopened);
     tick(&mut reopened);
     assert!(!reopened.warmup.running("a"));
     assert_eq!(WARMUPS.load(Ordering::SeqCst), 2);
     // A build without `warmup_off` reads a switched-off plan as no plan; one before 0.20 reads
     // the day as already sent.
-    reopened.configure_warmup("a", false, None).unwrap();
+    reopened.configure_warmup("a", false, None, None).unwrap();
     let stored = serde_json::to_value(&reopened.db.accounts[0]).unwrap();
     assert!(stored.get("warmup").is_none() && stored["warmup_off"]["hour"] == current);
     assert_eq!(stored["warmup_off"]["slot"], day);
@@ -390,7 +400,7 @@ fn a_reading_after_the_window_resets_is_asked_for_and_decides() {
     });
     manager.quota.claude_transport = Some(usage_reset_window);
     manager
-        .configure_warmup("a", true, Some(current_hour()))
+        .configure_warmup("a", true, None, Some(current_hour()))
         .unwrap();
     // Read while the window ran; it reset a little over a minute ago.
     let time = now();
@@ -415,7 +425,7 @@ fn the_seven_day_line_holds_automatic_warmups_back() {
     let fixture = Fixture::new();
     let mut manager = warmup_manager(&fixture, |_, _, _| panic!("held back"));
     manager
-        .configure_warmup("a", true, Some(current_hour()))
+        .configure_warmup("a", true, None, Some(current_hour()))
         .unwrap();
     // The line counts as set even with the strategy off.
     manager.db.automation.config = Config {
@@ -479,7 +489,7 @@ fn a_warmup_by_hand_is_sent_once_whatever_the_window_and_the_plan() {
     // It does not count as the plan's send: switched on, the plan still warms the idle window,
     // once a reading is late enough to show what the warm-up by hand did.
     manager
-        .configure_warmup("a", true, Some(current_hour()))
+        .configure_warmup("a", true, None, Some(current_hour()))
         .unwrap();
     idle(&mut manager);
     tick(&mut manager);
@@ -523,7 +533,7 @@ fn a_due_warmup_the_account_cannot_send_is_noted_once_and_sent_after_recovery() 
     });
     manager.db.accounts[0].state = "unsaved".into();
     manager
-        .configure_warmup("a", true, Some(current_hour()))
+        .configure_warmup("a", true, None, Some(current_hour()))
         .unwrap();
     manager.quota_tick();
     assert!(!manager.warmup.running("a"));
@@ -550,7 +560,7 @@ fn shutdown_waits_for_a_running_warmup_and_records_it() {
         Ok(())
     });
     manager
-        .configure_warmup("a", true, Some(current_hour()))
+        .configure_warmup("a", true, None, Some(current_hour()))
         .unwrap();
     idle(&mut manager);
     tick(&mut manager);
@@ -570,7 +580,7 @@ fn warmup_settings_wait_while_storage_is_faulted() {
     let fixture = Fixture::new();
     let mut manager = warmup_manager(&fixture, |_, _, _| Ok(()));
     manager.storage_fault.set(true);
-    assert!(manager.configure_warmup("a", true, Some(6)).is_err());
+    assert!(manager.configure_warmup("a", true, None, Some(6)).is_err());
     assert!(manager.db.accounts[0].warmup.is_none());
 }
 
@@ -579,7 +589,7 @@ fn global_pauses_hold_quota_and_warmup_back_and_say_so() {
     let fixture = Fixture::new();
     let mut manager = warmup_manager(&fixture, |_, _, _| panic!("paused"));
     manager
-        .configure_warmup("a", true, Some(current_hour()))
+        .configure_warmup("a", true, None, Some(current_hour()))
         .unwrap();
     idle(&mut manager);
     manager.storage_fault.set(true);
@@ -607,15 +617,19 @@ fn switching_off_while_sending_still_records_the_send() {
         Ok(())
     });
     let hour = current_hour();
-    manager.configure_warmup("a", true, Some(hour)).unwrap();
+    manager
+        .configure_warmup("a", true, None, Some(hour))
+        .unwrap();
     idle(&mut manager);
     tick(&mut manager);
     assert!(manager.warmup.running("a"));
-    manager.configure_warmup("a", false, None).unwrap();
+    manager.configure_warmup("a", false, None, None).unwrap();
     settle(&mut manager);
     let off = manager.db.accounts[0].warmup_off.clone().unwrap();
     assert!(off.sent.is_some() && off.last.unwrap().ok);
-    manager.configure_warmup("a", true, Some(hour)).unwrap();
+    manager
+        .configure_warmup("a", true, None, Some(hour))
+        .unwrap();
     idle(&mut manager);
     tick(&mut manager);
     assert!(!manager.warmup.running("a"));
@@ -630,7 +644,7 @@ fn removal_waits_for_a_running_warmup_and_leaves_nothing_behind() {
         Ok(())
     });
     manager
-        .configure_warmup("a", true, Some(current_hour()))
+        .configure_warmup("a", true, None, Some(current_hour()))
         .unwrap();
     idle(&mut manager);
     tick(&mut manager);

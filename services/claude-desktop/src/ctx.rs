@@ -76,12 +76,18 @@ pub(crate) type TranscriptCache = Option<(Instant, Option<Arc<HashSet<String>>>)
 
 #[derive(Default)]
 pub(crate) struct LogScan {
+    /// AuthManager: the file read (its inode). Desktop rotates its logs by renaming (`main.log` becomes
+    /// `main1.log`, …), so a name can hold another file than last time; then it is read afresh.
+    pub ino: u64,
     pub offset: u64,
     pub found: Option<(String, String)>,
     /// Byte offset of the line `found` came from.
     pub found_at: u64,
     /// When that line was written (Unix seconds), from its timestamp.
     pub found_time: Option<f64>,
+    /// AuthManager: what the newest decisive line in this file says about the sign-in Claude's Code tab needs:
+    /// `Some(true)` sign in to Claude again, `Some(false)` fine; `None` when the file has no such line.
+    pub relogin: Option<bool>,
 }
 
 #[derive(Default)]

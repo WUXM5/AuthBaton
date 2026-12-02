@@ -1,4 +1,5 @@
 mod accounts;
+mod auto_order;
 mod automation;
 mod chrome_sync;
 mod claude;
@@ -14,10 +15,12 @@ mod credentials;
 mod desktop;
 mod desktop_quota;
 mod external;
+mod habit;
 mod login;
 mod maintenance;
 mod network;
 mod network_switch;
+mod network_watch;
 mod pac;
 mod pi_broker;
 mod platform;
@@ -81,11 +84,19 @@ struct AccountParams {
     before: Option<String>,
     limit: Option<usize>,
     hour: Option<u8>,
+    // accounts.warmup (v0.40): follow the person's habits; without it a plan switched on runs from `hour`.
+    auto: Option<bool>,
     desktop_action: Option<String>,
     account: Option<String>,
     number: Option<u32>,
     snapshot: Option<String>,
     network_action: Option<String>,
+    // accounts.auto_order: on, off, resume (end the hold now) or dismiss (the one-time notice).
+    order_action: Option<String>,
+    // accounts.strategy from a drag of one tool's queue (with provider): that queue holds the person's
+    // order for 10 hours. After an undone drag, hold_until puts the hold back as it was (0 for none).
+    drag: Option<bool>,
+    hold_until: Option<u64>,
     phone: Option<String>,
     ssid: Option<String>,
     password: Option<String>,
@@ -278,9 +289,25 @@ fn response(
                             params.limit,
                         );
                     }
-                    "accounts.strategy" => manager.configure_strategy(
-                        params.strategy.ok_or("缺少额度策略")?,
-                        params.confirm == Some(true),
+                    "accounts.strategy" => {
+                        manager.configure_strategy(
+                            params.strategy.ok_or("缺少额度策略")?,
+                            params.confirm == Some(true),
+                        )?;
+                        let provider = params.provider.as_deref();
+                        match (params.hold_until, params.drag) {
+                            (Some(until), _) => {
+                                manager.restore_hold(provider.ok_or("缺少账号类型")?, until)?
+                            }
+                            (None, Some(true)) => {
+                                manager.hold_after_drag(provider.ok_or("缺少账号类型")?)?
+                            }
+                            _ => {}
+                        }
+                    }
+                    "accounts.auto_order" => manager.auto_order_command(
+                        params.provider.as_deref().ok_or("缺少账号类型")?,
+                        params.order_action.as_deref().ok_or("缺少自动排序操作")?,
                     )?,
                     "accounts.strategy_stop" => manager.stop_strategy(
                         params.provider.as_deref().ok_or("缺少账号类型")?,
@@ -294,6 +321,7 @@ fn response(
                     "accounts.warmup" => manager.configure_warmup(
                         params.id.as_deref().ok_or("缺少账号标识")?,
                         params.enabled.ok_or("缺少预热开关")?,
+                        params.auto,
                         params.hour,
                     )?,
                     "accounts.warmup_now" => {
@@ -324,9 +352,9 @@ fn response(
                     )?,
                     "accounts.desktop" => manager.configure_desktop(params.enabled, params.port)?,
                     "accounts.desktop_launch" => manager.launch_desktop()?,
-                    "accounts.desktop_relaunch_switch" => manager.relaunch_desktop_and_activate(
-                        params.id.as_deref().ok_or("缺少账号标识")?,
-                    )?,
+                    "accounts.desktop_relaunch_switch" => {
+                        manager.relaunch_by_person(params.id.as_deref().ok_or("缺少账号标识")?)?
+                    }
                     "accounts.import" => manager.import(
                         params.provider.as_deref().ok_or("缺少账号类型")?,
                         params.label.as_deref().unwrap_or(""),
@@ -351,7 +379,7 @@ fn response(
                             manager.local_check(id)?;
                         }
                     }
-                    "accounts.activate" => manager.activate(
+                    "accounts.activate" => manager.activate_by_person(
                         params.id.as_deref().ok_or("缺少账号标识")?,
                         params.confirm == Some(true),
                     )?,
@@ -656,6 +684,16 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn the_warmup_setting_takes_auto_beside_the_hour() {
+        let params: AccountParams =
+            serde_json::from_value(json!({"id": "a", "enabled": true, "auto": true})).unwrap();
+        assert_eq!((params.auto, params.hour), (Some(true), None));
+        let older: AccountParams =
+            serde_json::from_value(json!({"id": "a", "enabled": true, "hour": 8})).unwrap();
+        assert_eq!((older.auto, older.hour), (None, Some(8)));
     }
 
     #[test]

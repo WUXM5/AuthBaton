@@ -38,8 +38,13 @@ struct CodexStage: View {
         guard let current = directory.current("codex"), let rule = directory.rule(for: current.id),
               directory.relayOn("codex"), rule.participate, rule.order.switches else { return nil }
         let rules = directory.relayRules("codex")
+        let order = directory.relayOrder("codex")
+        // A switch back the queue waits to make (12-01): the wing turns to the account it goes back to.
+        if let back = directory.switchBack("codex"), let account = directory.accounts.first(where: { $0.id == back.target }) {
+            return .next(account, rank: (order.firstIndex(of: back.target) ?? 0) + 1, back: back)
+        }
         if let id = directory.relayNext("codex"), let account = directory.accounts.first(where: { $0.id == id }) {
-            return .next(account, rank: (rules.firstIndex { $0.id == id } ?? 0) + 1)
+            return .next(account, rank: (order.firstIndex(of: id) ?? 0) + 1)
         }
         return directory.desktop.map({ $0.enabled && $0.connected }) == true && rules.contains(where: { $0.participate && $0.id != current.id })
             ? .empty : nil
@@ -47,8 +52,8 @@ struct CodexStage: View {
 
     @ViewBuilder private func wingView(_ wing: RelayWingKind) -> some View {
         switch wing {
-        case .next(let account, let rank):
-            RelayNextCard(account: account, rank: rank, directory: directory, radius: 19) { open(.switchTo(account.id)) }
+        case .next(let account, let rank, let back):
+            RelayNextCard(account: account, rank: rank, directory: directory, back: back, radius: 19) { open(.switchTo(account.id)) }
         case .empty:
             RelayNoneCard(directory: directory, provider: "codex", spare: spare, radius: 19) { open(.switchTo($0.id)) }
         }
@@ -82,7 +87,9 @@ struct CodexRelayDeck: View {
     let open: (AccountSheet) -> Void
 
     private var saved: [String] { directory.relayRules("codex").map(\.id) }
-    private var order: [String] { draft ?? saved }
+    // The order the relay goes through now: the service's while the queue follows the week resets (12-01).
+    private var shown: [String] { directory.relayOrder("codex") }
+    private var order: [String] { draft ?? shown }
     private var next: String? { directory.relayNext("codex") }
     private var queue: [ManagedAccount] {
         order.compactMap { id in directory.rule(for: id)?.participate == true ? directory.accounts.first { $0.id == id } : nil }
@@ -94,6 +101,7 @@ struct CodexRelayDeck: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             RelayQueueHeader(directory: directory, provider: "codex", count: queue.count, expanded: queue.isEmpty ? nil : $expanded, present: open)
+            RelayOrderNotes(directory: directory, provider: "codex")
             if queue.isEmpty {
                 Text("还没有账号参与自动接力").font(.system(size: 12)).foregroundStyle(Palette.ink2)
                     .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -112,9 +120,13 @@ struct CodexRelayDeck: View {
             if let note, !queue.isEmpty { Text(note).font(.system(size: 11)).foregroundStyle(Palette.ink3).padding(.horizontal, 3.5) }
         }
         .onChange(of: saved) { _, _ in draft = nil }
+        // A reordering by the service lands on the rows unless a drag is under way.
+        .onChange(of: shown) { _, _ in if dragging == nil { draft = nil } }
         .modifier(DragEnd(dragging: $dragging, ended: commit))
         .onAppear { openRequestedRule() }
         .onChange(of: nav.ruleEditor) { _, _ in openRequestedRule() }
+        // A row's reason hangs below it, over what follows the queue on the page.
+        .zIndex(1)
     }
 
     private func openRequestedRule() {
@@ -127,6 +139,7 @@ struct CodexRelayDeck: View {
         let rank = order.firstIndex(of: account.id).map { $0 + 1 }
         let rule = directory.rule(for: account.id)
         let editingRow = Binding(get: { editing == account.id }, set: { editing = $0 ? account.id : nil })
+        let placed = directory.place(account.id, "codex")
         Group {
             if openRow == account.id {
                 CodexCard(account: account, directory: directory, selected: false, open: open,
@@ -134,7 +147,8 @@ struct CodexRelayDeck: View {
             } else {
                 CodexRelayRow(account: account, place: rank.map { "第 \($0) 位" } ?? "–", next: account.id == next, movable: movable,
                               rule: rule, editing: editingRow, directory: directory, open: open,
-                              expand: account.native ? nil : { withAnimation(.easeOut(duration: 0.18)) { openRow = account.id } })
+                              expand: account.native ? nil : { withAnimation(.easeOut(duration: 0.18)) { openRow = account.id } },
+                              order: placed, wideRank: directory.autoOrdering("codex"))
             }
         }
         .opacity(dragging == account.id ? 0.4 : 1)
@@ -142,6 +156,7 @@ struct CodexRelayDeck: View {
         .onDrop(of: [UTType.text], delegate: RowDrop(target: account.id, dragging: $dragging, move: { from, to in
             withAnimation(.easeOut(duration: 0.18)) { place(from, at: to) }
         }, dropped: commit))
+        .modifier(RelayReason(id: account.id, place: dragging == nil && openRow != account.id ? placed : nil))
     }
 
     private func place(_ id: String, at target: String) {
@@ -152,14 +167,16 @@ struct CodexRelayDeck: View {
         draft = ids
     }
 
-    // Let go: the order on screen takes effect at once, with three seconds to put it back.
+    // Let go: the order on screen takes effect at once and holds for 10 hours while auto order is on, with three seconds
+    // to put both back. A drag onto the order saved before still holds it: the service is told it was a drag.
     private func commit(_ id: String) {
-        guard let draft, draft != saved, let config = directory.relayConfig("codex", order: draft) else { self.draft = nil; return }
+        guard let draft, draft != shown, let config = directory.relayConfig("codex", order: draft) else { self.draft = nil; return }
         let name = directory.accounts.first { $0.id == id }?.displayName ?? "账号"
-        RelayUndo.shared.offer("\(name) 已移到第 \((draft.firstIndex(of: id) ?? 0) + 1) 位", provider: "codex", order: saved)
+        RelayUndo.shared.offer("\(name) 已移到第 \((draft.firstIndex(of: id) ?? 0) + 1) 位", provider: "codex", order: saved,
+                               holdUntil: directory.queue("codex")?.holdUntil)
         service.clearAccountError()
         Task {
-            await RelayRules.save(config, service)
+            await RelayRules.save(config, service, provider: "codex", drag: true)
             if service.accountError != nil { self.draft = nil }
         }
     }
@@ -178,6 +195,9 @@ struct CodexRelayRow: View {
     let directory: AccountDirectory
     let open: (AccountSheet) -> Void
     var expand: (() -> Void)? = nil
+    // Where the service put it while the queue follows the week resets (12-01).
+    var order: QueueStatus.Place? = nil
+    var wideRank = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -218,7 +238,7 @@ struct CodexRelayRow: View {
     private var anchorLine: some View {
         HStack(spacing: 9) {
             DragGrip(active: movable)
-            RankMark(place: place, next: next)
+            RankMark(place: place, next: next, order: order, wide: wideRank)
             Seal(account.displayName, style: account.external != nil ? .external : .inUse, size: 18)
             Text(accountName: account.displayName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
             CloudBadge(account: account, size: 11)
@@ -237,7 +257,7 @@ struct CodexRelayRow: View {
     private func line(wide: Bool) -> some View {
         HStack(spacing: 9) {
             DragGrip(active: movable)
-            RankMark(place: place, next: next)
+            RankMark(place: place, next: next, order: order, wide: wideRank)
             if wide {
                 identity.frame(width: 300, alignment: .leading)
                 CodexRowQuota(account: account, directory: directory, wide: true).frame(width: 452, alignment: .leading)
@@ -334,9 +354,11 @@ struct CodexRowActions: View {
         let locked = service.accountBusy || directory.busy || directory.recoveryNeeded
         let low = directory.notch(for: account).map { line in account.primaryWindows.contains { $0.remaining <= line } } ?? false
         HStack(spacing: 6) {
-            // Cards about to expire are amber here as on the card; the full ticket is a click away (展开).
+            // Cards about to expire are amber here as on the card; the full ticket is a click away (展开), and the
+            // count itself spends one.
             if let chances = account.chances(dismissed: reminders.dismissed), chances.total > 0 {
-                Pill("\(chances.total) 张", style: chances.soon ? .attention : .neutral, small: true).help(chances.help)
+                ResetCountChip(account: account, directory: directory, count: chances.total, style: chances.soon ? .attention : .neutral,
+                               help: chances.help, open: open)
             }
             switch directory.primaryAction(for: account) {
             case .capture:

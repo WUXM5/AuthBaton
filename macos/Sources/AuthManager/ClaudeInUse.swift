@@ -89,16 +89,21 @@ struct ClaudeStage: View {
     private var wing: RelayWingKind? {
         guard let code = entries.first(where: { $0.inCode })?.cli, let rule = directory.rule(for: code.id),
               directory.relayOn("claude"), rule.participate, rule.order.switches else { return nil }
+        let order = directory.relayOrder("claude")
+        // A switch back the queue waits to make (12-01): the wing turns to the account it goes back to.
+        if let back = directory.switchBack("claude"), let account = directory.accounts.first(where: { $0.id == back.target }) {
+            return .next(account, rank: (order.firstIndex(of: back.target) ?? 0) + 1, back: back)
+        }
         if let id = directory.relayNext("claude"), let account = directory.accounts.first(where: { $0.id == id }) {
-            return .next(account, rank: (directory.claudeRules.firstIndex { $0.id == id } ?? 0) + 1)
+            return .next(account, rank: (order.firstIndex(of: id) ?? 0) + 1)
         }
         return directory.claudeRules.contains(where: { $0.participate && $0.id != code.id }) ? .empty : nil
     }
 
     @ViewBuilder private func wingView(_ wing: RelayWingKind) -> some View {
         switch wing {
-        case .next(let account, let rank):
-            RelayNextCard(account: account, rank: rank, directory: directory, radius: 17) {
+        case .next(let account, let rank, let back):
+            RelayNextCard(account: account, rank: rank, directory: directory, back: back, radius: 17) {
                 Task { await service.accountOperation("accounts.activate", params: LoginParams(id: account.id, confirm: true)) }
             }
         case .empty:
@@ -166,6 +171,9 @@ struct ClaudeSlotCard: View {
                 ClaudeEntryCard(entry: entry, use: use, directory: directory, open: present, switchTo: { switchTo(entry, $0) },
                                 chrome: false, next: ClaudeUse.sides(use, directory).code && entry.cli != nil
                                     && directory.relayOn("claude") && directory.strategy?.nextClaude == entry.cli?.id)
+            } else if sides == [.code], let known = directory.claudeChatOnly(use) {
+                // Only Claude 桌面's sign-ins (12-01, Gemini 稿 C1): why Code shows nothing, and each account's way in.
+                ChatOnlyCode(accounts: known, chat: relayOn, present: present)
             } else {
                 placeholder
             }
@@ -192,6 +200,7 @@ struct ClaudeSlotCard: View {
             ForEach(sides, id: \.self) { side in ClaudeChannel(side: side, relayOn: relayOn) }
             if sides.count > 1 { Pill("当前同号", style: .brand, small: true) }
             Spacer(minLength: 6)
+            if sides == [.code], directory.claudeChatOnly(use) != nil { DotPill("尚无 Code 账号") }
             if sides.contains(.desk), let status { ClaudeDeskNext(status: status, entries: entries, locked: deskLocked || !status.switchSupported, present: present) }
         }
         .padding(.horizontal, 14).frame(height: 42)
@@ -266,7 +275,9 @@ struct ClaudeRelayDeck: View {
     let switchTo: (ClaudeEntry, SwitchScope?) -> Void
 
     private var saved: [String] { directory.claudeRules.map(\.id) }
-    private var order: [String] { draft ?? saved }
+    // The order the relay goes through now: the service's while the queue follows the week resets (12-01).
+    private var shown: [String] { directory.relayOrder("claude") }
+    private var order: [String] { draft ?? shown }
     private var next: String? { directory.relayNext("claude") }
 
     // The accounts that take part, in the order being shown (a drag in progress included).
@@ -283,6 +294,7 @@ struct ClaudeRelayDeck: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             RelayQueueHeader(directory: directory, provider: "claude", count: queue.count, expanded: queue.isEmpty ? nil : $expanded) { present(.account($0)) }
+            RelayOrderNotes(directory: directory, provider: "claude")
             if queue.isEmpty {
                 Text("还没有账号参与自动接力").font(.system(size: 12)).foregroundStyle(Palette.ink2)
                     .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -305,9 +317,13 @@ struct ClaudeRelayDeck: View {
             }
         }
         .onChange(of: saved) { _, _ in draft = nil }
+        // A reordering by the service lands on the rows unless a drag is under way.
+        .onChange(of: shown) { _, _ in if dragging == nil { draft = nil } }
         .modifier(DragEnd(dragging: $dragging, ended: commit))
         .onAppear { openRequestedRule() }
         .onChange(of: nav.ruleEditor) { _, _ in openRequestedRule() }
+        // A row's reason hangs below it, over what follows the queue on the page.
+        .zIndex(1)
     }
 
     // Another page asked for an account's rule line.
@@ -341,17 +357,20 @@ struct ClaudeRelayDeck: View {
         let rank = order.firstIndex(of: id).map { $0 + 1 }
         let rule = directory.rule(for: id)
         let open = Binding(get: { editing == id }, set: { editing = $0 ? id : nil })
+        let placed = directory.place(id, "claude")
+        let wide = directory.autoOrdering("claude")
         Group {
             if let anchor = anchor(entry) {
                 ClaudeAnchorRow(entry: entry, place: rank.map { "第 \($0) 位" } ?? "–", slot: anchor, next: id == next, movable: movable,
-                                rule: rule, editing: open, directory: directory)
+                                rule: rule, editing: open, directory: directory, order: placed, wideRank: wide)
             } else if openRow == id {
                 ClaudeEntryCard(entry: entry, use: use, directory: directory, open: present, switchTo: { switchTo(entry, $0) },
                                 next: id == next, collapse: { withAnimation(.easeOut(duration: 0.18)) { openRow = nil } })
             } else {
                 ClaudeRelayRow(entry: entry, kind: .queue(rank: rank, movable: movable), use: use, directory: directory,
                                tag: deskTag(entry), next: id == next, present: present, switchTo: { switchTo(entry, $0) },
-                               expand: { withAnimation(.easeOut(duration: 0.18)) { openRow = id } }, rule: rule, editing: open)
+                               expand: { withAnimation(.easeOut(duration: 0.18)) { openRow = id } }, rule: rule, editing: open,
+                               order: placed, wideRank: wide, warmColumn: queue.contains { $0.cli?.warmup?.enabled == true })
             }
         }
         .opacity(dragging == id ? 0.4 : 1)
@@ -359,6 +378,7 @@ struct ClaudeRelayDeck: View {
         .onDrop(of: [UTType.text], delegate: RowDrop(target: id, dragging: $dragging, move: { from, to in
             withAnimation(.easeOut(duration: 0.18)) { place(from, at: to) }
         }, dropped: commit))
+        .modifier(RelayReason(id: id, place: dragging == nil && openRow != id ? placed : nil))
     }
 
     private func place(_ id: String, at target: String) {
@@ -369,15 +389,17 @@ struct ClaudeRelayDeck: View {
         draft = ids
     }
 
-    // Let go: the order on screen takes effect at once, with three seconds to put it back.
+    // Let go: the order on screen takes effect at once and holds for 10 hours while auto order is on, with three seconds
+    // to put both back. A drag onto the order saved before still holds it: the service is told it was a drag.
     private func commit(_ id: String) {
-        guard let draft, draft != saved, let config = directory.relayConfig("claude", order: draft) else { self.draft = nil; return }
+        guard let draft, draft != shown, let config = directory.relayConfig("claude", order: draft) else { self.draft = nil; return }
         let before = saved
         let name = entries.first { $0.cli?.id == id }?.name ?? "账号"
-        RelayUndo.shared.offer("\(name) 已移到第 \((draft.firstIndex(of: id) ?? 0) + 1) 位", provider: "claude", order: before)
+        RelayUndo.shared.offer("\(name) 已移到第 \((draft.firstIndex(of: id) ?? 0) + 1) 位", provider: "claude", order: before,
+                               holdUntil: directory.queue("claude")?.holdUntil)
         service.clearAccountError()
         Task {
-            await RelayRules.save(config, service)
+            await RelayRules.save(config, service, provider: "claude", drag: true)
             if service.accountError != nil { self.draft = nil }
         }
     }
@@ -441,16 +463,42 @@ struct DragGrip: View {
     }
 }
 
-// 第 N 位 in the queue's first column; where the relay's pointer stops it carries the pointer.
+// 第 N 位 in the queue's first column; where the relay's pointer stops it carries the pointer. While the queue follows
+// the week resets (12-01, Gemini 稿), an account the last reordering moved has a small ↑ / ↓, and one whose five hours are
+// used up reads ↺ 第 N 位 in amber: the queue goes back to it once they refill.
 struct RankMark: View {
     let place: String
     let next: Bool
+    var order: QueueStatus.Place? = nil
+    // Wider while the queue follows the week resets, so every row's arrow fits and the columns still line up.
+    var wide = false
 
     var body: some View {
-        Group {
-            if next { PointerRank(text: place) } else { Pill(place, small: true) }
+        HStack(spacing: 3) {
+            if next { PointerRank(text: place) } else if order?.cooling == true { cooling } else { Pill(place, small: true) }
+            if let move = order?.move {
+                Text(move == "up" ? "↑" : "↓").font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(move == "up" ? Palette.deep : Palette.ink3)
+                    .accessibilityLabel(move == "up" ? "刚往前排了" : "刚往后排了")
+            }
         }
-        .frame(width: 56, alignment: .leading)
+        .frame(width: wide ? 74 : 56, alignment: .leading)
+    }
+
+    private var cooling: some View {
+        HStack(spacing: 3) {
+            Icon(.back, size: 9, color: Palette.attentionText, weight: 2.2)
+            Text(place).font(.system(size: 10, weight: .semibold)).monospacedDigit()
+        }
+        .foregroundStyle(Palette.attentionText)
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.horizontal, 6)
+        .frame(height: 17)
+        .background(Palette.attentionFill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Palette.attentionDash.opacity(0.55), lineWidth: 1))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(place)，5 小时额度回满后换回它")
     }
 }
 
@@ -466,12 +514,14 @@ struct ClaudeAnchorRow: View {
     var rule: CodexStrategyConfig.Rule? = nil
     var editing: Binding<Bool>? = nil
     var directory: AccountDirectory? = nil
+    var order: QueueStatus.Place? = nil
+    var wideRank = false
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
                 DragGrip(active: movable)
-                RankMark(place: place, next: next)
+                RankMark(place: place, next: next, order: order, wide: wideRank)
                 Seal(entry.name, style: entry.cli?.external != nil ? .external : .inUse, size: 18)
                 Text(accountName: entry.name).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
                 if let cli = entry.cli { CloudBadge(account: cli, size: 11) }
@@ -521,6 +571,11 @@ struct ClaudeRelayRow: View {
     // In the relay queue: its rule on the second line, and whether its line to change it is open.
     var rule: CodexStrategyConfig.Rule? = nil
     var editing: Binding<Bool>? = nil
+    // Where the service put it while the queue follows the week resets (12-01).
+    var order: QueueStatus.Place? = nil
+    var wideRank = false
+    // Some account in the queue is warmed (12-01): a narrow row keeps the column for it, empty or not.
+    var warmColumn = false
 
     private var cli: ManagedAccount? { entry.cli }
     private var notch: Int? { cli.flatMap { directory.notch(for: $0) } }
@@ -530,8 +585,11 @@ struct ClaudeRelayRow: View {
         // Two fixed layouts, so every row's numbers line up: a wide window (rows over 1080) gives the name 300
         // and the bars 452 and leaves the rest before the buttons; otherwise the name takes what is left.
         VStack(spacing: 0) {
+            // The warmup's start (12-01) is the first thing to go. A narrow row keeps a column for it in every row of the
+            // queue, so the numbers still line up, and only while the name keeps 280.
             ViewThatFits(in: .horizontal) {
                 line(wide: true).frame(minWidth: 1080)
+                if warmColumn { line(wide: false, warm: true) }
                 line(wide: false)
             }
             .padding(.leading, 9).padding(.trailing, 9).padding(.vertical, 8)
@@ -548,12 +606,12 @@ struct ClaudeRelayRow: View {
         .relayLinked(next ? cli?.id : nil)
     }
 
-    private func line(wide: Bool) -> some View {
+    private func line(wide: Bool, warm: Bool = false) -> some View {
         HStack(spacing: 9) {
             switch kind {
             case .queue(let rank, let movable):
                 DragGrip(active: movable)
-                RankMark(place: rank.map { "第 \($0) 位" } ?? "–", next: next)
+                RankMark(place: rank.map { "第 \($0) 位" } ?? "–", next: next, order: order, wide: wideRank)
             case .rotation(let movable):
                 DragGrip(active: movable)
                 if let desk = entry.desk { DeskNumber(desk: desk).frame(width: 30, alignment: .leading) }
@@ -563,10 +621,21 @@ struct ClaudeRelayRow: View {
             if wide {
                 identity.frame(width: 300, alignment: .leading)
                 telemetry(wide: true).frame(width: 452, alignment: .leading)
-                Spacer(minLength: 0)
+                // What is left before the buttons holds the warmup's start when it fits, and nothing when it does not.
+                if let warmMark {
+                    ViewThatFits(in: .horizontal) {
+                        warmMark
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity, alignment: .trailing)
+                } else {
+                    Spacer(minLength: 0)
+                }
             } else {
-                identity.frame(minWidth: 116, maxWidth: .infinity, alignment: .leading)
+                // With the warmup's column the name asks for 280 whatever it holds: every row chooses alike.
+                identity.frame(minWidth: 116, idealWidth: warm ? 280 : nil, maxWidth: .infinity, alignment: .leading)
                 telemetry(wide: false).frame(width: 298, alignment: .leading)
+                if warm { Group { if let warmMark { warmMark } }.frame(width: 76, alignment: .leading) }
             }
             // Most rows' buttons fit 186, so their numbers line up; a longer set just takes more.
             actions.fixedSize().frame(minWidth: 186, alignment: .trailing)
@@ -631,13 +700,20 @@ struct ClaudeRelayRow: View {
             if let cli {
                 if directory.primaryAction(for: cli) == .relogin {
                     Pill(cli.health.title, style: .attention, small: true).fixedSize()
-                } else {
+                } else if order?.cooling != true {
+                    // The amber ↺ 第 N 位 already says its five hours are used up and it is waited for (12-01).
                     LowPill(account: cli, notch: notch)
                 }
             } else {
                 Pill("仅桌面", small: true).fixedSize()
             }
         }
+    }
+
+    // In the relay queue only: when this account's 5-hour window gets warmed (12-01).
+    private var warmMark: WarmupMark? {
+        guard case .queue = kind, let plan = cli?.warmup, plan.enabled else { return nil }
+        return WarmupMark(plan: plan)
     }
 
     private var meta: String {
@@ -682,7 +758,9 @@ struct ClaudeRelayRow: View {
     private var actions: some View {
         HStack(spacing: 6) {
             if let join { Button(join.title, action: join.action).buttonStyle(.pill(.link)).disabled(service.accountBusy) }
-            if let count = cli?.creditCount, count > 0 { Pill("\(count) 张", small: true).help("剩 \(count) 张重置卡") }
+            if let cli, let count = cli.creditCount, count > 0 {
+                ResetCountChip(account: cli, directory: directory, count: count, help: "剩 \(count) 张重置卡", open: { present(.account($0)) })
+            }
             primary
             if let expand, cli != nil {
                 Button(action: expand) {
@@ -723,6 +801,37 @@ struct ClaudeRelayRow: View {
             ClaudeSwitchControl(entry: entry, use: use, directory: directory, switchTo: switchTo,
                                 login: { present(.desktop(.add)) })
         }
+    }
+}
+
+// A queue row's warmup (12-01, Gemini 稿): ☀ 07:30 自动, ☀ 暂不预热 in grey when it is skipped on purpose, ☀ 08:00 for a
+// fixed hour. Why that time is said only on the account's page.
+struct WarmupMark: View {
+    let plan: ClaudeWarmup
+
+    var body: some View {
+        let color = plan.paused ? Palette.ink3 : plan.automatic ? Palette.deep : Palette.ink2
+        HStack(spacing: 4) {
+            Icon(.sun, size: 11, color: color)
+            Text(text)
+        }
+        .font(.system(size: 11)).foregroundStyle(color).monospacedDigit()
+        .lineLimit(1).fixedSize()
+        .help(help)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("预热 \(text)")
+    }
+
+    private var text: String {
+        if plan.paused { return "暂不预热" }
+        guard plan.automatic else { return plan.hourClock }
+        return plan.startClock.map { "\($0) 自动" } ?? "自动"
+    }
+
+    private var help: String {
+        if plan.paused { return plan.explain ?? "自动预热：暂不预热" }
+        guard plan.automatic else { return "每天 \(plan.hourClock) 起预热" }
+        return plan.startClock.map { "按使用习惯自动预热，\($0) 开始；点开账号看原因" } ?? "按使用习惯自动预热"
     }
 }
 

@@ -474,6 +474,8 @@ fn claude_kind(window: &Window) -> Option<&'static str> {
 pub struct Runtime {
     entries: HashMap<String, Snapshot>,
     job: Option<(String, JoinHandle<Outcome>)>,
+    /// Queries that finished since the scheduler last looked: the account and its state.
+    finished: Vec<(String, &'static str)>,
     #[cfg(test)]
     pub transport: Option<Transport>,
     #[cfg(test)]
@@ -528,6 +530,43 @@ impl Runtime {
             })
             .map(|w| (100.0 - w.used_percent).clamp(0.0, 100.0))
             .reduce(f64::min)
+    }
+    /// The five-hour and seven-day windows of the last successful reading within the hour, as the
+    /// relay queue orders accounts by them. Older or missing readings order nothing.
+    pub fn order_reading(&self, id: &str, time: u64) -> Option<crate::auto_order::Reading> {
+        let entry = self.entries.get(id)?;
+        let checked_at = entry
+            .checked_at
+            .filter(|&t| t <= time && time - t <= 3600)?;
+        let window = |labels: [&str; 2], slot: &str| {
+            entry
+                .windows
+                .iter()
+                .find(|w| {
+                    w.scope.is_none()
+                        && w.kind.is_none()
+                        && (w.label == labels[0] || (w.label == labels[1] && w.slot == Some(slot)))
+                })
+                .map(|w| crate::auto_order::Window {
+                    remaining: (100.0 - w.used_percent).clamp(0.0, 100.0),
+                    resets_at: w.resets_at,
+                })
+        };
+        let reading = crate::auto_order::Reading {
+            checked_at,
+            five: window(["5 小时窗口", "主要窗口"], "primary"),
+            week: window(["7 天窗口", "次要窗口"], "secondary"),
+        };
+        (reading.five.is_some() || reading.week.is_some()).then_some(reading)
+    }
+    /// The kind of card the rules would spend (Claude's official next grant; a Codex card clears its
+    /// rate limits, taken as both windows).
+    pub fn automatic_credit_kind(&self, id: &str, time: u64) -> Option<&'static str> {
+        let entry = self.fresh(id, time)?;
+        match &entry.claude_resets {
+            Some(status) => status.claimable(time).map(|c| c.kind),
+            None => entry.reset_credits.as_ref().map(|_| "full"),
+        }
     }
     /// A successful query of the last interval that nothing is refreshing.
     fn fresh(&self, id: &str, time: u64) -> Option<&Snapshot> {
@@ -623,6 +662,40 @@ impl Runtime {
     }
     pub fn invalidate(&mut self, id: &str) {
         self.entries.remove(id);
+    }
+    /// A check renewed or confirmed this login: quota that waited for it asks again now.
+    pub fn renewed(&mut self, id: &str, time: u64) {
+        self.sooner(time, |key, state| {
+            key == id && matches!(state, "retry" | "expired" | "unauthorized")
+        });
+    }
+    /// The way to these accounts' provider is back: quota that did not get through asks again now.
+    pub fn network_back(&mut self, ids: &[String], time: u64) {
+        self.sooner(time, |key, state| {
+            state == "retry" && ids.iter().any(|id| id == key)
+        });
+    }
+    /// Not within 30 seconds of the last attempt, though: the usage endpoint's limit.
+    fn sooner(&mut self, time: u64, wanted: impl Fn(&str, &str) -> bool) {
+        for (key, entry) in &mut self.entries {
+            if entry.refreshing || !wanted(key, entry.state) {
+                continue;
+            }
+            let soonest = entry
+                .attempted_at
+                .map_or(time, |last| time.max(last.saturating_add(MIN_INTERVAL)));
+            entry.next_update = entry.next_update.min(soonest);
+        }
+    }
+    #[cfg(test)]
+    pub fn wait(&self) {
+        while self.job.as_ref().is_some_and(|(_, job)| !job.is_finished()) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    /// Asked for by a person and not started yet.
+    pub fn requested(&self, id: &str) -> bool {
+        self.entries.get(id).is_some_and(|entry| entry.queued)
     }
     pub fn due(&self, id: &str, time: u64) -> bool {
         self.job.is_none()
@@ -734,8 +807,13 @@ impl Runtime {
             let outcome = job
                 .join()
                 .unwrap_or_else(|_| Outcome::failure("retry", "额度查询中断，稍后重试"));
+            self.finished.push((id.clone(), outcome.state));
             self.complete(&id, outcome, time);
         }
+    }
+    /// Queries that finished since the last call, whoever polled them.
+    pub fn take_finished(&mut self) -> Vec<(String, &'static str)> {
+        std::mem::take(&mut self.finished)
     }
     pub fn stop(&mut self, time: u64) {
         self.finish(time);
@@ -777,6 +855,7 @@ impl Runtime {
             checked_at: entry.checked_at?,
             resets_at: core("5 小时窗口").and_then(|w| w.resets_at),
             weekly: core("7 天窗口").map(|w| (100.0 - w.used_percent).clamp(0.0, 100.0)),
+            week_resets_at: core("7 天窗口").and_then(|w| w.resets_at),
         })
     }
     /// When the last query of this account started, successful or not.
@@ -803,6 +882,49 @@ impl Runtime {
             delay: INTERVAL,
             reset_credits: None,
             claude_resets: None,
+        };
+        self.complete(id, outcome, time);
+    }
+    /// A successful reading of the core windows (used percent, reset time) taken at `time`, with a
+    /// Fable week and Claude's reset status when given.
+    #[cfg(test)]
+    pub fn record_reading(
+        &mut self,
+        id: &str,
+        five: (f64, Option<u64>),
+        week: (f64, Option<u64>),
+        fable: Option<f64>,
+        resets: Option<&Value>,
+        time: u64,
+    ) {
+        let window = |label: &str, (used_percent, resets_at): (f64, Option<u64>)| Window {
+            label: label.into(),
+            used_percent,
+            resets_at,
+            ..Default::default()
+        };
+        let mut windows = vec![window("5 小时窗口", five), window("7 天窗口", week)];
+        if let Some(used_percent) = fable {
+            windows.push(Window {
+                label: "7 天窗口".into(),
+                used_percent,
+                scope: Some("Fable".into()),
+                kind: Some("model".into()),
+                ..Default::default()
+            });
+        }
+        let outcome = Outcome {
+            state: "ready",
+            message: "额度已检查",
+            windows,
+            delay: INTERVAL,
+            // Codex reset credits as their endpoint lists them, else Claude's usage body.
+            reset_credits: resets
+                .filter(|r| r.get("credits").is_some())
+                .and_then(|r| crate::resets::Credits::parse(r, &Value::Null)),
+            claude_resets: resets
+                .filter(|r| r.get("credits").is_none())
+                .map(crate::claude_resets::parse),
         };
         self.complete(id, outcome, time);
     }

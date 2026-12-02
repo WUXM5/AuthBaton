@@ -15,6 +15,9 @@ struct ClaudeDesktopStatus: Decodable, Equatable, Sendable {
     let sessions: Int
     let pending: Int
     let restartNeeded: Bool
+    // Claude 桌面 runs and its Code tab cannot start a session until Claude is signed in to again (its log says
+    // session_stale_relogin); Chat works. False again once it is signed in to, restarted fine, or quit.
+    let codeRelogin: Bool
     var lastSync: LastSync? = nil
     let accounts: [Account]
     let snapshots: [Snapshot]
@@ -89,6 +92,8 @@ struct ClaudeDesktopStatus: Decodable, Equatable, Sendable {
         var lastSwitchAt: Double? = nil
 
         var isInstalled: Bool { installState == "installed" || installState == "needs_update" }
+        // On, with a newer plugin in AuthBaton than the one installed; updating asks for the admin password (12-02).
+        var needsUpdate: Bool { enabled && installState == "needs_update" }
     }
 
     struct TokenQuotaStatus: Decodable, Equatable, Sendable {

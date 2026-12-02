@@ -552,6 +552,45 @@ fn a_codex_check_saves_what_an_interrupted_check_left_before_reusing_its_profile
 }
 
 #[test]
+fn a_codex_check_a_shutdown_cut_off_checks_again_after_restart_and_keeps_its_renewal() {
+    let fixture = Fixture::new();
+    let (mut manager, _, rotated) = crashed_codex_check(&fixture, false);
+    manager.db.accounts[0].state = "checking".into();
+    manager.db.accounts[0].next_check = now() + 1800;
+    manager.save().unwrap();
+    let mut manager = fixture.manager();
+    manager.codex = Some(fixture.codex(false));
+    assert_eq!(manager.db.accounts[0].state, "retry");
+    assert!(due(&manager.db.accounts[0], now()), "no hand needed");
+    fs::write(fixture.root.join("quota-outage"), b"synthetic").unwrap();
+    manager.tick();
+    assert!(manager.job.is_some());
+    finish_account_job(&mut manager);
+    assert_eq!(fixture.platform.vault_read("a").unwrap(), rotated.encoded());
+}
+
+#[test]
+fn a_cut_off_check_of_an_account_without_automatic_maintenance_waits_for_a_person() {
+    let fixture = Fixture::new();
+    let (mut manager, _, rotated) = crashed_codex_check(&fixture, false);
+    manager.db.accounts[0].automatic = false;
+    manager.db.accounts[0].state = "checking".into();
+    manager.save().unwrap();
+    let mut manager = fixture.manager();
+    manager.codex = Some(fixture.codex(false));
+    let a = &manager.db.accounts[0];
+    assert_eq!(
+        (a.state.as_str(), a.message.as_str()),
+        ("attention", "上次检查被中断，请手动检查一次")
+    );
+    // The person's check takes back the renewed login first.
+    fs::write(fixture.root.join("quota-outage"), b"synthetic").unwrap();
+    manager.check("a", true).unwrap();
+    finish_account_job(&mut manager);
+    assert_eq!(fixture.platform.vault_read("a").unwrap(), rotated.encoded());
+}
+
+#[test]
 fn retry_save_after_a_restart_recovers_a_codex_rotation_from_the_profile() {
     let fixture = Fixture::new();
     let (mut manager, _, rotated) = crashed_codex_check(&fixture, false);

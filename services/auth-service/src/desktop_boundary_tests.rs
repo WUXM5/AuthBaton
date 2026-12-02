@@ -349,7 +349,7 @@ fn version_one_metadata_migrates_without_import_or_desktop_enablement() {
         )
         .unwrap();
     let manager = fixture.manager();
-    assert_eq!(manager.db.version, 9);
+    assert_eq!(manager.db.version, 11);
     assert!(!manager.db.desktop.enabled);
     assert!(manager.db.accounts.is_empty());
 }

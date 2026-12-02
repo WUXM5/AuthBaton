@@ -429,10 +429,9 @@ extension AccountDirectory {
 
     func rule(for id: String) -> CodexStrategyConfig.Rule? { strategy?.config.accounts.first { $0.id == id } }
 
-    // Priority counts only accounts of the same provider.
+    // Priority counts only accounts of the same provider, in the order the relay goes through them now.
     func rank(of account: ManagedAccount) -> Int? {
-        let rules = (strategy?.config.accounts ?? []).filter { rule in accounts.contains { $0.id == rule.id && $0.provider == account.provider } }
-        return rules.firstIndex { $0.id == account.id }.map { $0 + 1 }
+        relayOrder(account.provider).firstIndex(of: account.id).map { $0 + 1 }
     }
 
     // The 见底线 notch is only drawn where a rule is actually watching the account.
@@ -478,6 +477,10 @@ extension AccountDirectory {
             result.append(Issue(id: "desktop", summary: "桌面没连上", account: nil))
         }
         if strategy?.phase == "attention" { result.append(Issue(id: "strategy", summary: "自动换号停下了", account: nil)) }
+        // Seamless switching on with an outdated plugin (12-02): the menu bar names it and opens the Claude page.
+        if claudeDesktop?.codeRelay?.needsUpdate == true {
+            result.append(Issue(id: "code-relay-update", summary: "无感换号插件要更新", account: nil, page: .claude))
+        }
         let reminders = ExpiryReminder.all(accounts, dismissed: dismissed)
         if !reminders.isEmpty {
             result.append(Issue(id: "reminders", summary: "\(reminders.reduce(0) { $0 + $1.count }) 张重置卡快到期", account: reminders.first?.accountID))
@@ -490,6 +493,8 @@ struct Issue: Identifiable {
     let id: String
     let summary: String
     let account: String?
+    // Where it is dealt with, when that is a page rather than an account.
+    var page: Page? = nil
 }
 
 enum PrimaryAction {

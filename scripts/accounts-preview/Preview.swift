@@ -64,12 +64,17 @@ import Vision
     func restart() async { calls.append("restart {}") }
     func checkQuota(id: String? = nil) async { calls.append("accounts.quota \(id ?? "all")") }
     func refreshQuotaIfNeeded() async {}
+    // Auto order's two records (12-01) on top: a switch back, and a switch that kept a card.
+    var historyOrder = false
     func resetHistory(accountID: String?, before: String? = nil) async throws -> ResetHistoryPage {
-        try Fixture.decoder.decode(ResetHistoryPage.self, from: Data(#"{"entries":[{"id":"s-3:0","account_id":"synthetic-p","account_label":"Codex · 个人","source":"automatic","started_at":1790265600,"finished_at":1790265602,"outcome":"reset","message":"已用 1 张重置卡，将重新查询用量和剩余张数","trigger":{"remaining_percent":63.0,"threshold_percent":2,"expiring":true},"retry":false},{"id":"s-1:0","account_id":"synthetic-p","account_label":"Codex · 个人","source":"automatic","started_at":1790179200,"finished_at":1790179202,"outcome":"reset","message":"已用 1 张重置卡，将重新查询用量和剩余张数","trigger":{"remaining_percent":1.2,"threshold_percent":2},"retry":false},{"id":"s-2:0","account_id":"synthetic-p","account_label":"Codex · 个人","source":"legacy","started_at":1790089000,"finished_at":null,"outcome":"reset","message":"旧版本的记录没保存来源和结果时间","trigger":null,"retry":false}],"next_cursor":null,"total":3}"#.utf8))
+        let page = try Fixture.decoder.decode(ResetHistoryPage.self, from: Data(#"{"entries":[{"id":"s-3:0","account_id":"synthetic-p","account_label":"Codex · 个人","source":"automatic","started_at":1790265600,"finished_at":1790265602,"outcome":"reset","message":"已用 1 张重置卡，将重新查询用量和剩余张数","trigger":{"remaining_percent":63.0,"threshold_percent":2,"expiring":true},"retry":false},{"id":"s-1:0","account_id":"synthetic-p","account_label":"Codex · 个人","source":"automatic","started_at":1790179200,"finished_at":1790179202,"outcome":"reset","message":"已用 1 张重置卡，将重新查询用量和剩余张数","trigger":{"remaining_percent":1.2,"threshold_percent":2},"retry":false},{"id":"s-2:0","account_id":"synthetic-p","account_label":"Codex · 个人","source":"legacy","started_at":1790089000,"finished_at":null,"outcome":"reset","message":"旧版本的记录没保存来源和结果时间","trigger":null,"retry":false}],"next_cursor":null,"total":3}"#.utf8))
+        guard historyOrder else { return page }
+        let order = try Fixture.decoder.decode(ResetHistoryPage.self, from: Data(#"{"entries":[{"id":"s-5:0","account_id":"c-a","account_label":"a***@team.dev","source":"automatic","started_at":1790389804,"finished_at":1790389806,"outcome":"switch_back","message":"换回 a***@team.dev：周额度明天 14:00 重置，还剩 45%","trigger":null,"retry":false,"provider":"claude"},{"id":"s-4:0","account_id":"synthetic-p","account_label":"Codex · 12345678（个人）","source":"automatic","started_at":1790349322,"finished_at":1790349324,"outcome":"card_kept","message":"没用重置卡：周额度明天 11:00 自然重置，换到 Codex · nova","trigger":null,"retry":false,"provider":"codex"}],"next_cursor":null,"total":2}"#.utf8))
+        return ResetHistoryPage(entries: order.entries + page.entries, nextCursor: nil, total: page.total + order.total)
     }
     func clearLogin() {}
     func cancelLogin() async {}
-    func startLogin(provider: String, label: String, accountID: String? = nil, cloudAccountID: String? = nil) async {}
+    func startLogin(provider: String, label: String, accountID: String? = nil, cloudAccountID: String? = nil) async { calls.append("accounts.login \(provider)") }
     func readClientSignIns() async {}
     func submitLoginCode(_ code: String) async {}
 }
@@ -185,6 +190,145 @@ enum Fixture {
         if variant != "inuseexpanded" { UserDefaults.standard.removeObject(forKey: ClaudeRelayDeck.expandedKey) }
     }
 
+    // 自动预热 (12-01, Gemini 稿 PendingGemWarmUI) on the Claude page of "inuse": a*** first at 07:30 with its lunch break,
+    // beta-3 (Code in use) 08:20 and beta-2 09:10 after it; beta-1 a fixed 08:00 whose warmup this morning did not go out;
+    // beta-4 skipped on purpose (its week is at the line); lab switched off.
+    static func warmAuto(_ data: inout [String: Any], now: Double) {
+        let day = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: now)).timeIntervalSince1970
+        func plan(_ start: Double?, rank: Int?, explain: String, skipped: Bool = false) -> [String: Any] {
+            var plan: [String: Any] = ["enabled": true, "auto": true, "hour": 6, "running": false, "explain": explain, "skipped": skipped]
+            if let start { plan["start"] = day + start * 60 }
+            if let rank { plan["rank"] = rank }
+            return plan
+        }
+        let plans: [String: [String: Any]] = [
+            "c-a": plan(450, rank: 0, explain: "工作日多在 10:30 开工、12:30 午休，排接力第 1 位，07:30 预热正好午休时回满。"),
+            "c-b3": plan(500, rank: 1, explain: "工作日多在 10:30 开工，排接力第 2 位，比 #1 错开 50 分钟，避免同时见底。"),
+            "c-b2": plan(550, rank: 2, explain: "工作日多在 10:30 开工，排接力第 3 位，比 #2 错开 50 分钟，避免同时见底。"),
+            "c-b4": {
+                // Yesterday's warmup did not go out; skipped today, that is nothing to act on any more.
+                var skipped = plan(nil, rank: nil, explain: "7 天额度已到见底线（3%），已跳过自动预热。", skipped: true)
+                skipped["last"] = ["at": day - 16 * 3600, "ok": false, "message": "预热没发出去（网络连不上），已跳过本窗口"]
+                return skipped
+            }(),
+            "c-b1": ["enabled": true, "auto": false, "hour": 8, "running": false,
+                     "last": ["at": day + 8 * 3600, "ok": false, "message": "预热没发出去（Claude CLI 需要重新登录），已跳过本窗口"]],
+            "c-lab": ["enabled": false, "auto": true, "hour": 6, "running": false],
+        ]
+        data["accounts"] = (data["accounts"] as! [[String: Any]]).map { account in
+            guard let id = account["id"] as? String, let plan = plans[id] else { return account }
+            var account = account
+            account["warmup"] = plan
+            return account
+        }
+    }
+
+    // Claude's queue as the service ranks it in auto order (12-01, Gemini 稿 PendingGemOrderQueue). "order": ranked by the
+    // weeks, a*** first with its five hours used up, beta-2 moved up and next, beta-3 (in use) moved down; "orderback":
+    // a*** refilled, the queue waiting out the shortest stay to switch back to it ("orderbackother": across Teams); "orderhold": the person's order held;
+    // "orderurgent": held, with a***'s week running out unused; "ordernotice": the one-time notice; "orderrulesoff":
+    // Claude's relay off (its confirmation adds auto order).
+    static func order(_ data: inout [String: Any], _ scenario: String, now: Double) {
+        let format = ISO8601DateFormatter()
+        func at(_ seconds: Double) -> String { format.string(from: Date(timeIntervalSince1970: now + seconds)) }
+        let held = scenario == "orderhold" || scenario == "orderurgent"
+        let back = scenario.hasPrefix("orderback")
+        let cooling = !held && !back
+        // Five hours left and back in, week left and reset in, slack in hours.
+        let reads: [String: (five: Double, fiveIn: Double, week: Double, weekIn: Double, slack: Double)] = [
+            "c-a": (cooling ? 0 : 100, 1.5 * 3600, 48, (held ? 18 : 21) * 3600, held ? 0 : 2),
+            "c-b3": (95, 3 * 3600, 83, 72 * 3600, 32),
+            "c-b2": (100, 5 * 3600, 78, 48 * 3600, 11),
+            "c-b1": (100, 5 * 3600, 74, 120 * 3600, 85),
+        ]
+        data["accounts"] = (data["accounts"] as! [[String: Any]]).map { account in
+            guard let id = account["id"] as? String, let read = reads[id] else { return account }
+            var account = account
+            var usage = account["usage"] as! [String: Any]
+            var windows = usage["windows"] as! [[String: Any]]
+            for index in windows.indices where windows[index]["scope"] == nil {
+                let five = windows[index]["label"] as? String == "5 小时窗口"
+                windows[index]["used_percent"] = 100 - (five ? read.five : read.week)
+                windows[index]["resets_at_iso"] = at(five ? read.fiveIn : read.weekIn)
+            }
+            usage["windows"] = windows
+            account["usage"] = usage
+            return account
+        }
+        let week = held ? "周额度还剩 48%，照平时的用法约 19 小时用完，明天 11:00 重置，没有富余时间"
+            : "周额度还剩 48%，照平时的用法约 19 小时用完，明天 14:00 重置，富余约 2 小时"
+        let reasons = [
+            "c-a": cooling ? "5 小时额度用完了，回满后接着用它；" + week : week,
+            "c-b2": "周额度还剩 78%，照平时的用法约 37 小时用完，周四 09:00 重置，富余约 11 小时",
+            "c-b3": "周额度还剩 83%，照平时的用法约 40 小时用完，周五 16:00 重置，富余约 32 小时",
+            "c-b1": "周额度还剩 74%，照平时的用法约 35 小时用完，下周一 10:00 重置，富余约 4 天",
+            "c-b4": "周额度见底，周四 09:00 重置",
+        ]
+        // Held, the relay goes by the person's order and nothing moved.
+        let ranked = held ? ["c-a", "c-b3", "c-b2", "c-b1", "c-b4"] : ["c-a", "c-b2", "c-b3", "c-b1", "c-b4"]
+        let moves = cooling ? ["c-b2": "up", "c-b3": "down"] : [:]
+        let places: [[String: Any]] = ranked.enumerated().map { index, id in
+            var place: [String: Any] = ["id": id, "position": index + 1, "tier": id == "c-b4" ? 3 : 0, "reason": reasons[id]!,
+                                        "cooling": cooling && id == "c-a"]
+            if let move = moves[id] { place["move"] = move }
+            if let read = reads[id] {
+                place["week_resets_at"] = now + read.weekIn
+                place["slack_hours"] = read.slack
+                place["refill_at"] = now + read.fiveIn
+            }
+            return place
+        }
+        var queue: [String: Any] = ["on": true, "notice": scenario == "ordernotice", "accounts": places, "moved_at": now - 120,
+                                    "urgent": scenario == "orderurgent" ? ["c-a"] : [String]()]
+        if held { queue["hold_until"] = now + (scenario == "orderurgent" ? 6.25 : 9.7) * 3600 }
+        let why = "a***@team.dev 的周额度明天 14:00 重置，还剩 48%，富余约 2 小时"
+        if back {
+            // orderbackother: a*** in another organisation than beta-3.
+            queue["switch_back"] = ["target": "c-a", "waiting": "stay", "at": now + 18 * 60, "reason": why, "same_org": scenario == "orderback"]
+        } else if cooling {
+            // Waiting for its five hours: the wing stays on the account that takes over at the line.
+            queue["switch_back"] = ["target": "c-a", "waiting": "refill", "at": now + 1.5 * 3600, "reason": why]
+        }
+        var strategy = data["strategy"] as! [String: Any]
+        strategy["queue"] = ["claude": queue]
+        strategy["next_claude"] = scenario == "orderrulesoff" ? NSNull() : cooling ? "c-b2" : "c-a"
+        data["strategy"] = strategy
+    }
+
+    // Codex's queue in auto order: nova's week resets first and leads, so the queue waits for Codex's tasks to end
+    // to switch back to it; the two unopened weeks stay last. Off, the queue is the person's order and says nothing more.
+    static func codexOrder(_ data: inout [String: Any], on: Bool, now: Double) {
+        data["accounts"] = (data["accounts"] as! [[String: Any]]).map { account in
+            guard account["id"] as? String == "synthetic-nova" else { return account }
+            var account = account
+            var usage = account["usage"] as! [String: Any]
+            usage["windows"] = [["label": "7 天窗口", "used_percent": 55, "resets_at": now + 29 * 3600, "expires": false]]
+            account["usage"] = usage
+            return account
+        }
+        let unopened = "周额度还没开始计时，留到最后用，免得提前开始算 7 天"
+        let places: [[String: Any]] = [
+            ["id": "synthetic-nova", "position": 1, "tier": 0, "slack_hours": 9, "week_resets_at": now + 29 * 3600, "move": "up", "cooling": false,
+             "reason": "周额度还剩 45%，照平时的用法约 20 小时用完，明天 22:00 重置，富余约 9 小时"],
+            ["id": "synthetic-orbit", "position": 2, "tier": 0, "slack_hours": 50, "week_resets_at": now + 4.6 * 86400, "cooling": false,
+             "reason": "周额度还剩 99%，照平时的用法约 60 小时用完，下周一 10:00 重置，富余约 2 天"],
+            ["id": "synthetic-team", "position": 3, "tier": 2, "cooling": false, "reason": unopened],
+            ["id": "synthetic-p", "position": 4, "tier": 2, "move": "down", "cooling": false, "reason": unopened],
+        ]
+        var strategy = data["strategy"] as! [String: Any]
+        if on {
+            strategy["queue"] = ["codex": ["on": true, "notice": false, "accounts": places, "moved_at": now - 120, "urgent": [String](),
+                                           "switch_back": ["target": "synthetic-nova", "waiting": "codex_tasks",
+                                                           "reason": "Codex · nova 的周额度明天 22:00 重置，还剩 45%，富余约 9 小时"]]]
+        } else {
+            let manual = ["synthetic-orbit", "synthetic-p", "synthetic-team", "synthetic-nova"]
+            strategy["queue"] = ["codex": ["on": false, "notice": false, "urgent": [String](),
+                                           "accounts": manual.map { id in places.first { $0["id"] as? String == id }!.filter { $0.key != "move" } }]]
+        }
+        strategy["next_codex"] = "synthetic-nova"
+        data["strategy"] = strategy
+    }
+
     // An external source (contract 2.7) next to the Claude page of the 11-22 redesign: lab-center lends four Claude and two
     // Codex accounts in every mode. "external": none of them in the relay; "externalqueue": run-c and run-e joined it;
     // "externalinuse": Code uses run-c; "externalerror": the pairing lapsed, the rows keep their last numbers.
@@ -289,7 +433,7 @@ enum Fixture {
         }
         return [
             "installed": true, "running": true, "version": "4.4212.0", "switch_supported": true, "background": true, "syncing": false,
-            "headline": "3 个账号的会话都一样 · 在用 #2 work", "sessions": 25, "pending": 0, "restart_needed": false,
+            "headline": "3 个账号的会话都一样 · 在用 #2 work", "sessions": 25, "pending": 0, "restart_needed": false, "code_relogin": false,
             "last_sync": ["at": now - 140, "ok": true, "message": "没有要改的"],
             "accounts": [
                 account("h-nova", 1, "nova@example.invalid", "nova@example.invalid", alias: nil, inUse: false,
@@ -418,7 +562,7 @@ enum Fixture {
             data["claude_desktop"] = desktop
         case "desktopmissing":
             data["claude_desktop"] = ["installed": false, "running": false, "switch_supported": false, "background": true, "syncing": false,
-                                      "headline": "这台 Mac 上没找到 Claude 桌面", "sessions": 0, "pending": 0, "restart_needed": false,
+                                      "headline": "这台 Mac 上没找到 Claude 桌面", "sessions": 0, "pending": 0, "restart_needed": false, "code_relogin": false,
                                       "accounts": [], "snapshots": [], "symlinks": 0]
         case "connected":
             data["desktop"] = ["enabled": true, "port": 9522, "connected": true, "managed": true, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
@@ -482,6 +626,39 @@ enum Fixture {
             desktop["snapshots"] = []
             desktop["sessions"] = 0
             data["claude_desktop"] = desktop
+        case "guidedesk", "chatonly":
+            // No Code account (12-01): Claude 桌面 signed in as work (guidedesk) or as work and nova (chatonly), neither
+            // with a Code account; this Mac's Claude CLI signed in as dev.
+            data["accounts"] = (data["accounts"] as! [[String: Any]]).filter { $0["provider"] as? String != "claude" }
+            var desktop = claudeDesktop(now)
+            var rows = Array((desktop["accounts"] as! [[String: Any]]).prefix(2))
+            rows[0].removeValue(forKey: "linked_account")
+            desktop["accounts"] = scenario == "guidedesk" ? [rows[1]] : rows
+            data["claude_desktop"] = desktop
+            data["clients"] = [["id": "claude", "identity": "dev@example.invalid"]]
+        case "guidetwo":
+            // Two Code accounts just added in the guide, both in the relay, which is still off.
+            var list = data["accounts"] as! [[String: Any]]
+            var second = list.first { $0["provider"] as? String == "claude" }!
+            second["id"] = "synthetic-claude-b"; second["label"] = "Claude 备用"; second["identity"] = "b***@example.invalid"
+            second["native"] = false; second["state"] = "healthy"; second["message"] = ""; second["expires_at"] = now + 3600
+            list.append(second)
+            data["accounts"] = list
+            var strategy = data["strategy"] as! [String: Any]
+            var config = strategy["config"] as! [String: Any]
+            config["enabled"] = ["codex": true, "claude": false]
+            config["accounts"] = (config["accounts"] as! [[String: Any]])
+                + [["id": "synthetic-claude", "order": "switch_first", "participate": true, "below": 3],
+                   ["id": "synthetic-claude-b", "order": "switch_first", "participate": true, "below": 3]]
+            strategy["config"] = config
+            data["strategy"] = strategy
+        case "chatlinked":
+            // The account Chat uses has its Code account now.
+            var desktop = claudeDesktop(now)
+            var rows = desktop["accounts"] as! [[String: Any]]
+            rows[1]["linked_account"] = "synthetic-claude"
+            desktop["accounts"] = rows
+            data["claude_desktop"] = desktop
         case "codexone":
             // Just after the first Codex account, the desktop already connected (a lost one's band would take the strip's place).
             let list = data["accounts"] as! [[String: Any]]
@@ -535,13 +712,14 @@ enum Fixture {
             rows[2]["token_quota"] = ["state": "no_token", "message": "这个账号还没在 Claude 桌面用过 Code 模式", "checked_at": NSNull(), "windows": []]
             desktop["accounts"] = rows
             data["claude_desktop"] = desktop
-        case "coderelayon":
+        case "coderelayon", "coderelayupdate":
             // Code 无感换号 installed and active on a same-Team account; 2 accounts keep the footer visible.
+            // coderelayupdate: AuthBaton carries a newer plugin than the one installed (12-02).
             var desktop = claudeDesktop(now)
             let rows = (desktop["accounts"] as! [[String: Any]]).prefix(2)
             desktop["accounts"] = Array(rows)
             desktop["code_relay"] = [
-                "enabled": true, "install_state": "installed", "state": "active",
+                "enabled": true, "install_state": scenario == "coderelayupdate" ? "needs_update" : "installed", "state": "active",
                 "message": "已开启 · 当前账号 Claude 当前账号",
                 "active_label": "Claude 当前账号", "same_team": true,
                 "busy": false, "relayed_count": 3,
@@ -567,7 +745,7 @@ enum Fixture {
                 "busy": false, "relayed_count": 1,
             ]
             data["claude_desktop"] = desktop
-        case "coderelaydeskonly":
+        case "coderelaydeskonly", "deskrelogin", "deskreloginoff":
             // Code 无感换号 on, but every account is only signed in to Claude 桌面: no Code account in AuthBaton yet.
             data["accounts"] = (data["accounts"] as! [[String: Any]]).filter { $0["provider"] as? String != "claude" }
             var desktop = claudeDesktop(now)
@@ -575,13 +753,29 @@ enum Fixture {
             rows[0].removeValue(forKey: "linked_account")
             desktop["accounts"] = rows
             desktop["code_relay"] = [
-                "enabled": true, "install_state": "installed", "state": "waiting_account",
+                "enabled": scenario != "deskreloginoff", "install_state": "installed", "state": "waiting_account",
                 "message": "请先登录至少一个同 Team 的 Code 账号，即可无感换号",
                 "busy": false, "relayed_count": 0,
             ]
+            // deskrelogin: Claude 桌面's log says its Code tab wants a new sign-in (12-01); …off with 无感换号 off.
+            if scenario != "coderelaydeskonly" {
+                desktop["code_relogin"] = true
+                desktop["attention"] = "Claude 桌面要重新登录"
+            }
             data["claude_desktop"] = desktop
+        case "warmauto":
+            inUse(&data, "inuse", now: now)
+            warmAuto(&data, now: now)
         case let name where name.hasPrefix("inuse"):
             inUse(&data, name, now: now)
+        case let name where name.hasPrefix("order"):
+            // Claude's queue in auto order (12-01, Gemini 稿): the Claude page of "inuse" with the service's ranking.
+            inUse(&data, name == "orderrulesoff" ? "inuserulesoff" : "inuse", now: now)
+            order(&data, name, now: now)
+        case "codexorder", "codexorderoff":
+            // The Codex queue in auto order, waiting for Codex's tasks to end to switch back to nova; or auto order off.
+            data["desktop"] = ["enabled": true, "port": 9522, "connected": true, "managed": true, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
+            codexOrder(&data, on: scenario == "codexorder", now: now)
         case "claudeboth":
             // Claude 备用 also has nova's desktop login: its 换上 can move Claude Code, Claude 桌面 or both.
             var list = data["accounts"] as! [[String: Any]]
@@ -1260,10 +1454,19 @@ extension NSWindow {
         state.loginTarget = nil
         UserDefaults.standard.removeObject(forKey: "dismissedExpiryReminders")
         for key in [ClaudeUse.key, ClaudeUse.scopeKey, ClaudeUse.driftKey, CodexUse.key, CodexUse.hotKey, Onboarding.codexKey, Onboarding.claudeKey,
-                    ClaudeRelayDeck.expandedKey, ClaudeDrawer.openKey, CodexRelayDeck.expandedKey, CodexDrawer.openKey, ExternalGroup.openKey] {
+                    ClaudeRelayDeck.expandedKey, ClaudeDrawer.openKey, CodexRelayDeck.expandedKey, CodexDrawer.openKey, ExternalGroup.openKey,
+                    ChatOnlyPill.quietKey] {
             UserDefaults.standard.removeObject(forKey: key)
         }
+        // 无感换号's one-time sheet would open over any Claude page with two accounts; sections that test it clear this.
+        UserDefaults.standard.set(Onboarding.asked, forKey: Onboarding.relayOfferKey)
         ReminderModel.shared.reload()
+        // No update to show unless a section sets one up (12-01).
+        UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
+        UserDefaults.standard.removeObject(forKey: ChangelogModel.quietKey)
+        ChangelogModel.shared.shown = nil
+        ChangelogModel.shared.pending = nil
+        ChangelogModel.shared.quiet = false
         AppNavigation.shared.selection = nil
         AppNavigation.shared.desktopSheet = false
         AppNavigation.shared.claudeDetail = nil
@@ -1600,7 +1803,7 @@ extension NSWindow {
         check.expect(!Driver.visible("09:00", wait: 0.3), "关闭时不显示预热时间")
         check.expect(!Driver.hits("立即预热").isEmpty, "关闭自动预热时仍可立即预热")
         state.calls.removeAll()
-        if let label = Driver.hits("发一条短消息").first,
+        if let label = Driver.hits("开工前发一条短消息").first,
            let toggle = Driver.views(NSSwitch.self).min(by: {
                abs($0.convert($0.bounds, to: nil).midY - label.rect.midY) < abs($1.convert($1.bounds, to: nil).midY - label.rect.midY)
            }) {
@@ -2093,8 +2296,8 @@ extension NSWindow {
         check.expect(UserDefaults.standard.string(forKey: Onboarding.codexKey) == Onboarding.done, "先不用后记下引导已结束")
         check.expect(!Driver.visible("开始管理 Codex 账号", wait: 0.3) && Driver.visible("还没有 Codex 账号"), "先不用后回到普通空页面")
         select(.claude)
-        check.visible("开始管理 Claude 账号", "Claude 没有账号：起手卡")
-        check.expect(Driver.visible("本机 Claude Code 登录") && Driver.visible("在 Claude 桌面登录"), "列出本机 Claude Code 登录和 Claude 桌面")
+        check.visible("开始管理Claude", "Claude 没有账号：引导卡")
+        check.expect(Driver.visible("本机 Claude Code 登录") && Driver.visible("登录其他Code账号"), "列出本机 Claude Code 登录和登录其他 Code 账号")
         print("  → 有了第一个账号：一行提示")
         UserDefaults.standard.set(Onboarding.started, forKey: Onboarding.codexKey)
         Fixture.load("codexone", into: state)
@@ -2161,6 +2364,15 @@ extension NSWindow {
         Fixture.load("connected", into: state)
         select(.codex)
         check.visible("在上方", "在用的 orbit 在队列里留一行锚点")
+        // A row's card count spends one, through the same confirmation (11-29).
+        state.calls.removeAll()
+        if let chip = ["1张", "2张", "3张"].first(where: { !Driver.hits($0, .exact).isEmpty }), Driver.press(chip, .exact) {
+            check.expect(main.attachedSheet != nil && Driver.visible("成功后额度回满") && check.lastCall("accounts.reset_quota") == nil,
+                         "点 Codex 队列行的重置卡张数弹出用卡确认框，确认前不发请求")
+            if let sheet = main.attachedSheet { Driver.escape(sheet) }
+        } else {
+            check.expect(false, "找到 Codex 队列行的重置卡张数")
+        }
         if !Driver.press("先重置") { check.expect(false, "找到 12345678 的规则「≤2% · 先重置」") }
         state.calls.removeAll()
         // The rule line's switch is the lowest on the page; the relay's own sits in the queue's header.
@@ -2184,9 +2396,10 @@ extension NSWindow {
         check.visible("Code无感换号", "换号与设置里有 Code 无感换号条")
         // OCR reads the ellipsis as a dot.
         if !Driver.press("开启", .prefix) { check.expect(false, "找到「开启…」按钮") }
-        check.visible("管理员密码框", "安装确认框说明首次开启会弹管理员密码框")
+        check.visible("为什么要输管理员密码", "安装确认框说明为什么要输管理员密码")
         check.expect(Driver.visible("托管策略") || Driver.visible("托管配置"), "安装确认框主动解释 Claude 桌面的托管配置提示属正常现象")
-        check.expect(Driver.visible("短期访问令牌") && Driver.visible("原生直连"), "安装确认框写明只领短期访问令牌且由桌面内置引擎原生直连")
+        check.expect(Driver.visible("安装了什么") && Driver.visible("能不能撤") && !Driver.visible("短期访问令牌", wait: 0.3),
+                     "安装确认框只讲三点（12-01）：为什么要输密码、安装了什么、能不能撤")
         check.expect(check.lastCall("accounts.claude_desktop") == nil, "仅打开安装确认框不发请求")
         Driver.press("授权并开启", .exact)
         let enableCall = check.lastCall("accounts.claude_desktop") ?? ""
@@ -2324,6 +2537,13 @@ extension NSWindow {
         for _ in 0..<10 where check.lastCall("accounts.strategy") == nil { Driver.settle(0.2) }
         let lab = sentRules(check.lastCall("accounts.strategy")).first { $0["id"] as? String == "c-lab" }
         check.expect(lab?["participate"] as? Bool == true && main.attachedSheet == nil, "「加入接力」不弹框，发送 lab 参与的完整规则")
+        // A row's card count spends one, through the same confirmation (11-29).
+        state.calls.removeAll()
+        if !Driver.press("2张", .exact) { check.expect(false, "找到 beta-2 那行的「2 张」") }
+        // The lead wraps; match its start.
+        check.expect(main.attachedSheet != nil && Driver.visible("成功后这张卡") && check.lastCall("accounts.reset_quota") == nil,
+                     "点队列行的重置卡张数弹出用卡确认框，确认前不发请求")
+        if let sheet = main.attachedSheet { Driver.escape(sheet) }
         Driver.press("展开", .exact)
         // The Code card and the three queue cards each offer one.
         check.expect(UserDefaults.standard.bool(forKey: ClaudeRelayDeck.expandedKey) && Driver.hits("用1张重置卡").count >= 4, "「展开」换成整卡并记住")
@@ -2689,6 +2909,54 @@ extension NSWindow {
         main.orderFrontRegardless()
     }
 
+    section(47, "Claude 桌面要重新登录（12-01 Gemini 稿）：Claude Chat 卡底部一行写怎么做，ⓘ 点开说明，「打开 Claude」在右边；无感换号关着换说法；菜单栏 Chat 行第二行琥珀，点了去 Claude 页；登录好了都消失") {
+        UserDefaults.standard.set(ClaudeUse.desktop.rawValue, forKey: ClaudeUse.key)
+        defer { UserDefaults.standard.removeObject(forKey: ClaudeUse.key) }
+        // Not a first run: with no Code account a first sight would open the Claude guide (12-01).
+        UserDefaults.standard.set(Onboarding.done, forKey: Onboarding.claudeKey)
+        Fixture.load("deskrelogin", into: state)
+        select(.claude)
+        state.calls.removeAll()
+        check.visible("Claude桌面要重新登录", "Claude Chat 卡底部写「Claude 桌面要重新登录」")
+        check.visible("AuthBaton的Code账号正常", "无感换号开着：说 AuthBaton 的 Code 账号正常、在 Claude 里点「重新登录」即可")
+        check.visible("打开Claude", "右边有「打开 Claude」")
+        // ⓘ sits right after the line's text; OCR may read it into the line as ①. 「打开 Claude」 is not pressed here: it
+        // would bring this Mac's Claude forward.
+        if let hit = Driver.windows().flatMap(Driver.read).first(where: { Driver.normalize($0.text).contains("即可") }) {
+            let after = !Driver.normalize(hit.text).hasSuffix("即可")
+            Driver.click(hit.window, NSPoint(x: hit.rect.maxX + (after ? -8 : 14), y: hit.rect.midY))
+            check.visible("为什么要重新登录", "点 ⓘ 出说明气泡")
+            check.visible("这条提示会自动消失", "气泡写明 AuthBaton 不能替你登录、登录后提示自动消失")
+            check.visible("这里的账号不用改", "气泡写明这里的账号不用改")
+        } else {
+            check.expect(false, "找到提示行的「即可」")
+        }
+        closePopovers()
+        check.expect(state.calls.isEmpty, "看提示和说明不发请求")
+        Fixture.load("deskreloginoff", into: state)
+        Driver.settle(0.5)
+        check.visible("Code标签就能用了", "无感换号关着：说在 Claude 里点「重新登录」，Code 标签就能用了")
+        check.expect(!Driver.visible("AuthBaton的Code账号正常", wait: 0.3), "无感换号关着不提 AuthBaton 的 Code 账号")
+        Fixture.load("coderelaydeskonly", into: state)
+        Driver.settle(0.5)
+        check.expect(!Driver.visible("Claude桌面要重新登录", wait: 0.3), "登录好了：提示行消失")
+        print("  → 菜单栏")
+        main.orderOut(nil)
+        Fixture.load("deskrelogin", into: state)
+        var opened = false
+        let panel = open(MenuBarPanel(openWindow: { opened = true }), size: NSSize(width: 306, height: 900))
+        check.visible("Claude桌面要重新登录", "Chat 行第二行写「Claude 桌面要重新登录 ›」")
+        check.expect(!Driver.visible("会话一致", wait: 0.3), "要重新登录优先于「会话一致」")
+        AppNavigation.shared.show(.accounts)
+        Driver.press("Claude桌面要重新登录")
+        check.expect(opened && AppNavigation.shared.page == .claude, "点这一行打开主窗口的 Claude 页")
+        Fixture.load("coderelaydeskonly", into: state)
+        Driver.settle(0.5)
+        check.expect(!Driver.visible("Claude桌面要重新登录", wait: 0.3) && Driver.visible("会话一致"), "登录好了：第二行回到「会话一致」")
+        panel.orderOut(nil)
+        main.orderFrontRegardless()
+    }
+
     section(39, "菜单栏：在用云端续期的号时「退出」下一行写后果，点退出先确认，默认保持运行；没有时直接退出") {
         Fixture.load("cloudmix", into: state)
         main.orderOut(nil)
@@ -2704,6 +2972,583 @@ extension NSWindow {
         check.expect(!Driver.visible("在用云端号", wait: 0.4), "没有在用的云端号时「退出」下面不多一行")
         panel.orderOut(nil)
         main.orderFrontRegardless()
+    }
+    section(48, "Claude 首次使用引导（12-01 Gemini 稿 A1 / A2）：两步卡；认出的桌面号直接给「用此号登录 Code」并带出邮箱；导入本机登录；我只用桌面 Chat；加了号留在第 1 步，下一步是默认勾上的无感换号，取消勾选变「完成」") {
+        Fixture.load("guidedesk", into: state)
+        select(.claude)
+        check.visible("开始管理Claude", "没有 Code 账号：Claude 页换成引导卡")
+        check.expect(Driver.visible("已认出1个桌面账号"), "页头写已认出 1 个桌面账号、尚无 Code 账号")
+        check.expect(!Driver.visible("平时怎么用", wait: 0.3), "不再先问使用方式")
+        check.expect(Driver.visible("桌面已登录") && Driver.visible("用此号登录Code"), "认出的桌面号给「用此号登录 Code」")
+        check.expect(Driver.visible("导入本机登录") && Driver.visible("我只用桌面Chat"), "第 1 步有导入本机登录和「我只用桌面 Chat」")
+        snap("guide-1")
+        state.calls.removeAll()
+        Driver.press("用此号登录Code", .exact)
+        check.visible("用orbit@example.invalid登Code", "登录框带出这个邮箱")
+        check.expect(check.lastCall("accounts.login")?.contains("claude") == true, "点了就开始 Claude Code 登录")
+        snap("guide-login")
+        Driver.press("取消", .exact)
+        Driver.settle()
+        state.calls.removeAll()
+        Driver.press("导入本机登录", .exact)
+        check.expect(check.lastCall("accounts.import")?.contains("claude") == true, "「导入本机登录」调用 accounts.import(claude)")
+        Driver.press("我只用桌面Chat", .exact)
+        check.expect(UserDefaults.standard.string(forKey: ClaudeUse.key) == ClaudeUse.desktop.rawValue
+                     && UserDefaults.standard.string(forKey: Onboarding.claudeKey) == Onboarding.done, "「我只用桌面 Chat」设成只用桌面并结束引导")
+        check.expect(!Driver.visible("开始管理Claude", wait: 0.3), "引导收起")
+        print("  → 先不用：记成 Code 与桌面，在用 Code 卡接着提醒")
+        UserDefaults.standard.removeObject(forKey: ClaudeUse.key)
+        UserDefaults.standard.set(Onboarding.guide, forKey: Onboarding.claudeKey)
+        Driver.settle()
+        Driver.press("先不用", .exact)
+        check.expect(UserDefaults.standard.string(forKey: ClaudeUse.key) == ClaudeUse.both.rawValue
+                     && UserDefaults.standard.string(forKey: Onboarding.claudeKey) == Onboarding.done, "先不用：有桌面号、没有 Code 号时记成 Code 与桌面")
+        check.visible("桌面账号只用于Chat", "先不用后由在用 Code 卡接着说明")
+        print("  → 加了两个号")
+        UserDefaults.standard.removeObject(forKey: ClaudeUse.key)
+        UserDefaults.standard.set(Onboarding.guide, forKey: Onboarding.claudeKey)
+        UserDefaults.standard.removeObject(forKey: Onboarding.relayOfferKey)
+        Fixture.load("guidetwo", into: state)
+        Driver.settle()
+        check.expect(Driver.visible("已有2个Code账号") && Driver.count("已加入Code") == 2, "加了号留在第 1 步，列出已加入 Code 的号")
+        check.visible("再添加一个Code账号", "可以顺手再加一个")
+        check.expect(main.attachedSheet == nil, "引导进行中不弹补充确认框")
+        snap("guide-added")
+        Driver.press("下一步", .exact)
+        check.visible("在桌面无感换号", "下一步是无感换号")
+        check.expect(!Driver.visible("默认开启", wait: 0.3), "标题后没有「默认开启」标签")
+        check.expect(Driver.visible("为何输密码") && Driver.visible("装了什么") && Driver.visible("随时可撤"), "三点：为何输密码、装了什么、随时可撤")
+        check.visible("2个账号已入队", "自动接力已就绪，写入队的号数")
+        snap("guide-relay")
+        Driver.press("开启Claude桌面Code无感换号", .exact)
+        check.expect(!Driver.hits("完成", .exact).isEmpty && !Driver.visible("授权并完成", wait: 0.3), "取消勾选后按钮变「完成」")
+        snap("guide-relay-off")
+        Driver.press("开启Claude桌面Code无感换号", .exact)
+        state.calls.removeAll()
+        Driver.press("授权并完成", .suffix)
+        let call = check.lastCall("accounts.claude_desktop") ?? ""
+        check.expect(call.contains("\"desktop_action\":\"code_relay\"") && call.contains("\"enabled\":true") && call.contains("\"confirm\":true"),
+                     "「授权并完成」发 code_relay enabled:true confirm:true")
+        check.expect(UserDefaults.standard.string(forKey: Onboarding.claudeKey) == Onboarding.done
+                     && UserDefaults.standard.string(forKey: Onboarding.relayOfferKey) == Onboarding.asked, "引导结束，补充确认框不会再弹")
+        print("  → 取消勾选再点完成：不装")
+        UserDefaults.standard.set(Onboarding.relayStep, forKey: Onboarding.claudeKey)
+        UserDefaults.standard.removeObject(forKey: Onboarding.relayOfferKey)
+        Driver.settle()
+        Driver.press("开启Claude桌面Code无感换号", .exact)
+        state.calls.removeAll()
+        Driver.press("完成", .exact)
+        check.expect(state.calls.isEmpty && UserDefaults.standard.string(forKey: Onboarding.claudeKey) == Onboarding.done
+                     && UserDefaults.standard.string(forKey: Onboarding.relayOfferKey) == Onboarding.asked, "不勾选点「完成」：不发请求，也不再弹补充确认框")
+    }
+    section(49, "无感换号补充确认框（12-01 Gemini 稿 B）：跳过引导或老用户第一次有 2 个 Code 账号、本机有 Claude 桌面、无感换号没开时弹一次；三点说明；暂不开启不发请求、之后不再弹；1 个 Code 账号不弹") {
+        UserDefaults.standard.set(Onboarding.done, forKey: Onboarding.claudeKey)
+        UserDefaults.standard.removeObject(forKey: Onboarding.relayOfferKey)
+        Fixture.load("claude2", into: state)
+        select(.claude)
+        check.expect(main.attachedSheet != nil && Driver.visible("开启Claude桌面Code无感换号"), "两个 Code 账号、无感换号没开：弹补充确认框")
+        check.expect(Driver.visible("已有2个Code账号") && Driver.visible("为什么要输管理员密码") && Driver.visible("安装了什么") && Driver.visible("能不能撤"),
+                     "框里写号数和三点")
+        snap("relay-offer")
+        state.calls.removeAll()
+        Driver.press("暂不开启", .exact)
+        check.expect(main.attachedSheet == nil && check.lastCall("accounts.claude_desktop") == nil, "暂不开启：关框、不发请求")
+        check.expect(UserDefaults.standard.string(forKey: Onboarding.relayOfferKey) == Onboarding.asked, "记下已经问过")
+        select(.accounts)
+        select(.claude)
+        check.expect(main.attachedSheet == nil, "再回 Claude 页不再弹")
+        print("  → 只有 1 个 Code 账号")
+        UserDefaults.standard.removeObject(forKey: Onboarding.relayOfferKey)
+        Fixture.load("default", into: state)
+        select(.accounts)
+        select(.claude)
+        check.expect(main.attachedSheet == nil, "1 个 Code 账号不弹")
+    }
+    section(50, "只有桌面账号（12-01 Gemini 稿 C1）：Code 与桌面、0 个 Code 账号时在用 Code 卡写明并给每个桌面号「用 … 登 Code」；侧栏「仅 Chat」；菜单栏 Chat 行下一条提醒加按钮；改成只用桌面后都消失") {
+        UserDefaults.standard.set(ClaudeUse.both.rawValue, forKey: ClaudeUse.key)
+        defer { UserDefaults.standard.removeObject(forKey: ClaudeUse.key) }
+        UserDefaults.standard.set(Onboarding.done, forKey: Onboarding.claudeKey)
+        Fixture.load("chatonly", into: state)
+        select(.claude)
+        check.visible("桌面账号只用于Chat", "在用 Code 卡写桌面账号只用于 Chat")
+        check.expect(Driver.visible("尚无Code账号") && Driver.visible("仅Chat"), "Code 卡头写尚无 Code 账号，侧栏 Claude 写仅 Chat")
+        check.expect(Driver.visible("用orbit@example.invalid登Code") && Driver.visible("用nova@example.invalid登Code"), "每个桌面号一行「用 … 登 Code」")
+        snap("chatonly")
+        state.calls.removeAll()
+        Driver.press("用orbit@example.invalid登Code", .exact)
+        check.visible("用orbit@example.invalid登Code", "点了打开带这个邮箱的 Claude Code 登录")
+        check.expect(check.lastCall("accounts.login")?.contains("claude") == true, "登录已开始")
+        Driver.press("取消", .exact)
+        Driver.settle()
+        print("  → 菜单栏")
+        main.orderOut(nil)
+        var opened = false
+        // As the app's openWindow does: the window comes to the front, on the page the panel picked.
+        let panel = open(MenuBarPanel(openWindow: { opened = true; main.orderFrontRegardless() }), size: NSSize(width: 306, height: 900))
+        check.visible("尚无Code账号", "菜单栏 Chat 行下面写尚无 Code 账号")
+        snap("menubar-chatonly")
+        AppNavigation.shared.show(.accounts)
+        Driver.press("用orbit@example.invalid登Code", .exact)
+        check.expect(opened && AppNavigation.shared.page == .claude, "点按钮打开主窗口的 Claude 页")
+        panel.orderOut(nil)
+        main.orderFrontRegardless()
+        Driver.settle()
+        check.visible("用orbit@example.invalid登Code", "主窗口 Claude 页打开带这个邮箱的登录")
+        Driver.press("取消", .exact)
+        Driver.settle()
+        print("  → 我只用桌面 Chat")
+        Driver.press("我只用桌面Chat", .prefix)
+        check.expect(UserDefaults.standard.string(forKey: ClaudeUse.key) == ClaudeUse.desktop.rawValue, "设成只用桌面")
+        check.expect(!Driver.visible("桌面账号只用于Chat", wait: 0.3) && !Driver.visible("仅Chat", wait: 0.3), "提醒和侧栏「仅 Chat」都消失")
+    }
+    section(51, "在用桌面号没补 Code（12-01 Gemini 稿 C2）：已有 Code 账号、Chat 在用的号没有对应 Code 账号时 Claude Chat 条上「未登 Code」，点开说明、「用 … 登 Code」和「不再提醒」；不再提醒（按账号记住）或补登后消失") {
+        select(.claude)
+        check.visible("未登Code", "Chat 条上有「未登 Code」")
+        Driver.press("未登Code", .suffix)
+        check.visible("仅用于桌面Chat", "点开浮层说明只用于桌面 Chat")
+        check.expect(Driver.visible("用orbit@example.invalid登Code") && Driver.visible("不再提醒"), "浮层给「用 … 登 Code」和「不再提醒」")
+        snap("chat-unlinked")
+        state.calls.removeAll()
+        Driver.press("用orbit@example.invalid登Code", .exact)
+        check.visible("用orbit@example.invalid登Code", "点了打开带这个邮箱的 Claude Code 登录")
+        Driver.press("取消", .exact)
+        Driver.settle()
+        Driver.press("未登Code", .suffix)
+        Driver.press("不再提醒", .exact)
+        check.expect(!Driver.visible("未登Code", wait: 0.4), "不再提醒后胶囊消失")
+        check.expect(UserDefaults.standard.string(forKey: ChatOnlyPill.quietKey)?.contains("h-orbit") == true, "按账号记住")
+        UserDefaults.standard.removeObject(forKey: ChatOnlyPill.quietKey)
+        Driver.settle()
+        check.visible("未登Code", "清掉记住后胶囊回来")
+        Fixture.load("chatlinked", into: state)
+        check.expect(!Driver.visible("未登Code", wait: 0.4), "补登后（桌面号有了对应 Code 账号）胶囊消失")
+    }
+    // Auto order (12-01, Gemini 稿 PendingGemOrderQueue / Settings / Notes): the queue shows the service's order and why.
+    // Two labels on one queue row: the name sits a line above the place, so a little apart.
+    func sameRow(_ a: String, _ b: String) -> Bool {
+        let (first, second) = (Driver.normalize(a), Driver.normalize(b))
+        return Driver.windows().contains { window in
+            let lines = Driver.read(window)
+            return lines.contains { x in
+                Driver.normalize(x.text).contains(first) && lines.contains { y in
+                    Driver.normalize(y.text).contains(second) && abs(y.rect.midY - x.rect.midY) < 18 && abs(y.rect.midX - x.rect.midX) < 260
+                }
+            }
+        }
+    }
+    // The switch in a popover, or the one beside a label in the page.
+    func popoverSwitch() -> NSSwitch? {
+        Driver.views(NSSwitch.self).first { $0.window.map { String(describing: type(of: $0)).contains("Popover") } == true }
+    }
+    // The order chip in the page, not the popover's title: a click opens its menu, another closes it.
+    func pressOrderChip(_ key: String) -> Bool {
+        guard let hit = Driver.read(main).compactMap({ Driver.narrow($0, to: key) }).first else {
+            print("  ✗ 页面上找不到「\(key)」")
+            return false
+        }
+        Driver.click(main, hit.center)
+        Driver.settle()
+        return true
+    }
+    func switchBeside(_ label: String) -> NSSwitch? {
+        let anchors = Driver.hits(label, .exact)
+        return Driver.views(NSSwitch.self).first { view in
+            let rect = view.convert(view.bounds, to: nil)
+            return anchors.contains { $0.window == view.window && abs(rect.midY - $0.rect.midY) < 14 && rect.minX > $0.rect.maxX - 2 && rect.minX - $0.rect.maxX < 40 }
+        }
+    }
+    section(52, "自动排序队列（12-01 Gemini 稿）：队列按服务给的顺序排，变位的号带 ↑ / ↓，冷却中的第 1 位琥珀 ↺；悬停气泡写服务给的原因，只在自动排序开着时有；队列标题「按周额度」菜单里有开关和 Claude 的说明") {
+        main.setContentSize(NSSize(width: 1020, height: 1300))
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)); RelayHint.shared.id = nil }
+        Fixture.load("order", into: state)
+        select(.claude)
+        check.expect(state.directory!.relayOrder("claude") == ["c-a", "c-b2", "c-b3", "c-b1", "c-b4", "c-lab"]
+                     && state.directory!.claudeRules.map(\.id) == ["c-a", "c-b3", "c-b2", "c-b1", "c-b4", "c-lab"], "顺序用服务给的，不用保存的手动顺序")
+        check.expect(sameRow("第2位", "beta-2") && sameRow("第3位", "beta-3") && sameRow("第4位", "beta-1"), "队列行按服务顺序：beta-2 第 2 位，beta-3 第 3 位，beta-1 第 4 位")
+        check.expect(Driver.count("第3位") >= 2, "在用卡底下也写第 3 位（和队列一致）")
+        // OCR reads 額 for 额 in the small chip now and then.
+        check.visible("按周", "队列标题写「按周额度」")
+        check.expect(Driver.count("已见底") == 1, "冷却中的第 1 位不再另挂「已见底」，只有周额度用完的 beta-4 有")
+        check.expect(!Driver.visible("照平时的用法", wait: 0.3), "平时不显示原因")
+        RelayHint.shared.id = "c-a"
+        check.expect(Driver.visible("回满后接着用它") && Driver.visible("5小时额度"), "悬停第 1 位：气泡写服务给的原因，琥珀一行写 5 小时额度几点回满")
+        RelayHint.shared.id = "c-b4"
+        check.visible("周额度见底", "悬停 beta-4：写周额度见底")
+        RelayHint.shared.id = nil
+        check.expect(!Driver.visible("回满后接着用它", wait: 0.3), "移开后气泡收起")
+        state.calls.removeAll()
+        if !pressOrderChip("按周") { check.expect(false, "找到「按周额度」") }
+        check.visible("到期自动排序", "点开菜单：标题是按周额度到期自动排序")
+        check.visible("5小时回满后自动换回", "菜单里写 Claude 的说明")
+        if let toggle = popoverSwitch() { Driver.click(toggle) } else { check.expect(false, "找到菜单里的开关") }
+        for _ in 0..<10 where check.lastCall("accounts.auto_order") == nil { Driver.settle(0.2) }
+        let off = check.lastCall("accounts.auto_order") ?? ""
+        check.expect(off.contains("\"order_action\":\"off\"") && off.contains("\"provider\":\"claude\"") && main.attachedSheet == nil,
+                     "关掉自动排序直接发 accounts.auto_order(claude, off)，不弹确认")
+        _ = pressOrderChip("按周")
+        check.expect(popoverSwitch() == nil, "再点一下收起菜单")
+        print("  → 保持中不排、不给原因")
+        Fixture.load("orderhold", into: state)
+        RelayHint.shared.id = "c-a"
+        check.expect(!Driver.visible("照平时的用法", wait: 0.4), "保持中（排序暂停）悬停不出原因")
+        RelayHint.shared.id = nil
+        print("  → 自动接力关着：没有排序菜单")
+        Fixture.load("orderrulesoff", into: state)
+        check.expect(!Driver.visible("按周", wait: 0.4) && Driver.visible("自动接力关着"), "自动接力关着时队列标题没有排序菜单")
+        print("  → Codex")
+        Fixture.load("codexorder", into: state)
+        select(.codex)
+        check.expect(sameRow("第1位", "nova") && sameRow("第4位", "12345678"), "Codex 队列也按服务顺序：nova 第 1 位，12345678 第 4 位")
+        RelayHint.shared.id = "synthetic-team"
+        check.visible("周额度还没开始计时", "悬停 Codex 的号同样写原因")
+        RelayHint.shared.id = nil
+        if !pressOrderChip("按周") { check.expect(false, "找到 Codex 的「按周额度」") }
+        check.visible("没有任务在跑", "Codex 的说明写只在没有任务时换回")
+        _ = pressOrderChip("按周")
+        Fixture.load("codexorderoff", into: state)
+        check.expect(Driver.visible("固定顺序") && !Driver.visible("按周", wait: 0.3), "Codex 关着自动排序：标题写「固定顺序」")
+        state.calls.removeAll()
+        if !pressOrderChip("固定顺序") { check.expect(false, "找到「固定顺序」") }
+        if let toggle = popoverSwitch() { Driver.click(toggle) } else { check.expect(false, "找到 Codex 菜单里的开关") }
+        for _ in 0..<10 where check.lastCall("accounts.auto_order") == nil { Driver.settle(0.2) }
+        let on = check.lastCall("accounts.auto_order") ?? ""
+        check.expect(on.contains("\"order_action\":\"on\"") && on.contains("\"provider\":\"codex\""), "打开 Codex 的自动排序发 accounts.auto_order(codex, on)")
+        _ = pressOrderChip("固定顺序")
+    }
+    section(53, "换回在等（12-01 Gemini 稿）：卡套 ▶ 变 ↺ 加倒计时，浮起顶栏写多久后换回、原因和「提前换」；第 1 位还在等 5 小时回满时卡套仍是见底接手的 ▶ 第 N 位；Codex 等任务结束") {
+        main.setContentSize(NSSize(width: 1020, height: 1300))
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)); RelayWing.shared.previewOpen = false }
+        Fixture.load("orderback", into: state)
+        select(.claude)
+        check.expect(Driver.text().contains { Driver.normalize($0).range(of: #"\d+分钟$"#, options: .regularExpression) != nil } && !Driver.visible("提前换", wait: 0.3),
+                     "静止的卡套只写倒计时（N 分钟）和第 1 位，不露「提前换」")
+        RelayWing.shared.previewOpen = true
+        check.expect(Driver.visible("分钟后换回") && Driver.visible("富余约2小时"), "浮起后顶栏写「N 分钟后换回」，下面是服务给的原因")
+        state.calls.removeAll()
+        Driver.press("提前换", .suffix)
+        check.expect((check.lastCall("accounts.activate") ?? "").contains("\"c-a\""), "「提前换」现在就换回 a***")
+        check.expect(!Driver.visible("重建缓存", wait: 0.3), "同组织：身份行照旧，不写重建缓存")
+        Fixture.load("orderbackother", into: state)
+        check.visible("换过去要重建缓存", "跨组织：浮起卡身份行写「不同 Team · 换过去要重建缓存」")
+        RelayWing.shared.previewOpen = false
+        print("  → 第 1 位还在等 5 小时回满")
+        Fixture.load("order", into: state)
+        RelayWing.shared.previewOpen = true
+        check.expect(!Driver.visible("后换回", wait: 0.4) && Driver.visible("beta-2"), "等回满时卡套仍是见底接手的 beta-2")
+        RelayWing.shared.previewOpen = false
+        print("  → Codex")
+        Fixture.load("codexorder", into: state)
+        select(.codex)
+        check.visible("等任务", "Codex 的卡套写「等任务」")
+        RelayWing.shared.previewOpen = true
+        check.visible("任务结束后换回", "浮起后顶栏写 Codex 任务结束后换回")
+        check.visible("明天22:00重置", "浮起后写服务给的原因")
+        Driver.press("提前换", .suffix)
+        check.expect(main.attachedSheet != nil, "Codex 的「提前换」走换号确认框")
+        if let sheet = main.attachedSheet { Driver.escape(sheet) }
+    }
+    section(54, "保持提示与老用户提示（12-01 Gemini 稿）：拖动或手动换号后保持 10 小时，标题写「已暂停」，白底条写多久后恢复和「现在恢复」；有号快用不完时同一条变琥珀点名；老用户一次性提示「知道了」「关掉自动排序」各发一次") {
+        main.setContentSize(NSSize(width: 1020, height: 1300))
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
+        Fixture.load("order", into: state)
+        select(.claude)
+        check.expect(!Driver.visible("按你的顺序保持中", wait: 0.3) && !Driver.visible("队列现在默认", wait: 0.3), "正常自动排序时没有提示条")
+        Fixture.load("orderhold", into: state)
+        check.visible("后恢复自动排序", "保持中：白底条写多久后恢复")
+        check.visible("暂停）", "保持中：标题写已暂停")
+        check.expect(!Driver.visible("用不完", wait: 0.3), "没有号快用不完时不点名")
+        state.calls.removeAll()
+        if !Driver.press("现在恢复", .exact) { check.expect(false, "找到「现在恢复」") }
+        let resume = check.lastCall("accounts.auto_order") ?? ""
+        check.expect(resume.contains("\"order_action\":\"resume\"") && resume.contains("\"provider\":\"claude\""), "「现在恢复」发 accounts.auto_order(claude, resume)")
+        Fixture.load("orderurgent", into: state)
+        check.visible("用不完", "有号快用不完：同一条变琥珀点名")
+        check.visible("还剩48%", "点名的号写周额度还剩多少")
+        print("  → 撤销拖动连保持一起撤回")
+        let directory = state.directory!
+        let before = directory.claudeRules.map(\.id)
+        RelayUndo.shared.offer("beta-2 已移到第 1 位", provider: "claude", order: before, holdUntil: directory.queue("claude")?.holdUntil)
+        state.calls.removeAll()
+        if !Driver.press("撤销", .prefix) { check.expect(false, "找到「撤销」") }
+        for _ in 0..<10 where check.lastCall("accounts.strategy") == nil { Driver.settle(0.2) }
+        let undone = check.lastCall("accounts.strategy") ?? ""
+        let hold = Int(directory.queue("claude")?.holdUntil ?? 0)
+        check.expect(undone.contains("\"hold_until\":\(hold)") && undone.contains("\"provider\":\"claude\"")
+                     && sentRules(undone).map { $0["id"] as? String ?? "" }.filter { $0.hasPrefix("c-") } == before, "撤销发回原顺序和拖动前的保持时刻")
+        Fixture.load("order", into: state)
+        RelayUndo.shared.offer("beta-2 已移到第 1 位", provider: "claude", order: before, holdUntil: state.directory!.queue("claude")?.holdUntil)
+        state.calls.removeAll()
+        if !Driver.press("撤销", .prefix) { check.expect(false, "找到「撤销」") }
+        for _ in 0..<10 where check.lastCall("accounts.strategy") == nil { Driver.settle(0.2) }
+        check.expect((check.lastCall("accounts.strategy") ?? "").contains("\"hold_until\":0"), "拖动前没有保持：撤销发 hold_until 0，清掉拖动带来的保持")
+        print("  → 老用户一次性提示")
+        Fixture.load("ordernotice", into: state)
+        check.visible("队列现在默认按周额度到期自动排序", "老用户升级后队列标题下一条提示")
+        state.calls.removeAll()
+        if !Driver.press("知道了") { check.expect(false, "找到「知道了」") }
+        check.expect((check.lastCall("accounts.auto_order") ?? "").contains("\"order_action\":\"dismiss\""), "「知道了」发 dismiss")
+        state.calls.removeAll()
+        if !Driver.press("关掉自动排序") { check.expect(false, "找到「关掉自动排序」") }
+        check.expect((check.lastCall("accounts.auto_order") ?? "").contains("\"order_action\":\"off\"") && main.attachedSheet == nil, "「关掉自动排序」发 off，不弹框")
+    }
+    section(55, "开启自动接力确认框（12-01 Gemini 稿）：自动排序开着时多一段「没见底也可能换回」和保持 10 小时；自动排序关着的一边不写") {
+        Fixture.load("orderrulesoff", into: state)
+        select(.claude)
+        if let toggle = switchBeside("自动接力") { Driver.click(toggle) } else { check.expect(false, "找到 Claude 的自动接力开关") }
+        check.visible("开启Claude自动接力", "打开 Claude 的自动接力先弹确认框")
+        check.visible("排第1的号更紧", "确认框写没见底也可能换回")
+        check.visible("保持10小时", "确认框写拖动或手动换号后保持 10 小时")
+        if let sheet = main.attachedSheet { Driver.escape(sheet) }
+        Fixture.load("off", into: state)
+        select(.codex)
+        if let toggle = switchBeside("自动接力") { Driver.click(toggle) } else { check.expect(false, "找到 Codex 的自动接力开关") }
+        check.expect(Driver.visible("开启Codex自动接力") && !Driver.visible("就算当前号还没见底", wait: 0.3), "自动排序没开的 Codex 确认框不写这一段")
+        if let sheet = main.attachedSheet { Driver.escape(sheet) }
+    }
+    section(56, "执行记录的两种新结果（12-01）：换回写「已换回」，省下重置卡改换号写「已换号」，消息行叫「原因」；不再显示成「未提交」") {
+        state.historyOrder = true
+        defer { state.historyOrder = false }
+        Fixture.load("order", into: state)
+        select(.claude)
+        if !Driver.press("执行记录", .suffix) { check.expect(false, "找到「执行记录」") }
+        check.expect(Driver.visible("已换回") && Driver.visible("已换号"), "两种新结果有标签")
+        check.expect(Driver.visible("原因") && Driver.visible("换回a***@team.dev") && Driver.visible("没用重置卡"), "消息行叫「原因」，写服务给的话")
+        check.expect(!Driver.visible("未提交", wait: 0.3), "不再显示成「未提交」")
+        Driver.press("完成", .exact)
+    }
+    section(57, "菜单栏（12-01 Gemini 稿）：保持期间快用不完的号并进「N 件事要处理」；没保持时不点名；换号列表跟队列顺序") {
+        main.orderOut(nil)
+        defer { main.orderFrontRegardless() }
+        Fixture.load("orderurgent", into: state)
+        var panel = open(MenuBarPanel(openWindow: {}), size: NSSize(width: 306, height: 760))
+        check.expect(Driver.visible("件事要处理") && Driver.visible("a***@team.dev周额度快过期"), "保持中快用不完的号并进「N 件事要处理」")
+        panel.orderOut(nil)
+        Fixture.load("order", into: state)
+        panel = open(MenuBarPanel(openWindow: {}), size: NSSize(width: 306, height: 760))
+        check.expect(!Driver.visible("周额度快过期", wait: 0.3), "没在保持时不点名")
+        panel.orderOut(nil)
+        Fixture.load("codexorder", into: state)
+        panel = open(MenuBarPanel(openWindow: {}), size: NSSize(width: 306, height: 760))
+        let y = { (name: String) in Driver.hits(name).filter { $0.window == panel }.map(\.rect.midY).max() ?? -1 }
+        check.expect(y("nova") > y("lab team") && y("lab team") > y("12345678"), "Codex 换号列表按队列顺序：nova、lab team、12345678")
+        panel.orderOut(nil)
+    }
+    // The switch beside a label on the account page: the nearest NSSwitch on its line.
+    func switchNear(_ text: String) -> NSSwitch? {
+        guard let label = Driver.hits(text).first else { return nil }
+        return Driver.views(NSSwitch.self).min {
+            abs($0.convert($0.bounds, to: nil).midY - label.rect.midY) < abs($1.convert($1.bounds, to: nil).midY - label.rect.midY)
+        }
+    }
+    section(58, "自动预热（12-01 Gemini 稿）：账号详情下拉第一项「自动（按使用习惯）」、下面是整点；自动写「自动 · 07:30」和服务给的一句说明，选整点发 auto:false 和 hour，选自动发 auto:true 不带 hour；有意跳过写「自动 · 暂不预热」；手动不写说明，没发出去照旧写；关着时说明讲自动，打开发 auto:true") {
+        Fixture.load("warmauto", into: state)
+        select(.claude, "c-a")
+        check.visible("自动 · 07:30", "自动模式的按钮写今天的起点")
+        check.visible("12:30 午休", "下拉下面一行写服务给的说明")
+        state.calls.removeAll()
+        Driver.menuChoice = "08:00"
+        Driver.lastMenu = []
+        Driver.press("自动 · 07:30")
+        Driver.settle()
+        let titles = Driver.lastMenu.map(\.title)
+        check.expect((titles.firstIndex(of: "自动（按使用习惯）") ?? 99) < (titles.firstIndex(of: "00:00") ?? -1) && titles.contains("23:00"),
+                     "下拉第一项是「自动（按使用习惯）」，下面是 00:00–23:00")
+        let fixed = check.lastCall("accounts.warmup") ?? ""
+        check.expect(fixed.contains("\"c-a\"") && fixed.contains("\"auto\":false") && fixed.contains("\"hour\":8") && fixed.contains("\"enabled\":true"),
+                     "选整点调用 accounts.warmup(enabled:true, auto:false, hour:8)")
+        if fixed.isEmpty { print("    菜单：\(titles)  调用：\(state.calls)") }
+        select(.claude, "c-b1")
+        check.visible("预热没发出去", "手动的预热没发出去照旧写出来")
+        check.expect(!Driver.visible("开工", wait: 0.3), "手动不写说明")
+        state.calls.removeAll()
+        Driver.menuChoice = "自动（按使用习惯）"
+        // The button's line starts with its hour (OCR may add the chevron); the failure line has 今天 first.
+        Driver.press("08:00", .prefix)
+        Driver.settle()
+        let auto = check.lastCall("accounts.warmup") ?? ""
+        check.expect(auto.contains("\"c-b1\"") && auto.contains("\"auto\":true") && !auto.contains("hour"), "选「自动」调用 accounts.warmup(auto:true)，不带 hour")
+        if auto.isEmpty { print("    菜单：\(Driver.lastMenu.map(\.title))  调用：\(state.calls)") }
+        select(.claude, "c-b4")
+        // OCR reads 暂 as 暫 at this size.
+        check.expect(Driver.text().contains { let line = Driver.normalize($0); return line.contains("自动") && line.contains("不预热") },
+                     "有意跳过写「自动 · 暂不预热」")
+        check.visible("已跳过自动预热", "跳过的原因写在下面")
+        check.expect(!Driver.visible("网络连不上", wait: 0.3), "跳过时不再挂着上一次没发出去的琥珀记录")
+        select(.claude, "c-lab")
+        check.visible("开工前发一条短消息", "关着时的说明讲自动")
+        state.calls.removeAll()
+        if let toggle = switchNear("开工前发一条短消息") {
+            Driver.click(toggle)
+            let on = check.lastCall("accounts.warmup") ?? ""
+            check.expect(on.contains("\"c-lab\"") && on.contains("\"enabled\":true") && on.contains("\"auto\":true") && !on.contains("hour"),
+                         "打开开关调用 accounts.warmup(enabled:true, auto:true)，以后按自动排")
+            if on.isEmpty { print("    调用：\(state.calls)") }
+        } else {
+            check.expect(false, "找到预热开关")
+        }
+    }
+    section(59, "自动预热在 Claude 页（12-01 Gemini 稿）：在用卡写「自动预热 · 08:20」；队列行尾自动的写「☀ 07:30 自动」、手动的写整点、有意跳过的写「暂不预热」；窗口窄放不下时这一列先省略") {
+        Fixture.load("warmauto", into: state)
+        select(.claude)
+        check.visible("自动预热 · 08:20", "在用卡的预热标签写自动和起点")
+        check.expect(!Driver.visible("07:30 自动", wait: 0.3), "默认窗口放不下时队列行不写预热")
+        defer {
+            main.setContentSize(NSSize(width: 1020, height: 765))
+            Driver.settle(0.5)
+        }
+        main.setContentSize(NSSize(width: 1600, height: 1300))
+        Driver.settle(1)
+        check.visible("07:30 自动", "宽窗口队列行尾写自动预热的起点")
+        check.visible("09:10 自动", "每个自动预热的号写自己的起点")
+        check.visible("暂不预热", "有意跳过的写「暂不预热」")
+        check.expect(Driver.hits("08:00").contains { $0.window == main }, "手动的写整点")
+        main.setContentSize(NSSize(width: 1300, height: 1100))
+        Driver.settle(1)
+        check.visible("07:30 自动", "1300 宽时队列行照样写（窄排的一列）")
+    }
+    section(60, "更新说明（12-01 Gemini 稿）：升级后打开窗口弹一次，标题写版本、副标题写从哪版升级和日期，跳过的版本收成一行可展开；「知道了」、Esc、点外面都关，关掉才记为看过，没关就关了窗口下次再弹；同版重装、降级、新装都不弹；老用户第一次不写从哪版；更新自己重启时不弹，等人打开或回到窗口") {
+        let model = ChangelogModel.shared
+        select(.accounts)
+        UserDefaults.standard.set("0.37.3", forKey: ChangelogModel.seenKey)
+        model.launch()
+        check.visible("已更新到 0.40.1", "记的版本更旧：开着的窗口弹出更新说明")
+        // OCR reads 级 as 級 now and then.
+        check.visible("从 0.37.3", "副标题写从哪版升级")
+        check.visible("无感换号插件要更新时会提醒你", "列出这一版的条目")
+        // OCR drops the 的 in 跳过的 now and then.
+        check.visible("5 个版本（0.40.0、0.39.0", "中间的版本收成一行")
+        check.expect(!Driver.visible("0.39.0 · 12月1日", wait: 0.3), "跳过的版本默认收着")
+        Driver.press("展开")
+        check.visible("0.39.0 · 12月1日", "展开后列出跳过的版本")
+        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3" && model.pending != nil, "弹出时还不算看过")
+        // The window closed with it still up: not seen, and back the next time the window is opened.
+        model.windowGone()
+        check.expect(model.shown == nil && model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3",
+                     "没关掉就关了窗口：不算看过")
+        model.windowAppeared()
+        check.visible("已更新到 0.40.1", "下次打开窗口再弹")
+        Driver.press("知道了")
+        check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil, "「知道了」关掉")
+        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.40.1" && model.pending == nil, "关掉才记为看过")
+        model.launch()
+        check.expect(model.pending == nil && model.shown == nil, "同一版本再打开不弹")
+        UserDefaults.standard.set("0.40.0", forKey: ChangelogModel.seenKey)
+        model.launch()
+        check.visible("从 0.40.0 升级", "从上一版升级")
+        check.expect(!Driver.visible("之前跳过", wait: 0.3), "没有跳过的版本时不写那一行")
+        Driver.escape(main)
+        check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.40.1", "Esc 关掉，记为看过")
+        UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
+        model.launch()
+        check.visible("已更新到 0.40.1", "再升一次又弹")
+        Driver.click(main, NSPoint(x: main.contentView!.bounds.width - 60, y: 60))
+        check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.40.1", "点外面关掉，记为看过")
+        UserDefaults.standard.set("0.41.0", forKey: ChangelogModel.seenKey)
+        model.launch()
+        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.41.0",
+                     "降级不弹，也不改记下的版本")
+        UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
+        model.firstSight(existing: false)
+        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.40.1",
+                     "全新安装只记下版本、不弹")
+        UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
+        model.firstSight(existing: true)
+        check.visible("已更新到 0.40.1", "老用户第一次装上带更新说明的版本：当成升级弹出")
+        check.expect(!Driver.visible("从 0.", wait: 0.3), "副标题不写从哪版升级")
+        Driver.press("知道了")
+        // An update relaunching AuthBaton on its own: the window coming up with it does not count.
+        model.windowGone()
+        UserDefaults.standard.set("0.37.3", forKey: ChangelogModel.seenKey)
+        ChangelogModel.markQuietRelaunch(version: "0.39.0")
+        model.launch()
+        model.windowAppeared()
+        model.activated()
+        check.expect(model.quiet && model.pending != nil && model.shown == nil, "更新自己重启时窗口跟着出来也不弹")
+        model.resigned()
+        model.activated()
+        check.expect(model.shown == .update(from: "0.37.3"), "离开再回到窗口时弹出")
+        model.close()
+        // launch() can run after the window has appeared: a relaunch it recognises still waits for someone.
+        model.windowGone()
+        model.quiet = false
+        model.windowAppeared()
+        UserDefaults.standard.set("0.37.3", forKey: ChangelogModel.seenKey)
+        ChangelogModel.markQuietRelaunch(version: "0.39.0")
+        model.launch()
+        check.expect(model.quiet && model.pending != nil && model.shown == nil, "窗口先出来、启动后才认出静默重启：也不弹")
+        model.record()
+        model.windowGone()
+        UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
+        model.launch()
+        model.opened()
+        check.expect(model.shown == .update(from: "0.38.2"), "从菜单栏或 Dock 打开窗口时弹出")
+        model.close()
+        model.quiet = false
+        model.windowAppeared()
+    }
+    section(61, "菜单栏更新提示（12-01 Gemini 稿）：没看过的更新在面板里一行品牌青，点了打开主窗口并弹出更新说明，关掉弹框才记为看过；点 × 记为看过、不开窗口；看过后两处都不再出现") {
+        let model = ChangelogModel.shared
+        main.orderOut(nil)
+        model.windowGone()
+        defer {
+            model.quiet = false
+            model.windowAppeared()
+            main.orderFrontRegardless()
+        }
+        UserDefaults.standard.set("0.37.3", forKey: ChangelogModel.seenKey)
+        model.launch()
+        var opened = 0
+        var panel = open(MenuBarPanel(openWindow: { opened += 1 }), size: NSSize(width: 306, height: 700))
+        check.visible("已更新到 0.40.1", "面板里写已更新到哪版")
+        Driver.press("看看变了什么")
+        check.expect(opened == 1 && model.shown == .update(from: "0.37.3"), "点了打开主窗口并弹出更新说明")
+        check.expect(model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3", "弹框还没关时不算看过")
+        model.close()
+        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.40.1", "关掉弹框记为看过")
+        check.expect(!Driver.visible("看看变了什么", wait: 0.5), "面板里的提示消失")
+        panel.orderOut(nil)
+        UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
+        model.launch()
+        panel = open(MenuBarPanel(openWindow: { opened += 1 }), size: NSSize(width: 306, height: 700))
+        if let hit = Driver.hits("看看变了什么").first(where: { $0.window == panel }) {
+            Driver.click(panel, NSPoint(x: panel.contentView!.bounds.width - 24, y: hit.rect.midY))
+            check.expect(model.pending == nil && model.shown == nil && opened == 1, "点 × 记为看过，不打开窗口")
+            check.expect(!Driver.visible("看看变了什么", wait: 0.5), "提示消失")
+        } else {
+            check.expect(false, "找到面板里的更新提示")
+        }
+        panel.orderOut(nil)
+    }
+    section(62, "侧栏左下角版本号（12-01 Gemini 稿）：淡灰写当前版本，点了打开全部更新记录，逐版写版本和日期；「关闭」关掉") {
+        select(.accounts)
+        // OCR reads the small v0 as VO.
+        check.visible(".40.1", "侧栏左下角写当前版本")
+        Driver.press(".40.1")
+        check.visible("0.40.1 · 12月2日", "打开全部更新记录，每一版写版本和日期")
+        check.visible("0.39.0 · 12月1日", "上一版也在")
+        Driver.press("关闭", .exact)
+        check.expect(!Driver.visible("0.40.1 · 12月2日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
+    }
+    section(63, "无感换号插件要更新（12-02）：开着无感换号、装的插件比 App 带的旧时，Claude 页顶上一条醒目提示带「更新插件」，点了发 code_relay_install confirm:true；算一件要处理的事，菜单栏点名、指向 Claude 页；插件是新的就不提") {
+        Fixture.load("coderelayupdate", into: state)
+        select(.claude)
+        check.visible("无感换号插件要更新", "Claude 页顶上写插件要更新")
+        check.expect(state.directory!.issues(dismissed: []).contains { $0.id == "code-relay-update" && $0.page == .claude }, "算一件要处理的事，指向 Claude 页")
+        state.calls.removeAll()
+        Driver.press("更新插件", .exact)
+        let call = check.lastCall("accounts.claude_desktop") ?? ""
+        check.expect(call.contains("\"desktop_action\":\"code_relay_install\"") && call.contains("\"confirm\":true"), "点「更新插件」发 code_relay_install confirm:true")
+        main.orderOut(nil)
+        let panel = open(MenuBarPanel(openWindow: {}), size: NSSize(width: 306, height: 760))
+        // The summary line wraps after 要 at the panel's width.
+        check.visible("无感换号插件要", "菜单栏「N 件事要处理」点名插件要更新")
+        panel.orderOut(nil)
+        main.orderFrontRegardless()
+        Fixture.load("coderelayon", into: state)
+        check.expect(!state.directory!.issues(dismissed: []).contains { $0.id == "code-relay-update" }, "插件是新的就不提")
+        check.expect(!Driver.visible("无感换号插件要更新", wait: 0.5), "页面上的提示也消失")
     }
     main.orderOut(nil)
     UserDefaults.standard.removeObject(forKey: "dismissedExpiryReminders")
@@ -2831,11 +3676,32 @@ extension NSWindow {
         if args.count >= 2 && args[1] == "dump" {
             app.setActivationPolicy(.accessory)
             Fixture.load(args.count > 2 ? args[2] : "default", into: ServiceController.shared)
+            // DEFAULTS="claude.use=both;onboarding.claude=guide" sets (a bare key clears) those first; the one-time
+            // 无感换号 sheet stays shut unless claude.relayOffer is cleared there.
+            UserDefaults.standard.set(Onboarding.asked, forKey: Onboarding.relayOfferKey)
+            for pair in (ProcessInfo.processInfo.environment["DEFAULTS"] ?? "").split(separator: ";") {
+                let parts = pair.split(separator: "=", maxSplits: 1).map(String.init)
+                if parts.count == 2 { UserDefaults.standard.set(parts[1], forKey: parts[0]) } else { UserDefaults.standard.removeObject(forKey: parts[0]) }
+            }
             // EDITING=<account id> draws that queue row's rule line open.
             CodexRelayDeck.previewEditing = ProcessInfo.processInfo.environment["EDITING"]
             ClaudeRelayDeck.previewEditing = ProcessInfo.processInfo.environment["EDITING"]
+            // HINT=<account id> draws that queue row's reason bubble; WING=1 lifts the card beside 在用.
+            RelayHint.shared.id = ProcessInfo.processInfo.environment["HINT"]
+            RelayWing.shared.previewOpen = ProcessInfo.processInfo.environment["WING"] != nil
             // EXPANDED=1 draws the Codex queue as cards.
             UserDefaults.standard.set(ProcessInfo.processInfo.environment["EXPANDED"] != nil, forKey: CodexRelayDeck.expandedKey)
+            // CHANGELOG=0.37.3 is an update from that version, =first an existing user's first notes, =all every version.
+            switch ProcessInfo.processInfo.environment["CHANGELOG"] {
+            case nil: UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
+            case "all"?: ChangelogModel.shared.showAll()
+            case "first"?:
+                UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
+                ChangelogModel.shared.firstSight(existing: true)
+            case let seen?:
+                UserDefaults.standard.set(seen, forKey: ChangelogModel.seenKey)
+                ChangelogModel.shared.launch()
+            }
             if !(args.count > 3 && args[3] == "menubar") {
                 AppNavigation.shared.show(page(args.count > 3 ? args[3] : "accounts"), select: args.count > 4 ? args[4] : nil)
             }
@@ -2955,6 +3821,10 @@ extension NSWindow {
                 ("claude-wing", "inuse", .claude, nil), ("codex-wing", "connected", .codex, nil),
                 ("codex-connected", "connected", .codex, nil), ("codex-plain", "hotoff", .codex, nil), ("codex-cli", "hotoff", .codex, nil),
                 ("codex-onboard", "fresh", .codex, nil), ("claude-onboard", "fresh", .claude, nil), ("codex-next", "codexone", .codex, nil),
+                // Claude's guide and what follows it (12-01): a desktop account to sign in to Code, two added, 无感换号;
+                // only Claude 桌面's sign-ins with Code 与桌面.
+                ("claude-guide", "guidedesk", .claude, nil), ("claude-guide-added", "guidetwo", .claude, nil),
+                ("claude-guide-relay", "guidetwo", .claude, nil), ("claude-chatonly", "chatonly", .claude, nil),
                 ("claude-desktop-behind", "desktopbehind", .claude, nil), ("claude-deskquota", "deskquota", .claude, nil),
                 ("claude-desktop-switching", "desktopswitching", .claude, nil), ("claude-desktop-missing", "desktopmissing", .claude, nil),
                 ("clients", "default", .clients, nil), ("cloud", "default", .cloud, nil),
@@ -2971,6 +3841,20 @@ extension NSWindow {
                 ("claude-external-inuse", "externalinuse", .claude, nil), ("claude-external-error", "externalerror", .claude, nil),
                 ("codex-external", "external", .codex, nil), ("cloud-external", "external", .cloud, nil),
                 ("cloud-external-error", "externalerror", .cloud, nil), ("cloud-external-none", "externalnone", .cloud, nil),
+                // Auto order (12-01): the queue ranked by the weeks with a*** cooling first, its reason bubble, a switch back
+                // waiting (at rest and lifted), the person's order held (plain, and with a week running out), the one-time
+                // notice; Codex waiting for its tasks.
+                ("claude-order", "order", .claude, nil), ("claude-order-reason", "order", .claude, nil),
+                ("claude-order-back", "orderback", .claude, nil), ("claude-order-back-wing", "orderback", .claude, nil),
+                ("claude-order-back-other-wing", "orderbackother", .claude, nil),
+                ("claude-order-hold", "orderhold", .claude, nil), ("claude-order-urgent", "orderurgent", .claude, nil),
+                ("claude-order-notice", "ordernotice", .claude, nil),
+                ("codex-order", "codexorder", .codex, nil), ("codex-order-wing", "codexorder", .codex, nil),
+                // 自动预热 (12-01): the queue's warmup column wide, narrow and left out; an account's card automatic, skipped on
+                // purpose, and a fixed hour whose warmup did not go out.
+                ("claude-warm-1600", "warmauto", .claude, nil), ("claude-warm-1300", "warmauto", .claude, nil),
+                ("claude-warm", "warmauto", .claude, nil), ("claude-warm-auto", "warmauto", .claude, "c-a"),
+                ("claude-warm-skipped", "warmauto", .claude, "c-b4"), ("claude-warm-failed", "warmauto", .claude, "c-b1"),
             ]
             let sizes: [String: NSSize] = ["claude-full-833": NSSize(width: 833, height: 600),
                                            "claude-full-1300": NSSize(width: 1300, height: 830), "claude-full-1600": NSSize(width: 1600, height: 900),
@@ -2982,33 +3866,67 @@ extension NSWindow {
                                            "claude-external": NSSize(width: 1020, height: 1520), "claude-external-queue": NSSize(width: 1020, height: 1600),
                                            "claude-external-inuse": NSSize(width: 1020, height: 1600), "claude-external-error": NSSize(width: 1020, height: 1700),
                                            "codex-external": NSSize(width: 1020, height: 1000), "cloud-external": NSSize(width: 1020, height: 1000),
-                                           "cloud-external-error": NSSize(width: 1020, height: 1000), "cloud-external-none": NSSize(width: 1020, height: 1000)]
+                                           "cloud-external-error": NSSize(width: 1020, height: 1000), "cloud-external-none": NSSize(width: 1020, height: 1000),
+                                           "claude-order": NSSize(width: 1020, height: 1300), "claude-order-reason": NSSize(width: 1020, height: 1300),
+                                           "claude-order-back": NSSize(width: 1020, height: 1300), "claude-order-back-wing": NSSize(width: 1020, height: 1300),
+                                           "claude-order-back-other-wing": NSSize(width: 1020, height: 1300),
+                                           "claude-order-hold": NSSize(width: 1020, height: 1300), "claude-order-urgent": NSSize(width: 1020, height: 1300),
+                                           "claude-order-notice": NSSize(width: 1020, height: 1300), "codex-order": NSSize(width: 1020, height: 1000),
+                                           "codex-order-wing": NSSize(width: 1020, height: 1000),
+                                           "claude-warm-1600": NSSize(width: 1600, height: 1300), "claude-warm-1300": NSSize(width: 1300, height: 1300),
+                                           "claude-warm": NSSize(width: 1020, height: 1300)]
             // How this Mac uses Claude, for the pages drawn in one mode; the rest decide it themselves.
-            let modes: [String: ClaudeUse] = ["claude-code": .code, "claude-desktop": .desktop]
+            let modes: [String: ClaudeUse] = ["claude-code": .code, "claude-desktop": .desktop, "claude-chatonly": .both]
+            // Where the Claude guide stands, for the pages drawn at one of its steps or past it.
+            let claudeSteps: [String: String] = ["claude-guide-added": Onboarding.guide, "claude-guide-relay": Onboarding.relayStep,
+                                                 "claude-chatonly": Onboarding.done]
             let codexModes: [String: CodexUse] = ["codex-plain": .both, "codex-cli": .cli]
             for (name, scenario, page, selection) in pages {
                 Fixture.load(scenario, into: state)
                 if let mode = modes[name] { UserDefaults.standard.set(mode.rawValue, forKey: ClaudeUse.key) } else { UserDefaults.standard.removeObject(forKey: ClaudeUse.key) }
                 // Each page decides its own first run and way of use, except where the scenario pins one.
                 for key in [CodexUse.key, CodexUse.hotKey, Onboarding.codexKey, Onboarding.claudeKey] { UserDefaults.standard.removeObject(forKey: key) }
+                if let step = claudeSteps[name] { UserDefaults.standard.set(step, forKey: Onboarding.claudeKey) }
+                UserDefaults.standard.set(Onboarding.asked, forKey: Onboarding.relayOfferKey)
                 if let use = codexModes[name] { UserDefaults.standard.set(use.rawValue, forKey: CodexUse.key) }
                 if name == "codex-next" { UserDefaults.standard.set(Onboarding.started, forKey: Onboarding.codexKey) }
                 // A rule line drawn open, the queue drawn as cards, only where named so.
                 CodexRelayDeck.previewEditing = name == "codex-rule" ? "synthetic-p" : nil
                 ClaudeRelayDeck.previewEditing = name == "claude-rule" ? "c-b3" : nil
                 RelayWing.shared.previewOpen = name.hasSuffix("-wing")
+                RelayHint.shared.id = name == "claude-order-reason" ? "c-a" : nil
                 UserDefaults.standard.set(name == "codex-expanded", forKey: CodexRelayDeck.expandedKey)
                 AppNavigation.shared.show(page, select: selection)
                 if selection == nil { AppNavigation.shared.selection = nil }
                 let size = render(DashboardView(), size: sizes[name] ?? window, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
                 print("\(appearance)/\(name): \(size.width) × \(size.height)")
             }
+            // 更新说明 (12-01): after an update from 0.37.3 (four versions skipped, then opened), an existing user's first notes,
+            // every version, and the menu bar's line.
+            Fixture.load("default", into: state)
+            AppNavigation.shared.show(.accounts)
+            let changelog = ChangelogModel.shared
+            for (name, shown) in [("changelog-update", ChangelogModel.Shown.update(from: "0.37.3")), ("changelog-first", .update(from: nil)),
+                                  ("changelog-all", .all)] {
+                changelog.shown = shown
+                _ = render(DashboardView(), size: window, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
+                print("\(appearance)/\(name)")
+            }
+            changelog.shown = nil
+            let skippedSize = render(ChangelogCard(shown: .update(from: "0.37.3"), current: changelog.current, close: {}, all: {}, expanded: true)
+                                        .padding(24).background(Palette.ground),
+                                     size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-changelog-skipped.png"))
+            print("\(appearance)/changelog-skipped: \(skippedSize.width) × \(skippedSize.height)")
+            changelog.pending = ChangelogModel.Pending(from: "0.37.3")
+            _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-menubar-changelog.png"))
+            changelog.pending = nil
             Fixture.load("default", into: state)
             let claude = state.directory!.accounts.first { $0.provider == "claude" }!
             let nova = state.directory!.accounts.first { $0.id == "synthetic-nova" }!
             let sheets: [(String, AnyView)] = [
                 ("sheet-login", AnyView(LoginView(provider: "codex"))),
                 ("sheet-add-claude", AnyView(LoginView(provider: "claude"))),
+                ("sheet-code-login", AnyView(LoginView(provider: "claude", expect: "orbit@example.invalid"))),
                 ("sheet-switch-blocked", AnyView(SwitchSheet(account: nova, close: {}))),
                 ("sheet-desktop-connection", AnyView(CodexConnectSheet(close: {}))),
                 ("sheet-recover", AnyView(RecoverSaveSheet(account: claude, close: {}))),
@@ -3028,6 +3946,25 @@ extension NSWindow {
                 let size = render(view, size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
                 print("\(appearance)/\(name): \(size.width) × \(size.height)")
             }
+            // Auto order (12-01): the queue title's popover for each tool, turning Claude's relay on with auto order on, the
+            // run history with its two new records, and the menu bar naming an account whose week runs out while held.
+            RelayHint.shared.id = nil
+            Fixture.load("orderrulesoff", into: state)
+            state.historyOrder = true
+            let orderViews: [(String, AnyView)] = [
+                ("order-menu-claude", AnyView(RelayOrderPanel(provider: "claude", on: true))),
+                ("order-menu-codex", AnyView(RelayOrderPanel(provider: "codex", on: false))),
+                ("sheet-strategy-start-order", AnyView(StrategyStartSheet(provider: "claude", close: {}))),
+                ("history-order", AnyView(ResetHistoryView(accountID: nil))),
+            ]
+            for (name, view) in orderViews {
+                let size = render(view, size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
+                print("\(appearance)/\(name): \(size.width) × \(size.height)")
+            }
+            state.historyOrder = false
+            Fixture.load("orderurgent", into: state)
+            _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-menubar-order.png"))
+            UserDefaults.standard.removeObject(forKey: ClaudeUse.key)
             // 按账号选续期方: the two confirmations with their variants, pairing first, removing, leaving, the cloud login,
             // and the menu bar with its quit confirmation.
             Fixture.load("cloudmix", into: state)
@@ -3111,6 +4048,11 @@ extension NSWindow {
             }
             Fixture.load("netwaiting", into: state)
             _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-menubar-network-waiting.png"))
+            // Only Claude 桌面's sign-ins with Code 与桌面 (12-01, C1): the Chat row's reminder and its button.
+            UserDefaults.standard.set(ClaudeUse.both.rawValue, forKey: ClaudeUse.key)
+            Fixture.load("chatonly", into: state)
+            _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-menubar-chatonly.png"))
+            UserDefaults.standard.removeObject(forKey: ClaudeUse.key)
             Fixture.load("default", into: state)
             ClaudeLogin.waiting(state)
             let loginSize = render(LoginView(provider: "claude").background(Palette.card), size: nil, appearance: appearance,

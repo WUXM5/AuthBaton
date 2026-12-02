@@ -322,6 +322,22 @@ impl Accounts {
                 entries.push(((execution.started_at, ordinal, index), value));
             }
         }
+        // The queue's own switches (a switch back, a card kept) sit among the resets, newest first.
+        let attempts = self.db.reset_attempts.len();
+        for (ordinal, record) in self
+            .db
+            .automation
+            .records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| account_id.is_none_or(|id| id == r.account_id))
+        {
+            let value = json!({"id":format!("switch:{}", record.id),"account_id":record.account_id,
+                "account_label":record.account_label,"source":"automatic","started_at":record.at,
+                "finished_at":record.at,"outcome":record.reason,"message":record.message,
+                "trigger":null,"retry":false,"provider":record.provider});
+            entries.push(((record.at, attempts + ordinal, 0), value));
+        }
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.0));
         let total = entries.len();
         let start = match before {

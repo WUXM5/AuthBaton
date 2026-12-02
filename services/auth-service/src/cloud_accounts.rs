@@ -959,7 +959,7 @@ impl Accounts {
                     failures: 0,
                     quota: vec![],
                     pending_profile: None,
-                    warmup: None,
+                    warmup: super::warmup_accounts::new_warmup(&provider),
                     warmup_off: None,
                 });
                 self.cloud.config.bindings.insert(

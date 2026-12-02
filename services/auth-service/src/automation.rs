@@ -1,4 +1,5 @@
 //! Codex desktop policy and durable operation records. Never contains credentials.
+use crate::auto_order::Tools;
 use crate::platform::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -217,7 +218,7 @@ pub struct Latch {
     #[serde(default)]
     pub kind: LatchKind,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Store {
     pub config: Config,
@@ -227,7 +228,63 @@ pub struct Store {
     pub last_message: String,
     pub last_at: Option<u64>,
     pub retired_batch: Option<String>,
+    /// Each tool's queue follows the week resets (DB v10): Claude's on, Codex's off unless chosen.
+    pub auto_order: Enabled,
+    /// Until when a tool keeps the person's order after they dragged it or switched by hand.
+    pub hold_until: Tools<Option<u64>>,
+    /// When each tool's signed-in account last changed, whoever changed it.
+    pub last_switch: Tools<Option<u64>>,
+    /// Claude's relay was on before auto order came (DB v9): tell the person once.
+    pub order_notice: bool,
+    /// Each account's burn, from successful quota readings.
+    pub rates: HashMap<String, crate::auto_order::Rates>,
+    /// Switches the queue made on its own, newest last, for the record.
+    pub records: Vec<Record>,
 }
+impl Default for Store {
+    fn default() -> Self {
+        Self {
+            config: Config::default(),
+            run: None,
+            latches: HashMap::new(),
+            last_message: String::new(),
+            last_at: None,
+            retired_batch: None,
+            auto_order: Enabled {
+                codex: false,
+                claude: true,
+            },
+            hold_until: Tools::default(),
+            last_switch: Tools::default(),
+            order_notice: false,
+            rates: HashMap::new(),
+            records: vec![],
+        }
+    }
+}
+/// Why the queue moved a login on its own, beside the reset attempts in the record.
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// Back to an account ahead in the queue while the signed-in one still had quota.
+    SwitchBack,
+    /// At the line, a card kept because its window resets soon anyway; switched instead.
+    CardKept,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub id: String,
+    pub provider: String,
+    pub reason: Reason,
+    /// The account the record is about: the one switched back to, or the one whose card was kept.
+    pub account_id: String,
+    pub account_label: String,
+    pub at: u64,
+    pub message: String,
+}
+/// Records kept; older ones fall away.
+pub const RECORDS: usize = 200;
 pub struct Job {
     pub stage: &'static str,
     pub handle: JoinHandle<Result<Value>>,
@@ -243,6 +300,28 @@ pub struct Runtime {
     /// How long a relay switch waits for the desktop to show the target before asking the person to
     /// check. A login whose reply was lost is finished by the desktop poll meanwhile.
     pub switch_until: Option<u64>,
+    /// Each tool's signed-in account as last seen, to notice a switch; None before the first look.
+    pub seen: Option<Tools<Option<String>>>,
+    /// Each tool's queue as last placed, how accounts moved in its last automatic reorder, and when.
+    pub placed: HashMap<String, Vec<String>>,
+    pub moves: HashMap<String, &'static str>,
+    pub moved_at: HashMap<String, u64>,
+    /// The last reading of each account, to learn its burn from the next one.
+    pub samples: HashMap<String, crate::auto_order::Reading>,
+    /// No switch back for a tool before this, once one was tried.
+    pub back_after: HashMap<String, u64>,
+    /// Records written once their tool's signed-in account is the target (a desktop switch lands
+    /// after the call returns), with the target and how long to wait for it.
+    pub note: Vec<(Record, String, u64)>,
+    /// When the queues' order was last looked at.
+    pub placed_at: u64,
+    /// A Codex turn was running when a switch back last looked, and when that was: the rollouts are
+    /// read at most once a minute while a switch back waits for them.
+    pub codex_busy: bool,
+    pub codex_checked_at: u64,
+    /// A switch a person asked for, per tool: the target and until when it may land. The hold starts
+    /// once the signed-in account is that target.
+    pub pending_hold: HashMap<String, (String, u64)>,
 }
 
 #[derive(PartialEq, Debug)]

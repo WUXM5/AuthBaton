@@ -286,8 +286,11 @@ private struct ClaudeSide: View {
     private var warmup: some View {
         let plan = account.warmup
         let sending = plan?.running == true
-        let save: (Bool, Int) -> Void = { enabled, hour in
-            Task { await service.accountOperation("accounts.warmup", params: LoginParams(id: account.id, enabled: enabled, hour: hour)) }
+        // Auto sends no hour; a fixed start sends its hour (12-01).
+        let save: (Bool, Bool, Int) -> Void = { enabled, auto, hour in
+            Task {
+                await service.accountOperation("accounts.warmup", params: LoginParams(id: account.id, enabled: enabled, hour: auto ? nil : hour, auto: auto))
+            }
         }
         // Rounded to the minute: a window resets a second before its 10-minute mark.
         let next = plan.flatMap { $0.enabled ? $0.next : nil }.map { Date(timeIntervalSince1970: ($0 / 60).rounded() * 60) }
@@ -295,9 +298,10 @@ private struct ClaudeSide: View {
             HStack(spacing: 9) {
                 Icon(.sun, size: 15, color: Palette.ink2)
                 Text("5 小时窗口预热").font(.system(size: 13, weight: .semibold))
-                    .help("从每天设定的时间起，5 小时窗口没有重置时间时，用最小的模型发一条短消息，让窗口开始计时；窗口一结束就接着发，一天最多 4 个窗口，最后一个在第二天设定时间前结束。7 天额度到了见底线就不发。例：10 点开工就设 6 点。")
+                    .help("用最小的模型发一条短消息，让 5 小时窗口提前开始计时，窗口一结束就接着发。自动：按这台 Mac 最近几周开始用 Claude 的时间，在开工前几小时开始，多个账号按接力顺序错开；7 天额度还没开始计时、到了见底线，或连续 3 天没用 Claude 时不发。也可以选一个整点，每天从那时开始。")
                 Spacer(minLength: 7)
-                Toggle("5 小时窗口预热", isOn: Binding(get: { plan?.enabled == true }, set: { save($0, plan?.hour ?? 6) }))
+                Toggle("5 小时窗口预热", isOn: Binding(get: { plan?.enabled == true },
+                                                   set: { save($0, plan?.automatic ?? true, plan?.hour ?? 6) }))
                     .labelsHidden().toggleStyle(.switch).controlSize(.small)
             }
             if let plan, plan.enabled {
@@ -305,13 +309,16 @@ private struct ClaudeSide: View {
                     Text("每天从几点开始").font(.system(size: 12)).foregroundStyle(Palette.ink2)
                     Spacer()
                     Menu {
-                        Picker("预热时间", selection: Binding(get: { plan.hour }, set: { save(true, $0) })) {
+                        // -1 is 自动; a fixed hour below the line.
+                        Picker("预热时间", selection: Binding(get: { plan.automatic ? -1 : plan.hour }, set: { save(true, $0 < 0, max(0, $0)) })) {
+                            Text("自动（按使用习惯）").tag(-1)
+                            Divider()
                             ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)).tag($0) }
                         }
                         .pickerStyle(.inline).labelsHidden()
                     } label: {
                         HStack(spacing: 7) {
-                            Text(String(format: "%02d:00", plan.hour)).font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                            Text(warmupChoice(plan)).font(.system(size: 12, weight: .semibold)).monospacedDigit()
                             Icon(.chevronDown, size: 9, color: Palette.ink3, weight: 2.4)
                         }
                         .padding(.leading, 10).padding(.trailing, 9).frame(height: 26)
@@ -321,8 +328,14 @@ private struct ClaudeSide: View {
                     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 }
                 .padding(.top, 10)
+                // Why this time, in the service's words; a fixed hour needs none.
+                if plan.automatic, let explain = plan.explain {
+                    Text(explain).font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 7)
+                }
             } else {
-                Text("到点发一条短消息，窗口结束后接着发。").font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                Text("按使用习惯在开工前发一条短消息，让窗口提前开始计时。").font(.system(size: 11)).foregroundStyle(Palette.ink3)
                     .padding(.top, 5)
             }
             VStack(alignment: .leading, spacing: 3) {
@@ -332,7 +345,8 @@ private struct ClaudeSide: View {
                         Text("正在发送…")
                     }
                 } else {
-                    if let last = plan?.last {
+                    // Skipped on purpose, an earlier failure is no longer anything to act on: not shown (12-01 审查).
+                    if let last = plan?.last, last.ok || plan?.paused != true {
                         Text("\(When.text(last.at)) · \(last.message)")
                             .foregroundStyle(last.ok ? Palette.ink3 : Palette.attentionText)
                             .help(When.exact(last.at))
@@ -356,6 +370,13 @@ private struct ClaudeSide: View {
         .disabled(service.accountBusy)
         .padding(.horizontal, 17).padding(.vertical, 15)
         .loopCard()
+    }
+
+    // 自动 · 07:30, 自动 · 暂不预热 (on purpose, not amber), or the fixed hour.
+    private func warmupChoice(_ plan: ClaudeWarmup) -> String {
+        guard plan.automatic else { return plan.hourClock }
+        if plan.paused { return "自动 · 暂不预热" }
+        return plan.startClock.map { "自动 · \($0)" } ?? "自动"
     }
 
     // MARK: 自动检查与续期

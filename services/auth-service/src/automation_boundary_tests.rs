@@ -532,7 +532,7 @@ fn v4_strategy_migration_preserves_order_thresholds_and_reset_recovery() {
             .save_db(&f.root.join("accounts.sqlite3"), &old)
             .unwrap();
         let migrated = f.manager();
-        assert_eq!(migrated.db.version, 9);
+        assert_eq!(migrated.db.version, 11);
         assert_eq!(
             migrated.db.automation.config.enabled,
             crate::automation::Enabled::both(true)
@@ -1539,6 +1539,13 @@ fn the_fable_week_moves_the_claude_login_only_while_claude_code_uses_fable() {
     assert_eq!(m.strategy_action(&m.db.accounts[2], &depleted), crate::automation::Action::None);
     assert!(m.automation.account_messages["e"].contains("额度充足"));
     m.claude_mod.fable_at = None;
+    // Claude's queue follows the weeks by default: d has more week to use before the same reset, so
+    // it comes first; in the person's order c does.
+    assert_eq!(
+        m.strategy_action(&m.db.accounts[2], &depleted),
+        crate::automation::Action::Switch("d".into())
+    );
+    m.auto_order_command("claude", "off").unwrap();
     assert_eq!(
         m.strategy_action(&m.db.accounts[2], &depleted),
         crate::automation::Action::Switch("c".into())
@@ -1982,7 +1989,7 @@ fn a_v8_database_keeps_its_one_relay_switch_for_both_tools() {
             .save_db(&f.root.join("accounts.sqlite3"), &old)
             .unwrap();
         let migrated = f.manager();
-        assert_eq!(migrated.db.version, 9);
+        assert_eq!(migrated.db.version, 11);
         assert_eq!(migrated.db.automation.config.enabled, Enabled::both(on));
         assert_eq!(migrated.db.automation.config.accounts.len(), 2);
     }

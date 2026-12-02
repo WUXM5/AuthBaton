@@ -1,0 +1,711 @@
+//! The relay queue in auto order (12-01): ranking each tool's accounts by their weeks, the person's
+//! 10-hour hold, switching back before the signed-in account is at its line, keeping a card whose
+//! window resets soon anyway, and what the queue shows. The arithmetic is in `crate::auto_order`.
+use super::*;
+use crate::auto_order::{self, Input, Scored};
+use crate::automation::{Config, Order, Reason, Record, Rule};
+
+/// A switch back the queue has in view.
+pub(super) struct Back {
+    pub target: String,
+    pub target_label: String,
+    /// What it waits for and when that is expected; none when it goes now.
+    pub waiting: Option<&'static str>,
+    pub at: Option<u64>,
+    pub reason: String,
+    pub record: String,
+    /// The target shares the signed-in account's organization: the prompt cache carries over.
+    pub same_org: bool,
+}
+
+fn organization(account: &Account) -> Option<&str> {
+    let owner = account.metadata.as_ref()?.owner.as_str();
+    owner.splitn(3, ':').nth(2).filter(|org| !org.is_empty())
+}
+
+impl Accounts {
+    /// One tool's participating rules, in the person's order.
+    fn tool_rules(&self, provider: &str) -> Vec<&Rule> {
+        self.db
+            .automation
+            .config
+            .accounts
+            .iter()
+            .filter(|r| {
+                r.participate
+                    && self
+                        .db
+                        .accounts
+                        .iter()
+                        .any(|a| a.id == r.id && a.provider == provider)
+            })
+            .collect()
+    }
+    pub(super) fn holding(&self, provider: &str) -> bool {
+        self.db
+            .automation
+            .hold_until
+            .get(provider)
+            .is_some_and(|t| t > now())
+    }
+    /// The queue follows the week resets: on for the tool and not held to the person's order. Off or
+    /// held, the relay goes by the person's order and never switches back; only off keeps no card.
+    pub(super) fn order_active(&self, provider: &str) -> bool {
+        self.db.automation.auto_order.on(provider) && !self.holding(provider)
+    }
+    /// One tool's participating accounts ranked by their weeks.
+    pub(super) fn order_rank(&self, provider: &str) -> Vec<Scored> {
+        let time = now();
+        let ids: Vec<String> = self
+            .db
+            .accounts
+            .iter()
+            .filter(|a| a.provider == provider)
+            .map(|a| a.id.clone())
+            .collect();
+        let paces = auto_order::paces(&self.db.automation.rates, &ids, time / 86400);
+        let inputs: Vec<Input> = self
+            .tool_rules(provider)
+            .into_iter()
+            .filter_map(|rule| {
+                let account = self.db.accounts.iter().find(|a| a.id == rule.id)?;
+                Some(Input {
+                    id: rule.id.clone(),
+                    floor: f64::from(rule.below),
+                    ready: self.strategy_account_ready(account),
+                    reading: self.quota.order_reading(&rule.id, time),
+                    pace: paces[&rule.id],
+                    week_cache: self
+                        .db
+                        .automation
+                        .rates
+                        .get(&rule.id)
+                        .and_then(|r| r.week_reset),
+                })
+            })
+            .collect();
+        auto_order::rank(&inputs, time)
+    }
+    /// One tool's participating accounts in the order the relay goes through them now.
+    pub(super) fn relay_order(&self, provider: &str) -> Vec<String> {
+        if self.order_active(provider) {
+            self.order_rank(provider)
+                .into_iter()
+                .map(|s| s.id)
+                .collect()
+        } else {
+            self.tool_rules(provider)
+                .into_iter()
+                .map(|r| r.id.clone())
+                .collect()
+        }
+    }
+    /// Claude accounts in the order Code 无感换号 tries them after a 429: the relay's order now (the
+    /// person's while auto order is off or held), then the accounts that take no part.
+    pub(super) fn relay_fallback_order(&self) -> Vec<String> {
+        let mut ids = self.relay_order("claude");
+        for a in &self.db.accounts {
+            if a.provider == "claude" && !ids.contains(&a.id) {
+                ids.push(a.id.clone());
+            }
+        }
+        ids
+    }
+    /// A changed order of one tool's participating accounts: the person dragged the queue.
+    pub(super) fn order_moved(&self, old: &Config, new: &Config, provider: &str) -> bool {
+        let ids = |config: &Config| -> Vec<String> {
+            config
+                .accounts
+                .iter()
+                .filter(|r| {
+                    r.participate
+                        && self
+                            .db
+                            .accounts
+                            .iter()
+                            .any(|a| a.id == r.id && a.provider == provider)
+                })
+                .map(|r| r.id.clone())
+                .collect()
+        };
+        let (old, new) = (ids(old), ids(new));
+        let kept = |a: &[String], b: &[String]| -> Vec<String> {
+            a.iter().filter(|id| b.contains(id)).cloned().collect()
+        };
+        kept(&old, &new) != kept(&new, &old)
+    }
+    /// The person's own order holds for 10 hours after they dragged a tool's queue or switched it.
+    pub(super) fn hold(&mut self, provider: &str) {
+        if self.db.automation.auto_order.on(provider) {
+            *self.db.automation.hold_until.get_mut(provider) = Some(now() + auto_order::HOLD);
+        }
+    }
+    /// A switch a person asked for holds the tool's queue as it is once it lands (within 10
+    /// minutes), unless it only takes the switch back the queue itself has in view.
+    pub fn activate_by_person(&mut self, id: &str, confirmed: bool) -> Result<()> {
+        let pending = self.person_switch(id)?;
+        self.activate(id, confirmed)?;
+        self.await_person_switch(pending);
+        Ok(())
+    }
+    pub fn relaunch_by_person(&mut self, id: &str) -> Result<()> {
+        let pending = self.person_switch(id)?;
+        self.relaunch_desktop_and_activate(id)?;
+        self.await_person_switch(pending);
+        Ok(())
+    }
+    /// The tool and target of a person's switch to `id` that would hold its queue, if any.
+    fn person_switch(&self, id: &str) -> Result<Option<(String, String)>> {
+        let account = &self.db.accounts[self.index(id)?];
+        let suggested = self
+            .switch_back(&account.provider)
+            .is_some_and(|b| b.target == id);
+        Ok(
+            (!account.native && !suggested && self.db.automation.auto_order.on(&account.provider))
+                .then(|| (account.provider.clone(), id.to_string())),
+        )
+    }
+    /// The hold waits for the switch: a desktop switch lands after the call returns, or not at all.
+    fn await_person_switch(&mut self, pending: Option<(String, String)>) {
+        if let Some((provider, target)) = pending {
+            self.automation
+                .pending_hold
+                .insert(provider, (target, now() + 600));
+        }
+    }
+    /// A drag of one tool's queue, even one that lands on the order the person had set before.
+    pub fn hold_after_drag(&mut self, provider: &str) -> Result<()> {
+        if !matches!(provider, "codex" | "claude") {
+            return Err("自动排序只支持 Codex 和 Claude");
+        }
+        self.hold(provider);
+        self.save()
+    }
+    /// Puts a tool's hold back as it was before a drag that was undone; 0 (or a past time) is none.
+    pub fn restore_hold(&mut self, provider: &str, until: u64) -> Result<()> {
+        if !matches!(provider, "codex" | "claude") {
+            return Err("自动排序只支持 Codex 和 Claude");
+        }
+        if until > now() + auto_order::HOLD {
+            return Err("保持时间无效");
+        }
+        *self.db.automation.hold_until.get_mut(provider) = (until > now()).then_some(until);
+        self.save()
+    }
+    /// The queue's switch for one tool (on, off), resuming auto order now, or the one-time notice read.
+    pub fn auto_order_command(&mut self, provider: &str, action: &str) -> Result<()> {
+        if !matches!(provider, "codex" | "claude") {
+            return Err("自动排序只支持 Codex 和 Claude");
+        }
+        let store = &mut self.db.automation;
+        match action {
+            "on" => store.auto_order.set(provider, true)?,
+            "off" => {
+                store.auto_order.set(provider, false)?;
+                *store.hold_until.get_mut(provider) = None;
+                if provider == "claude" {
+                    store.order_notice = false;
+                }
+            }
+            "resume" => *store.hold_until.get_mut(provider) = None,
+            "dismiss" => {
+                if provider == "claude" {
+                    store.order_notice = false;
+                }
+            }
+            _ => return Err("不支持的自动排序操作"),
+        }
+        self.automation.next_check = 0;
+        self.save()
+    }
+    /// Notices each switch, whoever made it (for the shortest stay and records waiting on it), and
+    /// every few seconds how each queue's order moved.
+    pub(super) fn order_tick(&mut self) {
+        let time = now();
+        let signed_in = |provider: &str| {
+            self.db
+                .accounts
+                .iter()
+                .find(|a| a.provider == provider && a.native)
+                .map(|a| a.id.clone())
+        };
+        let current = auto_order::Tools {
+            codex: signed_in("codex"),
+            claude: signed_in("claude"),
+        };
+        let mut changed = false;
+        if let Some(seen) = &self.automation.seen {
+            for provider in ["codex", "claude"] {
+                if current.get(provider).is_some() && seen.get(provider) != current.get(provider) {
+                    *self.db.automation.last_switch.get_mut(provider) = Some(time);
+                    changed = true;
+                }
+            }
+        }
+        for provider in ["codex", "claude"] {
+            let Some((target, until)) = self.automation.pending_hold.get(provider).cloned() else {
+                continue;
+            };
+            if current.get(provider).as_deref() == Some(target.as_str()) {
+                self.automation.pending_hold.remove(provider);
+                self.hold(provider);
+                changed = true;
+            } else if time >= until {
+                self.automation.pending_hold.remove(provider);
+            }
+        }
+        for (record, target, until) in std::mem::take(&mut self.automation.note) {
+            if current.get(&record.provider).as_deref() == Some(target.as_str()) {
+                let records = &mut self.db.automation.records;
+                records.push(record);
+                let over = records.len().saturating_sub(crate::automation::RECORDS);
+                records.drain(..over);
+                changed = true;
+            } else if time < until {
+                self.automation.note.push((record, target, until));
+            }
+        }
+        self.automation.seen = Some(current);
+        if changed {
+            let _ = self.save();
+        }
+        if self.automation.placed_at + 5 > time {
+            return;
+        }
+        self.automation.placed_at = time;
+        for provider in ["codex", "claude"] {
+            let placed = self.relay_order(provider);
+            let Some(before) = self
+                .automation
+                .placed
+                .insert(provider.into(), placed.clone())
+            else {
+                continue;
+            };
+            let active = self.order_active(provider);
+            if before == placed && active {
+                continue;
+            }
+            let ours: Vec<String> = self
+                .db
+                .accounts
+                .iter()
+                .filter(|a| a.provider == provider)
+                .map(|a| a.id.clone())
+                .collect();
+            if before == placed {
+                // Off or held: no arrows.
+                self.automation.moves.retain(|id, _| !ours.contains(id));
+                continue;
+            }
+            self.automation.moves.retain(|id, _| !ours.contains(id));
+            if !active {
+                continue;
+            }
+            // Positions among the accounts in both orders, so one joining or leaving moves no one.
+            let common = |a: &[String], b: &[String]| -> Vec<String> {
+                a.iter().filter(|id| b.contains(id)).cloned().collect()
+            };
+            let (old, new) = (common(&before, &placed), common(&placed, &before));
+            for (i, id) in new.iter().enumerate() {
+                let j = old.iter().position(|o| o == id).unwrap();
+                if i != j {
+                    self.automation
+                        .moves
+                        .insert(id.clone(), if i < j { "up" } else { "down" });
+                }
+            }
+            self.automation.moved_at.insert(provider.into(), time);
+        }
+    }
+    /// A successful reading of one account: its burn since the reading before, and the week reset
+    /// it names. Kept whether or not any queue follows the weeks, so turning it on starts informed.
+    pub(super) fn order_sample(&mut self, id: &str) {
+        let Some(reading) = self.quota.order_reading(id, now()) else {
+            return;
+        };
+        let before = self.automation.samples.insert(id.into(), reading);
+        if before.is_some_and(|b| b.checked_at == reading.checked_at) {
+            return;
+        }
+        let rates = self.db.automation.rates.entry(id.into()).or_default();
+        let mut changed = before.is_some_and(|b| rates.record(&b, &reading));
+        if let Some(at) = reading.week.and_then(|w| w.resets_at)
+            && rates.week_reset.is_none_or(|t| t.abs_diff(at) > 60)
+        {
+            rates.week_reset = Some(at);
+            changed = true;
+        }
+        if changed {
+            let ids: Vec<String> = self.db.accounts.iter().map(|a| a.id.clone()).collect();
+            self.db.automation.rates.retain(|id, _| ids.contains(id));
+            let _ = self.save();
+        }
+    }
+    /// At the line with a card to spend under 先重置: the reason to keep the card and switch instead,
+    /// because the window it refills resets soon anyway. While auto order is on, held or not: a hold
+    /// freezes the order and switching back, not this.
+    pub(super) fn card_kept(&self, account: &Account, rule: &Rule) -> Option<String> {
+        if rule.order != Order::ResetFirst || !self.db.automation.auto_order.on(&account.provider) {
+            return None;
+        }
+        let time = now();
+        let kind = self.quota.automatic_credit_kind(&account.id, time)?;
+        let reading = self.quota.order_reading(&account.id, time)?;
+        let (window, lead, name, card) = match kind {
+            "weekly" => (
+                reading.week,
+                auto_order::WEEK_CARD_LEAD,
+                "周额度",
+                "每周重置卡",
+            ),
+            "full" => (
+                reading.week,
+                auto_order::WEEK_CARD_LEAD,
+                "周额度",
+                "完整重置卡",
+            ),
+            "session" => (
+                reading.five,
+                auto_order::FIVE_CARD_LEAD,
+                "5 小时额度",
+                "5 小时重置卡",
+            ),
+            _ => return None,
+        };
+        let at = window?
+            .resets_at
+            .filter(|&t| t > time && t - time <= lead)?;
+        // A card that lapses before the window resets would be lost anyway: spend it.
+        let credit = self.quota.automatic_credit(&account.id, time)?;
+        if self
+            .quota
+            .credit(&account.id, &credit, time)
+            .flatten()
+            .and_then(|e| crate::resets::parse_expiry(&e))
+            .is_some_and(|expiry| expiry < at)
+        {
+            return None;
+        }
+        // Switching Codex instead pauses its running turns: keep the card only while none runs.
+        if account.provider == "codex"
+            && (self.desktop.turns_running)(&self.sources.codex_home).unwrap_or(true)
+        {
+            return None;
+        }
+        let card = if account.provider == "codex" {
+            "重置卡"
+        } else {
+            card
+        };
+        Some(format!(
+            "没用{card}：{}",
+            auto_order::when(name, at, time, "自然重置")
+        ))
+    }
+    /// A record written once the tool's signed-in account is the target.
+    pub(super) fn note_record(
+        &mut self,
+        provider: &str,
+        reason: Reason,
+        about: &str,
+        target: &str,
+        message: String,
+        wait: u64,
+    ) {
+        let Ok(id) = random_id() else {
+            return;
+        };
+        let label = self
+            .db
+            .accounts
+            .iter()
+            .find(|a| a.id == about)
+            .map_or_else(String::new, |a| a.label.clone());
+        // One record per switch however often a refused batch is tried again.
+        self.automation
+            .note
+            .retain(|(r, t, _)| !(r.provider == provider && t == target));
+        let record = Record {
+            id,
+            provider: provider.into(),
+            reason,
+            account_id: about.into(),
+            account_label: label,
+            at: now(),
+            message,
+        };
+        self.automation
+            .note
+            .push((record, target.into(), now() + wait));
+    }
+    /// Where the queue would switch a tool's login back to while the signed-in account still has
+    /// quota, and what that waits for. None while the relay or the queue is off or held, the account
+    /// only resets or is at its line, or no account ahead is pressed and far enough ahead.
+    pub(super) fn switch_back(&self, provider: &str) -> Option<Back> {
+        let config = &self.db.automation.config;
+        if !config.enabled.on(provider) || !self.order_active(provider) {
+            return None;
+        }
+        let time = now();
+        let current = self
+            .db
+            .accounts
+            .iter()
+            .find(|a| a.provider == provider && a.native)?;
+        let rule = config
+            .accounts
+            .iter()
+            .find(|r| r.id == current.id && r.participate)?;
+        // An account set to only reset is never switched away from, and one that needs signing in
+        // again is left to the person.
+        if rule.order == Order::ResetOnly
+            || self.db.automation.latches.contains_key(&current.id)
+            || !self.strategy_account_ready(current)
+        {
+            return None;
+        }
+        let observation = self.quota.automation_observation(&current.id, time);
+        if observation
+            .as_ref()
+            .is_some_and(|o| o.remaining <= f64::from(rule.below))
+            || self.fable_low(current)
+        {
+            return None;
+        }
+        let ranked = self.order_rank(provider);
+        let position = ranked.iter().position(|s| s.id == current.id)?;
+        let fable = self.fable_in_use(current);
+        let floor = |id: &str| {
+            config
+                .accounts
+                .iter()
+                .find(|r| r.id == id)
+                .map_or(0.0, |r| f64::from(r.below))
+        };
+        // The first account ahead that can take the login now; one waiting for its five hours to
+        // refill is shown until then, when nothing ahead can.
+        let mut refilling = None;
+        let mut target = None;
+        for s in &ranked[..position] {
+            let line = floor(&s.id);
+            if s.tier != 0 {
+                continue;
+            }
+            if s.cooling {
+                refilling = refilling.or(Some(s));
+                continue;
+            }
+            let fable_left = !fable
+                || self
+                    .quota
+                    .fable_remaining(&s.id, time)
+                    .is_none_or(|f| f > line);
+            if s.five_left.is_none_or(|f| f > line) && fable_left {
+                target = Some(s);
+                break;
+            }
+        }
+        let (t, refill) = match (target, refilling) {
+            (Some(t), _) => (t, false),
+            (None, Some(w)) => (w, true),
+            (None, None) => return None,
+        };
+        let c = &ranked[position];
+        if c.tier == 3 {
+            return None;
+        }
+        let account = self.db.accounts.iter().find(|a| a.id == t.id)?;
+        let line = floor(&t.id);
+        let same_org = organization(current).is_some_and(|o| Some(o) == organization(account));
+        let most = if same_org {
+            auto_order::SLACK_SAME_ORG
+        } else {
+            auto_order::SLACK_OTHER_ORG
+        };
+        if t.slack.is_none_or(|s| s > most)
+            || auto_order::lead(c, t) < auto_order::least_lead(provider)
+            || t.week_left
+                .is_none_or(|w| w < line + auto_order::week_headroom(provider))
+        {
+            return None;
+        }
+        let week = format!(
+            "{}，还剩 {}",
+            t.week_due(time),
+            auto_order::percent(t.week_left.unwrap_or(0.0))
+        );
+        let room = match t.slack {
+            Some(s) if s >= 1.0 => format!("富余约 {}", auto_order::span((s * 3600.0) as u64)),
+            _ => "没有富余时间".into(),
+        };
+        let (waiting, at) = if refill
+            || t.five_left
+                .is_some_and(|f| f < line + auto_order::FIVE_HEADROOM)
+        {
+            match t.refill_at {
+                Some(at) => (Some("refill"), Some(at)),
+                None => return None,
+            }
+        } else if let Some(stay) = self
+            .db
+            .automation
+            .last_switch
+            .get(provider)
+            .map(|t| t + auto_order::dwell(provider))
+            .filter(|&t| t > time)
+        {
+            (Some("stay"), Some(stay))
+        } else if observation.is_none() || self.quota.automation_observation(&t.id, time).is_none()
+        {
+            (Some("reading"), None)
+        } else if provider == "codex" && self.strategy_switch_blocker(current).is_some() {
+            (Some("codex_blocked"), None)
+        } else if provider == "codex" && self.automation.codex_busy {
+            (Some("codex_tasks"), None)
+        } else {
+            (None, None)
+        };
+        Some(Back {
+            target: t.id.clone(),
+            target_label: account.label.clone(),
+            waiting,
+            at,
+            reason: format!("{} 的{week}，{room}", account.label),
+            record: format!("换回 {}：{week}", account.label),
+            same_org,
+        })
+    }
+    /// Switches a tool's login back when its queue says so now; true when one was started. A Codex
+    /// switch back goes only while no Codex turn runs and pauses nothing: the desktop's own check
+    /// refuses while tasks run, and the next look tries again.
+    pub(super) fn switch_back_tick(&mut self) -> bool {
+        for provider in ["claude", "codex"] {
+            if self
+                .automation
+                .back_after
+                .get(provider)
+                .is_some_and(|t| *t > now())
+            {
+                continue;
+            }
+            if provider == "codex" {
+                if self.db.automation.run.is_some() || self.desktop.job.is_some() {
+                    continue;
+                }
+                // The rollouts are read in full: at most once a minute while a switch back waits
+                // for a turn to end, and again right before one goes if the last look is older
+                // than 10 seconds.
+                let since = now().saturating_sub(self.automation.codex_checked_at);
+                let look = match self.switch_back(provider).map(|b| b.waiting) {
+                    Some(None) => since >= 10,
+                    Some(Some("codex_tasks")) => since >= 60,
+                    _ => false,
+                };
+                if look {
+                    self.automation.codex_busy =
+                        (self.desktop.turns_running)(&self.sources.codex_home).unwrap_or(true);
+                    self.automation.codex_checked_at = now();
+                }
+            }
+            let Some(back) = self.switch_back(provider) else {
+                continue;
+            };
+            if back.waiting.is_some() {
+                continue;
+            }
+            self.automation
+                .back_after
+                .insert(provider.into(), now() + 120);
+            let Some(current) = self
+                .db
+                .accounts
+                .iter()
+                .find(|a| a.provider == provider && a.native)
+                .map(|a| a.id.clone())
+            else {
+                continue;
+            };
+            let result = if provider == "claude" {
+                self.activate_native(&back.target)
+            } else {
+                self.activate(&back.target, true)
+            };
+            match result {
+                Ok(()) => {
+                    self.note_record(
+                        provider,
+                        Reason::SwitchBack,
+                        &back.target,
+                        &back.target,
+                        back.record.clone(),
+                        600,
+                    );
+                    self.automation.message = if provider == "claude" {
+                        format!("{}；运行中的 Claude Code 约 30 秒内改用新账号", back.record)
+                    } else {
+                        format!("{}：正在切换 Codex 桌面，不暂停任务", back.record)
+                    };
+                    self.automation
+                        .account_messages
+                        .insert(current, self.automation.message.clone());
+                    self.db.automation.last_message = self.automation.message.clone();
+                    self.db.automation.last_at = Some(now());
+                    let _ = self.save();
+                    return true;
+                }
+                Err(message) => {
+                    self.automation
+                        .account_messages
+                        .insert(current, format!("没换回 {}：{message}", back.target_label));
+                }
+            }
+        }
+        false
+    }
+    /// One tool's queue as the page shows it: the order the relay follows now, each account's place and
+    /// why, the hold, a switch back in view, accounts pressed while held, and the one-time notice.
+    pub(super) fn queue_snapshot(&self, provider: &str) -> Value {
+        let ranked = self.order_rank(provider);
+        let order: Vec<String> = if self.order_active(provider) {
+            ranked.iter().map(|s| s.id.clone()).collect()
+        } else {
+            self.relay_order(provider)
+        };
+        let current = self
+            .db
+            .accounts
+            .iter()
+            .find(|a| a.provider == provider && a.native)
+            .map(|a| a.id.as_str());
+        let accounts: Vec<Value> = order
+            .iter()
+            .enumerate()
+            .filter_map(|(index, id)| {
+                let s = ranked.iter().find(|s| s.id == *id)?;
+                Some(json!({"id":id,"position":index+1,"tier":s.tier,
+                    "slack_hours":s.slack.map(|v|(v*10.0).round()/10.0),"week_resets_at":s.week_resets_at,
+                    "reason":s.reason(now()),"move":self.automation.moves.get(id),
+                    "cooling":s.cooling,"refill_at":s.refill_at}))
+            })
+            .collect();
+        let held = self.holding(provider);
+        let urgent: Vec<&str> = ranked
+            .iter()
+            .filter(|s| {
+                held && s.tier == 0
+                    && Some(s.id.as_str()) != current
+                    && s.slack.is_some_and(|v| v <= auto_order::URGENT)
+            })
+            .map(|s| s.id.as_str())
+            .collect();
+        let back = self
+            .switch_back(provider)
+            .map(|b| json!({"target":b.target,"waiting":b.waiting,"at":b.at,"reason":b.reason,"same_org":b.same_org}));
+        json!({"on":self.db.automation.auto_order.on(provider),
+            "hold_until":self.db.automation.hold_until.get(provider).filter(|_|held),
+            "notice":provider=="claude" && self.db.automation.order_notice,
+            "accounts":accounts,"switch_back":back,"urgent":urgent,
+            "moved_at":self.automation.moved_at.get(provider)})
+    }
+}

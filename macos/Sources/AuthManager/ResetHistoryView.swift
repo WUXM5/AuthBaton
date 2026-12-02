@@ -50,7 +50,7 @@ struct ResetHistoryView: View {
                 }
                 .padding(.top, 15)
             }
-            Text("已显示 \(entries.count) / \(total) 条 · 查看记录不会发起重置")
+            Text("已显示 \(entries.count) / \(total) 条 · 查看记录不会发起重置或换号")
                 .font(.system(size: 11)).foregroundStyle(Palette.ink3)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 10)
@@ -98,6 +98,11 @@ struct ResetHistoryView: View {
     }
 }
 
+private extension ResetHistoryEntry {
+    // Auto order's two records (12-01): a switch back, or a switch that kept a card.
+    var switched: Bool { ["switch_back", "card_kept"].contains(outcome) }
+}
+
 private struct ResetHistoryRow: View {
     let entry: ResetHistoryEntry
     let name: String
@@ -131,8 +136,11 @@ private struct ResetHistoryRow: View {
                     }
                     if !entry.message.isEmpty {
                         GridRow {
-                            Text(entry.source == "automatic" || entry.source == "manual" ? "结果" : "说明").foregroundStyle(Palette.ink3)
+                            // A switch back or a card kept: the message is why the switch happened.
+                            Text(entry.switched ? "原因" : entry.source == "automatic" || entry.source == "manual" ? "结果" : "说明").foregroundStyle(Palette.ink3)
                             Text(entry.message).fixedSize(horizontal: false, vertical: true)
+                                // As wide as the card: a reason (12-01) is a sentence, not a word.
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }
@@ -149,7 +157,7 @@ private struct ResetHistoryRow: View {
 
     // Succeeded is the brand chip, unconfirmed is amber, everything else stays grey.
     @ViewBuilder private var outcome: some View {
-        if ["reset", "already_redeemed"].contains(entry.outcome) {
+        if ["reset", "already_redeemed"].contains(entry.outcome) || entry.switched {
             HStack(spacing: 3.5) {
                 Icon(.check, size: 9, color: Palette.deep, weight: 2.2)
                 Text(entry.outcomeLabel)

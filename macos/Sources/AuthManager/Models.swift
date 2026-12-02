@@ -65,6 +65,8 @@ struct LoginParams: Encodable, Sendable {
     var before: String? = nil
     var limit: Int? = nil
     var hour: Int? = nil
+    // accounts.warmup: true picks the start from this Mac's usage (no hour); false keeps the hour (12-01).
+    var auto: Bool? = nil
     // accounts.claude_desktop: what to do, which Claude desktop account (its handle), and for that.
     var desktop_action: String? = nil
     var account: String? = nil
@@ -80,6 +82,12 @@ struct LoginParams: Encodable, Sendable {
     var enrollment: String? = nil
     var mode: String? = nil
     var switch_back: Bool? = nil
+    // accounts.auto_order: on, off, resume (end the hold now) or dismiss (the one-time notice).
+    var order_action: String? = nil
+    // accounts.strategy with provider: a drag of that tool's queue holds the person's order for 10 hours; after an undone
+    // drag, hold_until puts the hold back as it was (0 for none).
+    var drag: Bool? = nil
+    var hold_until: Int? = nil
 }
 
 struct LoginResult: Decodable, Sendable { let attempt: LoginAttempt? }
@@ -287,6 +295,12 @@ struct CodexStrategyStatus: Decodable, Equatable, Sendable {
     // marks with ▶ 第 N 位 beside 在用.
     var nextClaude: String? = nil
     var nextCodex: String? = nil
+    // Each tool's queue as the relay goes through it now (12-01, auto order).
+    var queue: Queues? = nil
+    struct Queues: Decodable, Equatable, Sendable {
+        var claude: QueueStatus? = nil
+        var codex: QueueStatus? = nil
+    }
     struct AccountState: Decodable, Equatable, Identifiable, Sendable { let id: String; let message: String }
     struct Run: Decodable, Equatable, Sendable {
         let id: String; let source: String; let target: String; let createdAt: Double
@@ -305,6 +319,47 @@ struct CodexStrategyStatus: Decodable, Equatable, Sendable {
             default: "待核对"
             }
         }
+    }
+}
+
+// One tool's queue as the service ranks it (12-01, auto order): the order the relay goes through now, each account's
+// place and why, the hold on the person's order, a switch back in view, accounts pressed while held, and Claude's
+// one-time notice. The page shows these as they are; it ranks nothing itself.
+struct QueueStatus: Decodable, Equatable, Sendable {
+    // Auto order switched on for this tool.
+    let on: Bool
+    // Only while the person's order holds.
+    var holdUntil: Double? = nil
+    var notice: Bool? = nil
+    var movedAt: Double? = nil
+    // The accounts that take part, in the order the relay goes through them now.
+    let accounts: [Place]
+    var switchBack: SwitchBack? = nil
+    // While held: accounts whose week resets before they could use it up.
+    var urgent: [String]? = nil
+    struct Place: Decodable, Equatable, Sendable {
+        let id: String
+        let position: Int
+        let tier: Int
+        var slackHours: Double? = nil
+        var weekResetsAt: Double? = nil
+        // One sentence on why it sits there, for the row's hover.
+        let reason: String
+        // "up" or "down" on an account the last reordering moved.
+        var move: String? = nil
+        // Its five hours are used up; refillAt is when they are back.
+        let cooling: Bool
+        var refillAt: Double? = nil
+    }
+    struct SwitchBack: Decodable, Equatable, Sendable {
+        let target: String
+        // nil: now; "stay" (at: the shortest stay since the last switch is over), "refill" (at: its five hours are back),
+        // "reading", "codex_tasks", "codex_blocked".
+        var waiting: String? = nil
+        var at: Double? = nil
+        let reason: String
+        // Whether the target is in the same organisation as the account in use; missing counts as the same.
+        var sameOrg: Bool? = nil
     }
 }
 
@@ -464,6 +519,24 @@ struct ClaudeWarmup: Decodable, Equatable, Sendable {
     let running: Bool
     let last: Record?
     let next: Double?
+    // 自动预热 (12-01, Gemini 稿): the start is learned from when this Mac uses Claude. Missing from an older service:
+    // the hour, as before. start is today's (or the next day's) first warmup; rank its place among the accounts warmed;
+    // explain the one line on why, written by the service; skipped means not warming on purpose (not amber).
+    var auto: Bool? = nil
+    var start: Double? = nil
+    var rank: Int? = nil
+    var explain: String? = nil
+    var skipped: Bool? = nil
+
+    var automatic: Bool { auto == true }
+    var paused: Bool { automatic && skipped == true }
+    // Auto mode's start on the clock, "07:30"; nil while it is not warming or the service has not placed it yet.
+    var startClock: String? {
+        guard automatic, !paused, let start else { return nil }
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: start))
+        return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+    }
+    var hourClock: String { String(format: "%02d:00", hour) }
 }
 
 struct QuotaStatus: Decodable, Equatable, Sendable {
@@ -613,6 +686,9 @@ struct ResetHistoryEntry: Decodable, Identifiable, Sendable {
         case "unknown": "结果待确认"
         case "nothing_to_reset": "无需重置"
         case "no_credit": "重置卡不可用"
+        // Auto order (12-01): switched back before the account in use was at its line, or switched instead of a card.
+        case "switch_back": "已换回"
+        case "card_kept": "已换号"
         default: "未提交"
         }
     }

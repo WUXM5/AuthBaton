@@ -22,6 +22,14 @@ impl Accounts {
             }
             self.external_rule_allowed(&rule.id)?;
         }
+        // A drag holds that tool's queue to the person's order for 10 hours.
+        let dragged: Vec<&str> = ["codex", "claude"]
+            .into_iter()
+            .filter(|p| self.order_moved(&self.db.automation.config, &config, p))
+            .collect();
+        for provider in dragged {
+            self.hold(provider);
+        }
         self.db.automation.config = config;
         self.db.automation.last_message =
             "策略已保存；逐账号独立检查主额度，重置不依赖桌面连接".into();
@@ -101,6 +109,7 @@ impl Accounts {
             "last_at":store.last_at,
             "next_claude":self.next_target("claude"),
             "next_codex":self.next_target("codex"),
+            "queue":{"claude":self.queue_snapshot("claude"),"codex":self.queue_snapshot("codex")},
             "account_states":store.config.accounts.iter().filter_map(|r|self.automation.account_messages.get(&r.id).map(|message|json!({"id":r.id,"message":message}))).collect::<Vec<_>>(),
             "run":store.run.as_ref().map(|r|json!({"id":r.id,"source":r.source,"target":r.target,"created_at":r.created_at,
                 "tasks":r.tasks.iter().map(|t|json!({"thread_id":t.thread_id,"state":t.state})).collect::<Vec<_>>() }))})
@@ -182,7 +191,7 @@ impl Accounts {
             Some(_) => false,
         }
     }
-    fn strategy_switch_blocker(&self, account: &Account) -> Option<&'static str> {
+    pub(super) fn strategy_switch_blocker(&self, account: &Account) -> Option<&'static str> {
         if !account.native {
             return Some("不是当前账号，换号只对当前账号生效");
         }
@@ -204,51 +213,68 @@ impl Accounts {
         }
         None
     }
+    #[cfg(test)]
     pub(super) fn strategy_action(
         &self,
         current: &Account,
         observation: &automation::Observation,
     ) -> Action {
+        self.strategy_decision(current, observation).0
+    }
+    /// What the rules do for `current` now, and with a switch, why a card was kept instead (the
+    /// queue's weekly card protection, for the record).
+    fn strategy_decision(
+        &self,
+        current: &Account,
+        observation: &automation::Observation,
+    ) -> (Action, Option<String>) {
         let config = &self.db.automation.config;
         let Some(rule) = config
             .accounts
             .iter()
             .find(|r| r.id == current.id && r.participate)
         else {
-            return Action::None;
+            return (Action::None, None);
         };
         let latch = self.db.automation.latches.get(&current.id);
         let depleted = observation.remaining <= f64::from(rule.below);
         if !(depleted || self.fable_low(current))
             || latch.is_some_and(|l| l.kind == LatchKind::Switch)
         {
-            return Action::None;
+            return (Action::None, None);
         }
         // A reset is spent once per episode; switching stays open as the fallback when a
         // newer observation after that reset is still depleted. The Fable line alone never
         // spends a card: it only moves the default login.
-        let reset = (depleted && rule.order.resets() && latch.is_none())
+        let mut reset = (depleted && rule.order.resets() && latch.is_none())
             .then(|| self.quota.automatic_credit(&current.id, now()))
             .flatten();
         let fable = self.fable_in_use(current);
         let target = (rule.order.switches() && self.strategy_switch_blocker(current).is_none())
             .then(|| self.relay_target(current, fable))
             .flatten();
-        automation::decide(rule.order, reset, target)
+        // A card whose window resets soon anyway is kept while another account can take over.
+        let kept = (reset.is_some() && target.is_some())
+            .then(|| self.card_kept(current, rule))
+            .flatten();
+        if kept.is_some() {
+            reset = None;
+        }
+        (automation::decide(rule.order, reset, target), kept)
     }
     /// Where the rules would move the default login from `current`: the first account in relay order
-    /// that takes part, is not `current`, is ready and is above its own line. The one rule both the
-    /// switch and the Claude page's 下一棒 use.
+    /// (the queue's order while it follows the weeks, else the person's) that takes part, is not
+    /// `current`, is ready and is above its own line. The one rule both the switch and the page's
+    /// next account use.
     fn relay_target(&self, current: &Account, fable: bool) -> Option<String> {
-        self.db
-            .automation
-            .config
-            .accounts
-            .iter()
-            .filter(|r| r.participate && r.id != current.id)
-            .find_map(|r| {
+        let rules = &self.db.automation.config.accounts;
+        self.relay_order(&current.provider)
+            .into_iter()
+            .filter(|id| *id != current.id)
+            .find_map(|id| {
+                let r = rules.iter().find(|r| r.id == id)?;
                 let account = self.db.accounts.iter().find(|a| a.id == r.id)?;
-                if account.provider != current.provider || !self.strategy_account_ready(account) {
+                if !self.strategy_account_ready(account) {
                     return None;
                 }
                 let usage = self.quota.automation_observation(&account.id, now())?;
@@ -283,12 +309,12 @@ impl Accounts {
             .flatten()
     }
     /// A Claude Code session on this account's default login sent a Fable request lately.
-    fn fable_in_use(&self, account: &Account) -> bool {
+    pub(super) fn fable_in_use(&self, account: &Account) -> bool {
         account.provider == "claude" && account.native && self.claude_mod.fable_in_use(now())
     }
     /// The current Claude account's Fable week is at or under the account's line while Fable is
     /// in use. Outside use its Fable week counts for nothing, as other model limits do.
-    fn fable_low(&self, account: &Account) -> bool {
+    pub(super) fn fable_low(&self, account: &Account) -> bool {
         let Some(rule) = self
             .db
             .automation
@@ -369,6 +395,7 @@ impl Accounts {
         format!("{head}，暂不处理：{}", reasons.join("；"))
     }
     pub(super) fn automation_tick(&mut self) {
+        self.order_tick();
         if self
             .automation
             .job
@@ -488,9 +515,9 @@ impl Accounts {
                     continue;
                 }
             }
-            let action = match &expiring {
-                Some(credit) => Action::Reset(credit.clone()),
-                None => self.strategy_action(&account, &observation),
+            let (action, kept) = match &expiring {
+                Some(credit) => (Action::Reset(credit.clone()), None),
+                None => self.strategy_decision(&account, &observation),
             };
             let resetting = matches!(action, Action::Reset(_));
             let result = match action {
@@ -506,9 +533,9 @@ impl Accounts {
                     expiring.is_some(),
                 ),
                 Action::Switch(target) if account.provider == "claude" => {
-                    self.switch_claude(&account, &target, observation.remaining)
+                    self.switch_claude(&account, &target, observation.remaining, kept)
                 }
-                Action::Switch(target) => self.prepare_automation(&account, &target),
+                Action::Switch(target) => self.prepare_automation(&account, &target, kept),
             };
             match result {
                 Ok(()) => {
@@ -533,6 +560,8 @@ impl Accounts {
                 }
             }
         }
+        // Nothing at a line acted on this look: the queue may switch a login back.
+        self.switch_back_tick();
     }
     /// When `id` may try an automatic reset again. Each attempt in a row that spent nothing
     /// doubles the wait, up to about an hour, so a claim the server keeps refusing is not
@@ -638,7 +667,13 @@ impl Accounts {
     }
     /// Claude has no batch to pause or resume: the switch is one locked write of the default
     /// login, after which running sessions move to the target within 30 s.
-    fn switch_claude(&mut self, current: &Account, target_id: &str, remaining: f64) -> Result<()> {
+    fn switch_claude(
+        &mut self,
+        current: &Account,
+        target_id: &str,
+        remaining: f64,
+        kept: Option<String>,
+    ) -> Result<()> {
         let threshold = self
             .db
             .automation
@@ -666,21 +701,40 @@ impl Accounts {
             }
             return Err(message);
         }
-        let target = &self.db.accounts[self.index(target_id)?].label;
+        // Only real use empties a five-hour window: what the warm-up habit learns from.
+        self.warmup_exhausted(&current.id, f64::from(threshold));
+        let target = self.db.accounts[self.index(target_id)?].label.clone();
         let why = if remaining > f64::from(threshold) {
             "的 Fable 额度到了见底线"
         } else {
             " 已见底"
         };
+        let kept_note = kept.as_deref().map_or(String::new(), |k| format!("，{k}"));
         self.automation.message = format!(
-            "{}{why}，已换到 {target}；运行中的 Claude Code 约 30 秒内改用新账号",
+            "{}{why}{kept_note}，已换到 {target}；运行中的 Claude Code 约 30 秒内改用新账号",
             current.label
         );
+        if let Some(kept) = kept {
+            let message = format!("{kept}，换到 {target}");
+            self.note_record(
+                "claude",
+                automation::Reason::CardKept,
+                &current.id,
+                target_id,
+                message,
+                600,
+            );
+        }
         self.db.automation.last_message = self.automation.message.clone();
         self.db.automation.last_at = Some(now());
         self.save()
     }
-    fn prepare_automation(&mut self, current: &Account, target_id: &str) -> Result<()> {
+    fn prepare_automation(
+        &mut self,
+        current: &Account,
+        target_id: &str,
+        kept: Option<String>,
+    ) -> Result<()> {
         if self.is_external(target_id) {
             self.external_use_gate(target_id)?;
         }
@@ -711,6 +765,18 @@ impl Accounts {
         let client = self.desktop.client(&self.db.desktop);
         let retired = self.db.automation.retired_batch.clone();
         self.automation.message = "正在核对目标账号与桌面适配；尚未暂停任务".into();
+        if let Some(kept) = kept {
+            let label = self.db.accounts[self.index(target_id)?].label.clone();
+            // A batch takes as long as its tasks take to pause; the record waits for the switch.
+            self.note_record(
+                "codex",
+                automation::Reason::CardKept,
+                &current.id,
+                target_id,
+                format!("{kept}，换到 {label}"),
+                3600,
+            );
+        }
         self.automation.job = Some(AutoJob {
             stage: "prepare",
             handle: std::thread::spawn(move || {

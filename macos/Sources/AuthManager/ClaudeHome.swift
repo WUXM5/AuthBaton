@@ -129,6 +129,8 @@ enum ClaudeSheet: Identifiable {
     case desktop(DesktopSheet)
     case switching(ClaudeSwitchRequest)
     case tokenQuota
+    // A Claude Code login for an account Claude 桌面 knows (用 … 登 Code): its email.
+    case codeLogin(String)
     case codeRelay
     case codeRelayUninstall
     case chromeSync
@@ -140,6 +142,7 @@ enum ClaudeSheet: Identifiable {
         case .desktop(let sheet): "desktop-\(sheet.id)"
         case .switching(let request): "switch-\(request.id)"
         case .tokenQuota: "token-quota"
+        case .codeLogin(let email): "code-login-\(email)"
         case .codeRelay: "code-relay"
         case .codeRelayUninstall: "code-relay-uninstall"
         case .chromeSync: "chrome-sync"
@@ -157,6 +160,7 @@ struct ClaudeHomePage: View {
     @AppStorage(ClaudeUse.scopeKey) private var scopeSetting = ""
     @AppStorage(ClaudeUse.driftKey) private var driftDismissed = ""
     @AppStorage(Onboarding.claudeKey) private var onboarding = ""
+    @AppStorage(Onboarding.relayOfferKey) private var relayOffer = ""
     @State private var sheet: ClaudeSheet?
 
     var body: some View {
@@ -171,14 +175,17 @@ struct ClaudeHomePage: View {
                                       switchTo: { perform($0, $1, directory: directory, use: use) })
                 } else {
                     overview(directory, use: use, entries: entries)
-                        .onAppear { settle(directory, entries: entries) }
-                        .onChange(of: entries.count) { _, _ in settle(directory, entries: entries) }
+                        .onAppear(perform: settle)
+                        .onChange(of: directory.relay("claude").count) { _, _ in settle() }
+                        .onChange(of: ClaudeGuide.offerDue(directory, state: onboarding, offer: relayOffer)) { _, _ in settle() }
                 }
             } else {
                 Color.clear
             }
         }
         .task { await service.refreshQuotaIfNeeded() }
+        .onAppear(perform: takeCodeLogin)
+        .onChange(of: nav.codeLogin) { _, _ in takeCodeLogin() }
         .overlay(alignment: .bottom) { RelayUndoToast(provider: "claude") }
         .sheet(item: $sheet) { item in
             Group {
@@ -188,6 +195,7 @@ struct ClaudeHomePage: View {
                 case .switching(let request): ClaudeSwitchSheet(request: request, close: { self.sheet = nil },
                                                                 login: { self.sheet = .account(.login(provider: "claude", accountID: nil)) })
                 case .tokenQuota: TokenQuotaSheet(close: { self.sheet = nil })
+                case .codeLogin(let email): LoginView(provider: "claude", expect: email)
                 case .codeRelay: CodeRelaySheet(close: { self.sheet = nil })
                 case .codeRelayUninstall: CodeRelayUninstallSheet(close: { self.sheet = nil })
                 case .chromeSync: ChromeSyncSheet(close: { self.sheet = nil }, openUninstall: { self.sheet = .chromeSyncUninstall })
@@ -205,9 +213,21 @@ struct ClaudeHomePage: View {
         sheet = item
     }
 
-    private func settle(_ directory: AccountDirectory, entries: [ClaudeEntry]) {
-        onboarding = Onboarding.settle(onboarding, empty: entries.isEmpty,
-                                       finished: Onboarding.finished(directory, provider: "claude", count: entries.count))
+    // First sight starts the guide or not; past it, 无感换号 is offered once when two Code accounts meet Claude 桌面.
+    // Reads the directory now: onChange's closure holds the one from before the change.
+    private func settle() {
+        guard let directory = service.directory else { return }
+        onboarding = Onboarding.settleClaude(onboarding, noCode: directory.relay("claude").isEmpty)
+        guard sheet == nil, ClaudeGuide.offerDue(directory, state: onboarding, offer: relayOffer) else { return }
+        relayOffer = Onboarding.asked
+        sheet = .codeRelay
+    }
+
+    // The menu bar's 用 … 登 Code opens the login here.
+    private func takeCodeLogin() {
+        guard let email = nav.codeLogin else { return }
+        nav.codeLogin = nil
+        sheet = .codeLogin(email)
     }
 
     // 换上 with the remembered scope, or the scope picked from the ▾ menu (which becomes the new default).
@@ -229,12 +249,12 @@ struct ClaudeHomePage: View {
         let status = directory.claudeDesktop
         let codeNow = entries.first { $0.inCode }
         let deskNow = entries.first { $0.inDesk }
-        // On a first run the starter card is the page; only 添加账号 stays in the header.
-        let starting = Onboarding.starting(onboarding, empty: entries.isEmpty)
+        // While the guide is up it is the page; only 添加账号 stays in the header, and it adds a Code account.
+        let starting = Onboarding.guiding(onboarding)
         let codeRelayOn = status?.codeRelay?.enabled == true
         // Accounts another Mac just handed to the centre show up here on their own.
         let fresh = entries.compactMap { $0.cli?.cloud?.fresh == true ? $0.name : nil }
-        let lead = Text(starting ? "还没有账号" : subtitle(use, entries: entries, code: codeNow, desk: deskNow, codeRelayOn: codeRelayOn))
+        let lead = Text(starting ? ClaudeGuide.subtitle(directory) : subtitle(use, entries: entries, code: codeNow, desk: deskNow, codeRelayOn: codeRelayOn))
         return PageScaffold(title: "Claude", subtitle: starting || fresh.isEmpty ? lead
                                 : lead + Text(" · ") + Text("刚同步 " + fresh.joined(separator: "、")).fontWeight(.semibold).foregroundStyle(Palette.ink),
                             provider: "claude", spacing: 14) {
@@ -248,13 +268,21 @@ struct ClaudeHomePage: View {
                 }
                 .fixedSize()
             }
-            addButton(use, directory: directory).fixedSize()
+            addButton(starting ? .code : use, directory: directory).fixedSize()
         } content: {
             if (use.code || codeRelayOn) && directory.recoveryNeeded { RecoveryBanner() }
             if let error = service.accountError, service.accountErrorID == nil {
                 Banner(text: error) { Button("知道了") { service.clearAccountError() }.buttonStyle(.pill(.onAttention)) }
             }
-            if use == .both, scope == .both, status?.codeRelay?.enabled != true, let code = codeNow, let desk = deskNow, code.id != desk.id,
+            // An outdated 无感换号 plugin shows on the page itself, not only inside 换号与设置 (12-02).
+            if let relay = status?.codeRelay, relay.needsUpdate {
+                Banner(glyph: .relay, title: "无感换号插件要更新", text: "插件有新版本，更新要输一次管理员密码") {
+                    Button("更新插件") { Task { await service.claudeDesktop("code_relay_install", confirm: true) } }
+                        .buttonStyle(.pill(.onAttention))
+                        .disabled(relay.busy || relay.state == "installing")
+                }
+            }
+            if !starting, use == .both, scope == .both, status?.codeRelay?.enabled != true, let code = codeNow, let desk = deskNow, code.id != desk.id,
                ClaudeSwitchPlan(code, use: use, directory: directory, service: service).canDesk, driftDismissed != "\(code.id)|\(desk.id)" {
                 Banner(glyph: .relay, text: "Claude Code 在用 \(code.name)，Claude 桌面还在用 \(desk.name)。") {
                     Button("桌面也换上") { sheet = .switching(ClaudeSwitchRequest(entryID: code.id, code: false, desk: true, choice: false)) }
@@ -263,14 +291,10 @@ struct ClaudeHomePage: View {
                 }
             }
             if starting {
-                ClaudeStarter(directory: directory, open: { sheet = .account($0) }, addDesktop: { sheet = .desktop(.add) },
-                              dismiss: { onboarding = Onboarding.done })
+                ClaudeGuide(directory: directory, open: { sheet = $0 })
             } else if entries.isEmpty {
                 AddCard(provider: "claude", open: { sheet = .account($0) }, lead: "还没有 Claude 账号", detail: "登录一个，或导入这台 Mac 上已有的登录。")
             } else {
-                if onboarding == Onboarding.started, let next = OnboardingNext.claude(directory, names: entries.map(\.name)) {
-                    NextStrip(next: next, open: { sheet = .account($0) }, dismiss: { onboarding = Onboarding.done })
-                }
                 layers(directory, use: use, entries: entries)
             }
             if !starting {
@@ -298,6 +322,10 @@ struct ClaudeHomePage: View {
             let count = entries.filter { $0.desk != nil }.count
             return "\(count) 个桌面账号 · " + (desk.map { "在用 \($0.desk?.number.map { "#\($0) " } ?? "")\($0.name)" } ?? "桌面还没认出在用的账号")
         case .both:
+            // Only Claude 桌面's sign-ins (12-01, C1): Code's slot below says what a Code login adds.
+            if !entries.isEmpty, entries.allSatisfy({ $0.cli == nil }) {
+                return "\(entries.count) 个桌面账号 · " + (desk.map { (codeRelayOn ? "Chat 在用 " : "桌面在用 ") + $0.name } ?? "桌面还没认出在用的账号") + " · 尚无 Code 账号"
+            }
             if let code, let desk, let codeName, code.id == desk.id { return "\(entries.count) 个账号 · 在用 \(codeName)" }
             // With 无感换号 on the desktop's login is only Chat / Cowork's (11-26); without it, its Code tab's too.
             return "\(entries.count) 个账号 · Code 在用 \(codeName ?? "—") · " + (codeRelayOn ? "Chat 在用" : "桌面在用") + " \(desk?.name ?? "—")"
@@ -513,6 +541,7 @@ struct DesktopNotices: View {
                 Button("知道了") { Task { await service.claudeDesktop("dismiss") } }.buttonStyle(.pill(.onAttention))
             }
         }
+        if status.codeRelogin { relogin }
         if !status.installed {
             notice(.info, "这台 Mac 上没找到 Claude 桌面。装好并登录以后，会话同步才能用。") { EmptyView() }
         } else if !status.switchSupported {
@@ -535,22 +564,144 @@ struct DesktopNotices: View {
         }
     }
 
+    // Claude 桌面's Code tab is refused until Claude is signed in to again (12-01, Gemini 稿): what to do in one line,
+    // why behind ⓘ. 打开 Claude only brings the running Claude to the front: the line shows only while it runs, and
+    // starting Claude is the service's (with an empty environment).
+    @ViewBuilder private var relogin: some View {
+        let relayOn = status.codeRelay?.enabled == true
+        let title = "Claude 桌面要重新登录"
+        let detail = relayOn ? "AuthBaton 的 Code 账号正常，在 Claude 里点「重新登录」即可" : "在 Claude 里点「重新登录」，Code 标签就能用了"
+        let open = Button("打开 Claude") { ClaudeDesktopStatus.bringToFront() }.buttonStyle(.pill(.onAttention))
+        if compact {
+            line(.alert) {
+                HStack(spacing: 4) {
+                    (Text(title).fontWeight(.semibold) + Text("  ·  ").foregroundStyle(Palette.attention.opacity(0.6)) + Text(detail))
+                        .font(.system(size: 11)).foregroundStyle(Palette.attentionText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ReloginWhy(relayOn: relayOn)
+                }
+            } actions: {
+                open
+            }
+        } else {
+            Banner(title: title, text: detail) {
+                ReloginWhy(relayOn: relayOn)
+                open
+            }
+        }
+    }
+
     @ViewBuilder private func notice<Actions: View>(_ glyph: Glyph, _ text: String, progress: Bool = false,
                                                     @ViewBuilder actions: () -> Actions) -> some View {
         if compact {
-            HStack(spacing: 8) {
-                if progress { ProgressView().controlSize(.mini) } else { Icon(glyph, size: 13, color: Palette.attention) }
+            line(glyph, progress: progress) {
                 Text(text).font(.system(size: 11)).foregroundStyle(progress ? Palette.deep : Palette.attentionInk)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: 5) { actions() }
+            } actions: {
+                actions()
             }
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(progress ? Palette.wash.opacity(0.6) : Palette.attentionWash)
-            .overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) }
         } else {
             Banner(glyph: glyph, text: text) { actions() }
         }
+    }
+
+    // One line under the card: its glyph, what it says, its buttons on the right.
+    private func line<Content: View, Actions: View>(_ glyph: Glyph, progress: Bool = false, @ViewBuilder content: () -> Content,
+                                                    @ViewBuilder actions: () -> Actions) -> some View {
+        HStack(spacing: 8) {
+            if progress { ProgressView().controlSize(.mini) } else { Icon(glyph, size: 13, color: Palette.attention) }
+            content().frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 5) { actions() }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(progress ? Palette.wash.opacity(0.6) : Palette.attentionWash)
+        .overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) }
+    }
+}
+
+// ⓘ beside the 要重新登录 line: why Claude asks. Hovering opens it the way the menu bar item opens its panel (a moment's
+// wait first, a grace to reach the bubble); a click keeps it open until a click elsewhere.
+private struct ReloginWhy: View {
+    let relayOn: Bool
+    @State private var showing = false
+    @State private var pinned = false
+    @State private var overButton = false
+    @State private var overBubble = false
+    @State private var pending: Task<Void, Never>?
+
+    var body: some View {
+        Button {
+            pending?.cancel()
+            if showing && pinned {
+                showing = false
+            } else {
+                pinned = true
+                showing = true
+            }
+        } label: {
+            Icon(.info, size: 13, color: Palette.attention.opacity(0.85), weight: 1.6)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(showing || overButton ? Palette.attentionFill : Color.clear))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("为什么要重新登录？")
+        .onHover { inside in
+            overButton = inside
+            settle()
+        }
+        .popover(isPresented: $showing, arrowEdge: .bottom) {
+            bubble.onHover { inside in
+                overBubble = inside
+                settle()
+            }
+        }
+        .onChange(of: showing) { _, now in
+            if !now {
+                pinned = false
+                overBubble = false
+            }
+        }
+    }
+
+    private var bubble: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("为什么要重新登录？").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
+            Group {
+                Text("Claude 桌面开新 Code 会话时，仍会用它自己的 claude.ai 登录状态做一次安全确认，登录太旧就会被服务端拦下。")
+                relayOn
+                    ? Text("Chat 照常能用，") + Text("AuthBaton 的 Code 账号正常").fontWeight(.semibold).foregroundStyle(Palette.ink) + Text("，这里的账号不用改。")
+                    : Text("Chat 照常能用，这里的账号不用改。")
+                Text("AuthBaton 不能替你登录。点「打开 Claude」在 Claude 桌面重新登录后，这条提示会自动消失。")
+            }
+            .font(.system(size: 11)).foregroundStyle(Palette.ink2).lineSpacing(3)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .frame(width: 386, alignment: .leading)
+    }
+
+    // Opening waits a moment so passing over ⓘ does nothing; closing waits so the pointer can cross into the bubble.
+    private func settle() {
+        pending?.cancel()
+        guard !pinned else { return }
+        let inside = overButton || overBubble
+        guard inside != showing else { return }
+        pending = Task {
+            try? await Task.sleep(for: .milliseconds(inside ? 180 : 250))
+            guard !Task.isCancelled, !pinned else { return }
+            showing = overButton || overBubble
+        }
+    }
+}
+
+extension ClaudeDesktopStatus {
+    // Claude 桌面's bundle ID (its Info.plist), as the service opens it.
+    static let bundleID = "com.anthropic.claudefordesktop"
+
+    // Brings the running Claude 桌面 to the front; never starts it from the window's process.
+    @MainActor static func bringToFront() {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.activate()
     }
 }
 
@@ -680,11 +831,11 @@ struct CodeRelayStrip: View {
                 .buttonStyle(.pill(.primary))
                 .disabled(locked || service.directory?.busy == true)
             }
-            if relay.enabled && relay.installState == "needs_update" {
+            if relay.needsUpdate {
                 Button("更新插件") {
                     Task { await service.claudeDesktop("code_relay_install", confirm: true) }
                 }
-                .buttonStyle(.pill(.secondary))
+                .buttonStyle(.pill(.attention))
                 .disabled(locked)
             }
             if relay.installState == "blocked_remote" {
@@ -808,15 +959,17 @@ struct ClaudeEntryCard: View {
                     QuotaFigures(account: cli, notch: directory.notch(for: cli), size: 36, inlineCaption: true,
                                  refillWhenLow: true, extras: cli.extraWindows) {
                         ChancesTicket(account: cli)
-                        if cli.warmup?.enabled == true {
+                        if let warmup = cli.warmup, warmup.enabled {
+                            // Auto names today's start; on purpose not warming, or a fixed hour, it stays 预热 (12-01).
                             HStack(spacing: 4) {
                                 Icon(.sun, size: 11, color: Palette.ink2)
-                                Text("预热")
+                                Text(warmup.startClock.map { "自动预热 · \($0)" } ?? "预热").monospacedDigit()
                             }
                             .font(.system(size: 11)).foregroundStyle(Palette.ink2)
                             .padding(.horizontal, 7).frame(height: 19)
                             .background(Palette.chip, in: Capsule())
-                            .help("开着 5 小时窗口预热")
+                            .help(warmup.automatic ? (warmup.paused ? "自动预热：暂不预热" : "按使用习惯自动预热")
+                                  : "开着 5 小时窗口预热，每天 \(warmup.hourClock) 起")
                         }
                         if use.desk && entry.desk == nil && cli.external == nil {
                             if directory.claudeDesktop?.codeRelay?.state == "active" {
@@ -1130,8 +1283,9 @@ struct TokenQuotaSheet: View {
     }
 }
 
-// Turning on Claude Desktop Code tab seamless same-Team switching: clear explanation of admin prompt,
-// normal managed-policy notice, native direct connection with short-lived access token lease, and Fail-Open.
+// Turning on Claude 桌面's Code 无感换号 (12-01, Gemini 稿 B): three points instead of four paragraphs, the same three
+// the guide's second step makes. Opened by 开启… and, once on this Mac, by the page itself when two Code accounts meet
+// Claude 桌面 with it off. 暂不开启 changes nothing; the password prompt says one line of its own (claude_desktop_relay).
 struct CodeRelaySheet: View {
     @EnvironmentObject private var service: ServiceController
     let close: () -> Void
@@ -1141,31 +1295,53 @@ struct CodeRelaySheet: View {
     private var needsAdmin: Bool { relay?.installState != "installed" }
 
     var body: some View {
-        SheetScaffold(title: "开启 Claude 桌面 Code 无感换号？",
-                      lead: "在同一个 Team 的账号之间切换，不用重启 Claude 桌面，正在进行的 Code 对话也不会中断。",
-                      width: 468) {
-            VStack(alignment: .leading, spacing: 8) {
-                CheckItem(kind: .you, text: "首次开启会弹出一次 macOS 管理员密码框，用来在系统目录登记 AuthBaton 插件（只作用于 Claude 桌面 Code 标签）")
-                CheckItem(kind: .info, text: "开启后 Claude 桌面可能提示「已加载托管策略/本机托管配置」，这是系统级插件生效后的正常提示，不影响日常使用，也不会覆盖你的其他设置")
-                CheckItem(kind: .system, text: "插件通过本机私密通道获取当前同 Team 账号的短期访问令牌（不触碰刷新令牌、不写盘、不改环境变量），仍由 Claude 桌面内置引擎原生直连官方接口；切账号后下一轮立即生效，遇到限流还可自动无感切到下一个同 Team 账号继续回复")
-                CheckItem(kind: .info, text: "桌面壳只需登录 1 个该 Team 账号；其他同 Team 账号登录到 AuthBaton 即可在桌面 Code 模式无感切换，日后使用终端 CLI 也可直接复用。跨 Team 或 AuthBaton 退出时自动回退桌面默认登录；随时可以关掉开关，或在 Claude 页底部卸载插件")
+        let code = service.directory?.relay("claude").count ?? 0
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 10) {
+                    Icon(.relay, size: 15, color: Palette.solid, weight: 1.9)
+                        .frame(width: 30, height: 30)
+                        .background(Palette.wash, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.brand.opacity(0.2), lineWidth: 1))
+                    Text("开启 Claude 桌面 Code 无感换号").font(.system(size: 14, weight: .bold)).foregroundStyle(Palette.ink)
+                    Spacer(minLength: 8)
+                    if code >= 2 { Pill("已有 \(code) 个 Code 账号", style: .brand, small: true).fixedSize() }
+                }
+                Text("在同 Team 的 Code 账号间切换时，不用重启 Claude 桌面，正在进行的 Code 对话不会中断。")
+                    .font(.system(size: 12)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
             }
+            RelayAuthPoints()
+                .padding(.horizontal, 14).padding(.vertical, 13)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .loopPanel(radius: 12)
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.ring, lineWidth: 1))
             if let error = service.accountError {
                 Text(error).font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)
             }
-        } actions: {
-            Button("取消", action: close).keyboardShortcut(.cancelAction).buttonStyle(.pill(.secondary, height: 27))
-            Button(working ? "正在开启…" : needsAdmin ? "授权并开启" : "开启") {
-                working = true
-                Task {
-                    await service.claudeDesktop("code_relay", enabled: true, confirm: true)
-                    working = false
-                    if service.accountError == nil { close() }
+            HStack(spacing: 9) {
+                Spacer(minLength: 0)
+                Button("暂不开启", action: close).keyboardShortcut(.cancelAction).buttonStyle(.pill(.secondary, height: 27))
+                Button {
+                    working = true
+                    Task {
+                        await service.claudeDesktop("code_relay", enabled: true, confirm: true)
+                        working = false
+                        if service.accountError == nil { close() }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        if needsAdmin && !working { Icon(.lock, size: 11, color: .white, weight: 2) }
+                        Text(working ? "正在开启…" : needsAdmin ? "授权并开启" : "开启")
+                    }
                 }
+                .keyboardShortcut(.defaultAction).buttonStyle(.pill(.primary, height: 27))
+                .disabled(working || service.accountBusy)
             }
-            .keyboardShortcut(.defaultAction).buttonStyle(.pill(.primary, height: 27))
-            .disabled(working || service.accountBusy)
+            .padding(.top, 3.5)
         }
+        .padding(20)
+        .frame(width: 480)
+        .background(Palette.card)
         .onAppear { service.clearAccountError() }
     }
 }

@@ -77,6 +77,8 @@ struct ClaudeDeskBar: View {
             Pill("无感换号 开", style: ["team_mismatch", "blocked_remote", "error"].contains(relay.state) || relay.installState == "needs_update" ? .attention : .brand, small: true)
                 .help(relay.message)
         }
+        // The account Chat uses has no Code login while others do (12-01, Gemini 稿 C2): a pill that opens on click.
+        if let desk = directory.claudeChatUnlinked { ChatOnlyPill(account: desk, present: present) }
     }
 
     private func entry(_ desk: ClaudeDesktopStatus.Account) -> ClaudeEntry? { ClaudeEntry.find(desk.handle, in: entries) }
