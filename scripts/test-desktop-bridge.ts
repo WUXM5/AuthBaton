@@ -12,7 +12,7 @@ function jwt(user:string,generation=1):string {
 // oldAdapter: phase of a page adapter left in the page by a release before 0.18.
 // oldBridge: a bridge an earlier release left in the page.
 function fixture(oldAdapter?:string,oldBridge?:any) {
-    let token=jwt('a'),mode:string|null='chatgpt',active=false,success=true,readFails=false,clockOffset=0,completionDelay=0,landed=true;
+    let token=jwt('a'),mode:string|null='chatgpt',active=false,success=true,readFails=false,readMessage='synthetic-private-error',clockOffset=0,completionDelay=0,landed=true;
     // Latest turn status of a thread in systemError; null when the thread is not in that state.
     let errored:string|null=null;
     // How the thread was started: a background generation is ephemeral with its own source.
@@ -41,7 +41,7 @@ function fixture(oldAdapter?:string,oldBridge?:any) {
             default:throw Error('unexpected fixture method');
         }
         queueMicrotask(()=>{
-            emit({type:'mcp-response',hostId:'local',message:{id,...readFails&&method==='account/read'?{error:{code:-32603,message:'synthetic-private-error'}}:{result}}});
+            emit({type:'mcp-response',hostId:'local',message:{id,...readFails&&method==='account/read'?{error:{code:-32603,message:readMessage}}:{result}}});
             if(method==='account/login/start') {
                 // Codex reads the account online before it reports completion.
                 const complete=()=>{notify('account/login/completed',{loginId:null,success:success&&landed});if(success&&landed)notify('account/updated',{authMode:mode});};
@@ -58,7 +58,7 @@ function fixture(oldAdapter?:string,oldBridge?:any) {
     const auth=(user:string,generation=1)=>({accessToken:jwt(user,generation),chatgptAccountId:`workspace-${user}`,chatgptPlanType:'pro'});
     const apply=(user:string)=>call('apply',{previousOwner:'codex:a:workspace-a',owner:`codex:${user}:workspace-${user}`,auth:auth(user)});
     const refresh=(id:number,workspace='workspace-b')=>emit({type:'mcp-request',hostId:'local',request:{id,method:'account/chatgptAuthTokens/refresh',params:{reason:'unauthorized',previousAccountId:workspace}}});
-    return {ready,call,auth,apply,refresh,notify,replies,bridge:()=>context.__authManagerDesktopV1,listenerCount:()=>listeners.length,state:()=>({token,mode,injections,reloads,disposed,adapter:context.__authManagerSelectiveUIV1}),setActive:(v:boolean)=>{active=v},setOrigin:(v:{ephemeral?:boolean,threadSource?:string|null})=>{origin=v},setErrored:(v:string|null)=>{errored=v},setSuccess:(v:boolean)=>{success=v},setReadFails:(v:boolean)=>{readFails=v},advance:(ms:number)=>{clockOffset+=ms},setCompletionDelay:(ms:number)=>{completionDelay=ms},setLanded:(v:boolean)=>{landed=v},setSignedOut:()=>{mode=null}};
+    return {ready,call,auth,apply,refresh,notify,replies,bridge:()=>context.__authManagerDesktopV1,listenerCount:()=>listeners.length,state:()=>({token,mode,injections,reloads,disposed,adapter:context.__authManagerSelectiveUIV1}),setActive:(v:boolean)=>{active=v},setOrigin:(v:{ephemeral?:boolean,threadSource?:string|null})=>{origin=v},setErrored:(v:string|null)=>{errored=v},setSuccess:(v:boolean)=>{success=v},setReadFails:(v:boolean,message?:string)=>{readFails=v;if(message)readMessage=message},advance:(ms:number)=>{clockOffset+=ms},setCompletionDelay:(ms:number)=>{completionDelay=ms},setLanded:(v:boolean)=>{landed=v},setSignedOut:()=>{mode=null}};
 }
 // A reload is scheduled 200 ms after the bridge answers.
 const settled=()=>new Promise(resolve=>setTimeout(resolve,250));
@@ -167,6 +167,25 @@ await test('post-install account read failure is a partial operation; the page f
     const g=fixture();g.setReadFails(true);g.setSuccess(false);assert.equal((await g.apply('b')).ok,false);
     await settled();assert.equal(g.state().reloads,1);
 });
+await test('a login OpenAI refuses is named as such, not as a refused request',async()=>{
+    // 2026-12-03: a cloud row's access OpenAI no longer took left Codex unable to read the account.
+    const refused='workspace routing discovery unauthorized (401)';
+    const f=fixture();f.setReadFails(true,refused);const r=await f.apply('b');
+    assert.equal(r.ok,false);assert.equal(r.code,'account_unauthorized');assert.ok(!JSON.stringify(r).includes(refused));
+    const g=fixture();g.setReadFails(true);assert.equal((await g.apply('b')).code,'rpc_failed');
+});
+await test('bind reports whether Codex can read the account, and binds either way',async()=>{
+    const f=fixture();await f.apply('b');await f.call('release');
+    const ok=await f.call('bind',{owner:'codex:b:workspace-b'});
+    assert.equal(ok.confirmed,true);assert.equal(ok.account,'ok');
+    f.setReadFails(true,'workspace routing discovery unauthorized (401)');
+    const refused=await f.call('bind',{owner:'codex:b:workspace-b'});
+    assert.equal(refused.confirmed,true);assert.equal(refused.account,'unauthorized');assert.equal(refused.boundOwner,'codex:b:workspace-b');
+    // Bound, so the new tokens Codex asks for after the refusal reach AuthBaton.
+    f.refresh(300);assert.equal((await f.call('poll')).requests.length,1);
+    f.setReadFails(true,'synthetic-private-error');
+    assert.equal((await f.call('bind',{owner:'codex:b:workspace-b'})).account,'unknown');
+});
 await test('a signed-out desktop is reported, not refused, and can be logged in',async()=>{
     // 2026-11-25: a cloud row's access-only file left the desktop signed out, and the bridge refused to take it over.
     const f=fixture();f.setSignedOut();
@@ -184,7 +203,7 @@ await test('a revision 11 bridge that refused a signed-out desktop is replaced; 
     let released=0;
     const old=(poll:any)=>({revision:11,call:async(input:any)=>{if(input.operation==='release')released++;return input.operation==='poll'?poll:{ok:true};}});
     const f=fixture(undefined,old({ok:false,code:'unsupported_auth'}));
-    assert.equal(await f.ready,true);assert.equal(released,1);assert.equal(f.bridge().revision,12);
+    assert.equal(await f.ready,true);assert.equal(released,1);assert.equal(f.bridge().revision,13);
     const busy=fixture(undefined,old({ok:true,requests:[{id:1}]}));
     await assert.rejects(busy.ready,/bridge_upgrade_busy/);assert.equal(busy.bridge().revision,11);
 });

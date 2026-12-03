@@ -91,7 +91,7 @@ struct DesktopBridge {
                     return (id,unconfirmed)
                 }
             }
-            guard Date()<deadline else {throw Failure.invalid}
+            guard Date()<deadline else {throw ConnectionFailure.windowUnsettled}
             try await Task.sleep(for:.milliseconds(250))
         }
     }

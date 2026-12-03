@@ -55,8 +55,21 @@ impl Client {
         serde_json::from_slice(&bytes).map_err(|_| "桌面桥返回格式无效")
     }
 }
+/// The same read-only request a quota read makes; only a 401 means OpenAI refused the access.
+#[cfg(not(test))]
+fn access_status(bundle: &Bundle) -> Option<u16> {
+    let access = crate::codex_api::Access::from_bundle(bundle).ok()?;
+    crate::codex_api::http(&access, &crate::codex_api::Request::Usage)
+        .ok()
+        .map(|r| r.status)
+}
+pub const STILL_REFUSED: &str = "云端换来的 Access 也被 OpenAI 拒绝了，请重新登录这个号";
+// A login was sent and Codex replaced its window; the poll finishes it from what the desktop shows.
+pub const WINDOW_UNSETTLED: &str = "换号时 Codex 重开了窗口，新窗口还没有回应";
 pub fn error_message(code: Option<&str>) -> &'static str {
     match code {
+        Some("window_unsettled") => WINDOW_UNSETTLED,
+        Some("account_unauthorized") => "OpenAI 拒绝了这个号的 Access",
         Some("debug_port_unavailable") => "调试端口未监听；请使用调试模式启动 Codex 桌面",
         Some("port_owner_mismatch") => "无法确认调试端口归属，请检查是否由官方 Codex 桌面独占",
         Some("target_unavailable") => "请打开并聚焦 Codex 主窗口，再重新连接",
@@ -162,7 +175,12 @@ pub fn declined_for_tasks(value: &Value) -> bool {
 pub enum Completion {
     Observe(Result<Value>),
     Preflight { id: String, result: Result<Value> },
-    Activate { id: String, result: Result<Value> },
+    // `renewed`: the lease the cloud renewed because OpenAI refused the one the switch began with.
+    Activate {
+        id: String,
+        result: Result<Value>,
+        renewed: Option<crate::cloud::Patch>,
+    },
     Reply(Result<Value>),
     Update(Result<Value>),
     Relaunch { id: String, result: Result<()> },
@@ -197,6 +215,8 @@ pub struct Runtime {
     pub last_watch: u64,
     pub restart_failed: bool,
     pub skip_quit_confirmation: fn(bool) -> Result<()>,
+    // How the usage endpoint answers a login's access: None when no answer came.
+    pub access_status: fn(&Bundle) -> Option<u16>,
     // What the login session was last told; set again after every reset of this runtime.
     pub quit_confirmation_skipped: Option<bool>,
     #[cfg(test)]
@@ -241,6 +261,11 @@ impl Default for Runtime {
             #[cfg(test)]
             skip_quit_confirmation: |_| Ok(()),
             quit_confirmation_skipped: None,
+            #[cfg(not(test))]
+            access_status,
+            // Tests never reach the network; one that needs an answer sets it.
+            #[cfg(test)]
+            access_status: |_| None,
             #[cfg(test)]
             helper: None,
             target: None,

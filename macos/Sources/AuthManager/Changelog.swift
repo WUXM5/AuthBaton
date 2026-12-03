@@ -21,6 +21,12 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.41.2", month: 12, day: 3, items: [
+            .init(title: "个人云端的 Access 提前失效时自动换新",
+                  detail: "由个人云端续期的号，Access 有时没到期就失效，以前换上后 Codex 桌面会读不出账户；现在换号前先检查，失效就让个人云端换个新的，查额度时发现了也会换。"),
+            .init(title: "换号失败时说清原因",
+                  detail: "以前不管哪里出错都提示「桌面连接不可用」；现在会写明是 Access 失效，还是 Codex 桌面正在重开窗口。"),
+        ]),
         ReleaseNote(version: "0.41.1", month: 12, day: 2, items: [
             .init(title: "用 FlClash 等代理时也能查额度",
                   detail: "以前打开这类系统代理后，额度查询、登录检查和续期会发不出去；现在都能正常走代理了。"),

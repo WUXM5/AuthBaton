@@ -1,7 +1,7 @@
 // Runs only in the inspected Codex primary renderer. Never logs credentials.
 (async () => {
   const key = '__authManagerDesktopV1';
-  if (globalThis[key]?.revision===12) return true;
+  if (globalThis[key]?.revision===13) return true;
   if (globalThis[key]) {
     const old=await globalThis[key].call({operation:'poll',params:{}});
     // Revision 11 answered a signed-out desktop with unsupported_auth; such a bridge holds nothing.
@@ -84,6 +84,11 @@
     }
     throw Error('too_many_threads');
   }
+  // Whether Codex can read the account of the login it holds: unknown when the read neither succeeds nor is refused.
+  async function readable() {
+    try {return (await rpc('account/read',{refreshToken:false})).account?.type==='chatgpt'?'ok':'unknown';}
+    catch(e) {return e.message==='account_unauthorized'?'unauthorized':'unknown';}
+  }
   async function errorReply(id) {
     await send({type:'mcp-response', hostId:'local', response:{id,error:{code:-32000,message:'AuthBaton refresh unavailable; retry after maintenance'}}});
   }
@@ -93,7 +98,8 @@
     if (!m || m.hostId!=='local') return;
     if (m.type==='mcp-response') {
       const p=pending.get(m.message?.id);
-      if (p) {clearTimeout(p.timer); pending.delete(m.message.id); m.message.error ? p.reject(Error('rpc_failed')) : p.resolve(m.message.result);}
+      // Codex answers an account read with a login OpenAI refuses as "… unauthorized (401)"; that alone is told apart.
+      if (p) {clearTimeout(p.timer); pending.delete(m.message.id); m.message.error ? p.reject(Error(/unauthorized \(401\)/.test(m.message.error.message??'')?'account_unauthorized':'rpc_failed')) : p.resolve(m.message.result);}
     }
     if (m.type==='mcp-notification') {
       if (m.method==='account/login/completed' && m.params?.loginId==null) completed=m.params.success===true;
@@ -125,7 +131,7 @@
     if (changed) setTimeout(() => location.reload(), 200);
   }
   globalThis[key] = {
-    revision:12,
+    revision:13,
     async call(input) {
       let previousOwner=null, loginSent=false;
       try {
@@ -138,7 +144,8 @@
           const current=await status();
           if (current.owner!==input.params.owner || current.mode!=='chatgptAuthTokens') throw Error('identity_changed');
           ++epoch;binding={owner:current.owner,workspace:current.workspace};
-          return {ok:true,instance,...current,boundOwner:binding.owner,confirmed:true};
+          // Read after binding: a refused login makes Codex ask for new tokens, and only a bound bridge takes that request.
+          return {ok:true,instance,...current,boundOwner:binding.owner,confirmed:true,account:await readable()};
         }
         if (input.operation==='apply' || input.operation==='update') {
           const before=await status(), p=input.params;
@@ -195,7 +202,7 @@
         throw Error('unknown_operation');
       } catch(e) {
         if (loginSent) await settle(previousOwner);
-        const known=['tasks_active','tasks_waiting','tasks_changed','pause_unconfirmed','resume_unconfirmed','batch_unavailable','batch_busy','invalid_batch','task_probe_failed','identity_changed','identity_mismatch','refresh_pending','stale_refresh','refresh_unconfirmed','unsupported_auth'];
+        const known=['tasks_active','tasks_waiting','tasks_changed','pause_unconfirmed','resume_unconfirmed','batch_unavailable','batch_busy','invalid_batch','task_probe_failed','identity_changed','identity_mismatch','refresh_pending','stale_refresh','refresh_unconfirmed','unsupported_auth','account_unauthorized'];
         return {ok:false,code:[...known,'rpc_timeout','rpc_failed'].includes(e.message)?e.message:'bridge_failed'};
       }
     }
