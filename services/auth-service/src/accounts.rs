@@ -2309,6 +2309,9 @@ impl Accounts {
                 self.order_sample(&id);
                 self.warmup_observe(&id);
             }
+            if state == "unauthorized" {
+                self.cloud_access_refused(&id);
+            }
         }
         self.warmup_finish();
         let warmup = self.warmup.check_due(now());

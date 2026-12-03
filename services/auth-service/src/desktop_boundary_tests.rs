@@ -68,7 +68,8 @@ if request['operation'] == 'bind':
     if state['mode'] != 'chatgptAuthTokens' or state['owner'] != params['owner']:
         print(json.dumps({'ok':False,'code':'identity_changed'}));sys.exit(0)
     state['boundOwner'] = state['owner'];state_file.write_text(json.dumps(state))
-    print(json.dumps({**seen,'boundOwner':state['owner'],'confirmed':True}));sys.exit(0)
+    # refuse-account: OpenAI no longer takes the access the desktop holds; Codex cannot read the account.
+    print(json.dumps({**seen,'boundOwner':state['owner'],'confirmed':True,'account':'unauthorized' if (root / 'refuse-account').exists() else 'ok'}));sys.exit(0)
 if request['operation'] == 'apply' and (root / 'rotate-to.json').exists():
     (root / 'home/.codex/auth.json').write_text((root / 'rotate-to.json').read_text())
     (root / 'rotate-to.json').unlink()
@@ -81,6 +82,11 @@ if landed:
     state_file.write_text(json.dumps({'owner':owner,'mode':'chatgptAuthTokens','boundOwner':owner,'hash':digest(auth.get('accessToken',''))}))
 if landed and (root / 'fail-after-login').exists():
     print(json.dumps({'ok':False,'code':'rpc_timeout'}));sys.exit(0)
+if landed and request['operation'] == 'apply' and (root / 'refuse-account').exists():
+    print(json.dumps({'ok':False,'code':'account_unauthorized'}));sys.exit(0)
+# window-unsettled: Codex replaced its window after the login and no page answered in time.
+if landed and (root / 'window-unsettled').exists():
+    print(json.dumps({'ok':False,'code':'window_unsettled'}));sys.exit(0)
 response = {'ok':True,'confirmed':not (root / 'fail-completion').exists(),'owner':owner,'boundOwner':owner,'mode':'chatgptAuthTokens','target':'synthetic-target','instance':'synthetic-instance','hash':digest(auth.get('accessToken','')),'requests':[]}
 print(json.dumps(response))
 "#;
@@ -182,6 +188,59 @@ fn a_login_that_landed_before_the_switch_failed_is_finished_by_the_next_poll() {
     assert_eq!(default_file(&manager, &fixture), a.credential);
     assert_eq!(manager.db.desktop.selected.as_deref(), Some("a"));
     assert!(!manager.snapshot().to_string().contains("SYNTHETIC-"));
+}
+
+#[test]
+fn a_login_openai_refuses_is_reported_as_refused_not_as_switched() {
+    // 2026-12-03: the access of a cloud row was refused early; the switch was recorded as done.
+    let fixture = Fixture::new();
+    let (mut manager, _a, b) = setup(&fixture);
+    fs::write(fixture.root.join("refuse-account"), b"fixture").unwrap();
+    manager.activate("b", true).unwrap();
+    finish(&mut manager);
+    let action = manager.snapshot()["desktop"]["action"].clone();
+    assert_eq!(action["state"], "failed");
+    assert_eq!(action["message"], "OpenAI 拒绝了这个号的 Access；切换没有完成");
+    unblocked(&manager);
+    // The desktop holds b's login, so the poll finishes it, and says Codex cannot use it.
+    poll(&mut manager);
+    assert_eq!(sent(&fixture), ["preflight", "apply", "poll", "bind"]);
+    assert_eq!(manager.db.desktop.selected.as_deref(), Some("b"));
+    assert_eq!(default_file(&manager, &fixture), b.credential);
+    let action = manager.snapshot()["desktop"]["action"].clone();
+    assert_eq!(action["state"], "failed");
+    assert_eq!(
+        action["message"],
+        "Codex 桌面已换上这个号，但 OpenAI 拒绝了它的 Access，读不出账户信息"
+    );
+    let ops: Vec<_> = desktop_log(&fixture)
+        .iter()
+        .map(|e| e["op"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        ops.ends_with(&["apply_failed".into(), "finish".into(), "apply_refused".into()]),
+        "{ops:?}"
+    );
+    assert!(!ops.contains(&"apply_done".to_string()), "{ops:?}");
+    unblocked(&manager);
+}
+
+#[test]
+fn a_window_codex_replaced_is_reported_as_such_and_finished_by_the_poll() {
+    let fixture = Fixture::new();
+    let (mut manager, _a, b) = setup(&fixture);
+    fs::write(fixture.root.join("window-unsettled"), b"fixture").unwrap();
+    manager.activate("b", true).unwrap();
+    finish(&mut manager);
+    assert_eq!(
+        manager.snapshot()["desktop"]["action"]["message"],
+        "换号时 Codex 重开了窗口，新窗口还没有回应；稍后按桌面实际登录的账号收尾"
+    );
+    fs::remove_file(fixture.root.join("window-unsettled")).unwrap();
+    poll(&mut manager);
+    assert_eq!(manager.db.desktop.selected.as_deref(), Some("b"));
+    assert_eq!(default_file(&manager, &fixture), b.credential);
+    assert_eq!(manager.snapshot()["desktop"]["action"]["state"], "complete");
 }
 
 #[test]

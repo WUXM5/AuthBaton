@@ -70,6 +70,19 @@ impl Accounts {
         self.cloud_lease_id(&account.id)
             .is_none_or(|cloud_id| self.cloud.lease(cloud_id).is_some())
     }
+    /// A quota read got 401 with a cloud row's leased access: the cloud renews it when asked for a
+    /// lease naming that version (12-03: one was refused days before its expiry). Only the Mac can
+    /// tell, as chatgpt.com refuses the Worker's egress (2026-11-25).
+    pub(super) fn cloud_access_refused(&mut self, id: &str) {
+        let Some(cloud_id) = self.cloud_lease_id(id).map(str::to_string) else {
+            return;
+        };
+        let rejected = self.cloud.lease(&cloud_id).and_then(|l| l["version"].as_u64());
+        let tag = format!("lease:{cloud_id}");
+        let _ = self.cloud.start_light(&tag, self.platform.clone(), move |cfg, p| {
+            cloud::lease(cfg, p, cloud_id, rejected)
+        });
+    }
     pub fn begin_cloud_login(&mut self, cloud_id: &str, login: &mut LoginManager) -> Result<()> {
         self.ensure_idle()?;
         if !self.cloud.config.paired {

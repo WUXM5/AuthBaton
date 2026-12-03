@@ -1536,3 +1536,159 @@ fn routine_cloud_reads_never_hold_back_what_a_person_asks_for() {
     assert_eq!(m.db.accounts.len(), 3);
     m.activate("nova", true).unwrap();
 }
+
+
+/// The renewed generation is taken; the first is refused (12-03).
+fn refuses_first_generation(b: &Bundle) -> Option<u16> {
+    let token = b.credential["tokens"]["access_token"].as_str().unwrap();
+    Some(if crate::credentials::claims(token).unwrap()["generation"] == 1 { 401 } else { 200 })
+}
+fn sent_to_desktop(f: &Fixture) -> Vec<String> {
+    fs::read_to_string(f.root.join("desktop-operations"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+fn desktop_ops(f: &Fixture) -> Vec<String> {
+    fs::read_to_string(f.root.join("desktop-log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["op"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_switch_to_a_cloud_row_openai_refuses_logs_the_desktop_in_with_a_renewed_access() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new();
+    cloud_config(&f);
+    let (mut m, _, _) = super::desktop_boundary_tests::setup(&f);
+    let first = codex("orbit", "SYNTHETIC-orbit-cloud-refresh", 1);
+    add_cloud_row(&mut m, "orbit", "cloud-orbit", &first, "other");
+    let renewed = codex("orbit", "SYNTHETIC-orbit-cloud-renewed", 2);
+    let mut next = lease_of("cloud-orbit", &renewed);
+    next["version"] = json!(2);
+    let calls = worker(move |action, body, _| match action {
+        "lease" => {
+            assert_eq!(body["id"], "cloud-orbit");
+            assert_eq!(body["rejected_version"], 1, "names the version OpenAI refused");
+            Ok(next.clone())
+        }
+        _ => panic!("unexpected synthetic cloud action {action}"),
+    });
+    m.desktop.access_status = refuses_first_generation;
+    m.activate("orbit", true).unwrap();
+    finish_desktop(&mut m);
+    assert_eq!(actions(&calls), ["lease"]);
+    assert_eq!(m.db.desktop.selected.as_deref(), Some("orbit"));
+    assert_eq!(m.snapshot()["desktop"]["action"]["state"], "complete");
+    // The desktop logged in with the renewed access, and the default file holds it too.
+    let state: Value =
+        serde_json::from_str(&fs::read_to_string(f.root.join("desktop-state.json")).unwrap()).unwrap();
+    assert_eq!(state["hash"], format!("{:x}", Sha256::digest(access_of(&renewed).as_bytes())));
+    let file: Value = serde_json::from_str(
+        &fs::read_to_string(m.sources.codex_home.join("auth.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(file["tokens"]["access_token"], access_of(&renewed));
+    assert_eq!(m.cloud.lease("cloud-orbit").unwrap()["version"], 2);
+    let ops = desktop_ops(&f);
+    let renewed_at = ops.iter().position(|o| o == "apply_renewed").expect("logged");
+    assert_eq!(ops[renewed_at + 1..].last().map(String::as_str), Some("apply_done"), "{ops:?}");
+    assert!(!m.snapshot().to_string().contains("SYNTHETIC-"));
+}
+
+#[test]
+fn a_switch_to_a_cloud_row_the_cloud_cannot_renew_never_logs_the_desktop_in() {
+    let f = Fixture::new();
+    cloud_config(&f);
+    let (mut m, _, _) = super::desktop_boundary_tests::setup(&f);
+    let first = codex("orbit", "SYNTHETIC-orbit-cloud-refresh", 1);
+    add_cloud_row(&mut m, "orbit", "cloud-orbit", &first, "other");
+    let _calls = worker(|action, _, _| match action {
+        "lease" => Err("官方已拒绝续期凭据，请重新授权此云端账号"),
+        _ => panic!("unexpected synthetic cloud action {action}"),
+    });
+    m.desktop.access_status = refuses_first_generation;
+    m.activate("orbit", true).unwrap();
+    finish_desktop(&mut m);
+    assert_eq!(
+        m.snapshot()["desktop"]["action"]["message"],
+        "官方已拒绝续期凭据，请重新授权此云端账号；切换没有完成"
+    );
+    assert!(!sent_to_desktop(&f).contains(&"apply".to_string()), "no login sent");
+    assert_ne!(m.db.desktop.selected.as_deref(), Some("orbit"));
+    // Renewed, and refused again: the renewed lease is kept, and still no login is sent.
+    let renewed = codex("orbit", "SYNTHETIC-orbit-cloud-renewed", 2);
+    let mut next = lease_of("cloud-orbit", &renewed);
+    next["version"] = json!(2);
+    let _calls = worker(move |action, _, _| match action {
+        "lease" => Ok(next.clone()),
+        _ => panic!("unexpected synthetic cloud action {action}"),
+    });
+    m.desktop.access_status = |_| Some(401);
+    m.desktop.finish_after = 0;
+    m.activate("orbit", true).unwrap();
+    finish_desktop(&mut m);
+    assert_eq!(
+        m.snapshot()["desktop"]["action"]["message"],
+        format!("{}；切换没有完成", crate::desktop::STILL_REFUSED)
+    );
+    assert_eq!(m.cloud.lease("cloud-orbit").unwrap()["version"], 2);
+    assert!(!sent_to_desktop(&f).contains(&"apply".to_string()), "no login sent");
+}
+
+#[test]
+fn a_switch_whose_access_check_gets_no_401_goes_on_without_the_cloud() {
+    // No answer, a 403 or a Cloudflare page: not a refusal, so the switch is what it was.
+    let f = Fixture::new();
+    cloud_config(&f);
+    let (mut m, _, _) = super::desktop_boundary_tests::setup(&f);
+    let first = codex("orbit", "SYNTHETIC-orbit-cloud-refresh", 1);
+    add_cloud_row(&mut m, "orbit", "cloud-orbit", &first, "other");
+    let calls = worker(|action, _, _| panic!("unexpected synthetic cloud action {action}"));
+    m.desktop.access_status = |_| Some(403);
+    m.activate("orbit", true).unwrap();
+    finish_desktop(&mut m);
+    assert!(actions(&calls).is_empty());
+    assert_eq!(m.db.desktop.selected.as_deref(), Some("orbit"));
+    assert_eq!(m.snapshot()["desktop"]["action"]["state"], "complete");
+}
+
+#[test]
+fn a_quota_read_refused_with_a_cloud_rows_access_gets_the_cloud_to_renew_it() {
+    let f = Fixture::new();
+    let mut m = paired(&f);
+    let first = codex("orbit", "SYNTHETIC-orbit-cloud-refresh", 1);
+    add_cloud_row(&mut m, "orbit", "cloud-orbit", &first, "other");
+    let renewed = codex("orbit", "SYNTHETIC-orbit-cloud-renewed", 2);
+    let mut next = lease_of("cloud-orbit", &renewed);
+    next["version"] = json!(2);
+    let calls = worker(move |action, body, _| match action {
+        "lease" => {
+            assert_eq!(body["rejected_version"], 1, "names the version OpenAI refused");
+            Ok(next.clone())
+        }
+        _ => panic!("unexpected synthetic cloud action {action}"),
+    });
+    let read = |m: &mut Accounts| {
+        m.quota.forget("orbit");
+        m.quota_tick();
+        m.quota.wait();
+        m.quota_tick();
+        finish_cloud(m);
+    };
+    // A 403 does not say the access is refused.
+    m.quota.transport = Some(|_, _| {
+        Ok(crate::codex_api::Response { status: 403, body: Value::Null, retry_after: None })
+    });
+    read(&mut m);
+    assert!(actions(&calls).is_empty());
+    m.quota.transport = Some(|_, _| {
+        Ok(crate::codex_api::Response { status: 401, body: Value::Null, retry_after: None })
+    });
+    read(&mut m);
+    assert_eq!(actions(&calls), ["lease"]);
+    assert_eq!(m.cloud.lease("cloud-orbit").unwrap()["version"], 2);
+}

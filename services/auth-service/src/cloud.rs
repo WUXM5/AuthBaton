@@ -376,6 +376,14 @@ impl Runtime {
             self.light_error = Some(e.into());
         }
     }
+    /// A lease fetched outside a background read: a switch that found its access refused.
+    pub fn merge(&mut self, patch: Patch) {
+        if self.apply(patch, self.generation)
+            && let Err(e) = self.save()
+        {
+            self.light_error = Some(e.into());
+        }
+    }
     fn apply(&mut self, patch: Patch, generation: u64) -> bool {
         let mut changed = false;
         if let Some(device_id) = patch.paired
@@ -1001,6 +1009,19 @@ pub fn lease(
         lease: Some((id, owner, v)),
         ..Default::default()
     })
+}
+/// OpenAI refused the access of `id`'s lease at `version`: the cloud renews it first. Only the Mac
+/// can tell, as chatgpt.com refuses the Worker's egress (2026-11-25). The renewed lease and the
+/// access-only login it carries.
+pub fn renew_refused(
+    cfg: Config,
+    platform: Platform,
+    id: String,
+    version: Option<u64>,
+) -> Result<(Bundle, Patch)> {
+    let patch = lease(cfg, platform, id, version)?;
+    let bundle = projection_of(&patch.lease.as_ref().ok_or(LEASE_PENDING)?.2)?;
+    Ok((bundle, patch))
 }
 /// Keeps the access-only login of the cloud account in use fresh in the native store. Every
 /// native writer takes the same in-process lock, so this never interleaves with a switch.

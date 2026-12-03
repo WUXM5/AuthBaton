@@ -259,7 +259,7 @@ impl Accounts {
         if metadata.expires_at.is_none_or(|t| t <= now() + 60) {
             return Err("目标账号的 Access 已到期或即将到期，切换未开始");
         }
-        let auth = desktop::external_auth(&target)?;
+        desktop::external_auth(&target)?;
         let native = self.native("codex")?;
         if native.mode != "file" {
             return Err("热切换暂只支持 Codex file 认证后端");
@@ -305,6 +305,38 @@ impl Accounts {
         let client = self.desktop.client(&self.db.desktop);
         let platform = self.platform.clone();
         let id = id.to_string();
+        // Before the desktop logs in with a cloud row's access, check that OpenAI still takes it
+        // (12-03: one was refused days before its expiry, and Codex could not load the account).
+        // Only a 401 counts as refused; no answer, or any other, leaves the switch as it was.
+        let refused = (!logged_in)
+            .then(|| self.cloud_lease_id(&id).map(str::to_string))
+            .flatten()
+            .map(|cloud_id| {
+                let version = self.cloud.lease(&cloud_id).and_then(|l| l["version"].as_u64());
+                (cloud_id, self.cloud.config.clone(), version)
+            });
+        let renew = {
+            let (status, platform, checked) =
+                (self.desktop.access_status, self.platform.clone(), target.clone());
+            move || -> (Option<crate::cloud::Patch>, Result<Option<Bundle>>) {
+                let Some((cloud_id, cfg, version)) = refused else {
+                    return (None, Ok(None));
+                };
+                if status(&checked) != Some(401) {
+                    return (None, Ok(None));
+                }
+                match crate::cloud::renew_refused(cfg, platform, cloud_id, version) {
+                    Err(e) => (None, Err(e)),
+                    Ok((fresh, patch)) if status(&fresh) == Some(401) => {
+                        (Some(patch), Err(desktop::STILL_REFUSED))
+                    }
+                    Ok((fresh, patch)) => (Some(patch), Ok(Some(fresh))),
+                }
+            }
+        };
+        // Tests run it here, where their synthetic cloud transport lives.
+        #[cfg(test)]
+        let renewal = renew();
         self.desktop.message = "正在确认桌面身份并更新全局默认".into();
         self.desktop.action_feedback(&id, "switching");
         if logged_in {
@@ -313,7 +345,12 @@ impl Accounts {
             self.desktop_log("apply", Some(&id), "把这个账号登录到桌面并写入默认文件");
         }
         self.desktop.job = Some(std::thread::spawn(move || {
+            #[cfg(not(test))]
+            let renewal = renew();
+            let (renewed, fresh) = renewal;
             let result = (|| {
+                let target = fresh?.unwrap_or(target);
+                let auth = desktop::external_auth(&target)?;
                 let mut value = if logged_in {
                     client.call("bind", json!({"owner":metadata.owner}))?
                 } else {
@@ -361,7 +398,11 @@ impl Accounts {
                 value["metadata"] = serde_json::to_value(committed.access_metadata()?).unwrap();
                 Ok(value)
             })();
-            Completion::Activate { id, result }
+            Completion::Activate {
+                id,
+                result,
+                renewed,
+            }
         }));
         Ok(())
     }
@@ -419,7 +460,14 @@ impl Accounts {
                         self.desktop.action_feedback(&id, "failed");
                     }
                 }
-                Ok(Completion::Activate { id, result }) => match result {
+                Ok(Completion::Activate {
+                    id,
+                    result,
+                    renewed,
+                }) => match {
+                    self.merge_renewed(&id, renewed);
+                    result
+                } {
                     Ok(value) => {
                         if self.desktop.observed(&value).is_ok() {
                             // The desktop is on the target now; the default file follows it.
@@ -438,7 +486,13 @@ impl Accounts {
                             }
                             self.db.desktop.selected = Some(id.clone());
                             self.db.switch = None;
-                            self.desktop_log("apply_done", Some(&id), "已切换");
+                            // The desktop holds this login either way; whether Codex can use it is told apart.
+                            let refused = value["account"] == "unauthorized";
+                            if refused {
+                                self.desktop_log("apply_refused", Some(&id), "已换上，但 OpenAI 拒绝了这个号的 Access");
+                            } else {
+                                self.desktop_log("apply_done", Some(&id), "已切换");
+                            }
                             let cloud = self.cloud_binding(&id).is_some() || self.is_external(&id);
                             if let Ok(i) = self.index(&id) {
                                 let a = &mut self.db.accounts[i];
@@ -452,12 +506,16 @@ impl Accounts {
                                     a.state = "saved".into();
                                 }
                             }
-                            self.desktop.message = "桌面与全局默认一致，已由 AuthBaton 接管".into();
+                            self.desktop.message = if refused {
+                                "Codex 桌面已换上这个号，但 OpenAI 拒绝了它的 Access，读不出账户信息".into()
+                            } else {
+                                "桌面与全局默认一致，已由 AuthBaton 接管".into()
+                            };
                             if let Err(e) = self.save() {
                                 self.desktop.message = e.into();
                                 self.desktop.action_feedback(&id, "failed");
                             } else {
-                                self.desktop.action_feedback(&id, "complete");
+                                self.desktop.action_feedback(&id, if refused { "failed" } else { "complete" });
                             }
                         } else {
                             self.desktop.connected = false;
@@ -471,7 +529,11 @@ impl Accounts {
                     Err(message) => {
                         self.desktop_log("apply_failed", Some(&id), message);
                         self.desktop.connected = false;
-                        self.desktop.message = format!("{message}；切换没有完成");
+                        self.desktop.message = if message == desktop::WINDOW_UNSETTLED {
+                            format!("{message}；稍后按桌面实际登录的账号收尾")
+                        } else {
+                            format!("{message}；切换没有完成")
+                        };
                         self.desktop.action_feedback(&id, "failed");
                     }
                 },
@@ -979,6 +1041,16 @@ impl Accounts {
                 json!({"id":r.id,"epoch":r.epoch,"instance":r.instance,"auth":auth}),
             ))
         }));
+    }
+    fn merge_renewed(&mut self, id: &str, renewed: Option<crate::cloud::Patch>) {
+        if let Some(patch) = renewed {
+            self.cloud.merge(patch);
+            self.desktop_log(
+                "apply_renewed",
+                Some(id),
+                "OpenAI 拒绝了这个号原来的 Access，已让云端换了新的",
+            );
+        }
     }
     /// After the desktop logged in to `id`: a cloud row's access-only login goes into the default
     /// file and becomes the cloud row in use; a local row's login is already there.

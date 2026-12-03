@@ -3,6 +3,8 @@ import Foundation
 enum ConnectionFailure: String, Error {
     case portUnavailable = "debug_port_unavailable"
     case ownerMismatch = "port_owner_mismatch"
+    // A login was sent, Codex replaced its window, and no page answered within the wait.
+    case windowUnsettled = "window_unsettled"
 }
 
 // lsof lists inherited descriptors once per process, not once per listening socket.
