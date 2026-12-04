@@ -472,17 +472,33 @@ struct ExternalRow: View {
                     Text(accountName: account.displayName).font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(external.quotaReadable == false ? Palette.ink2 : Palette.ink).lineLimit(1).layoutPriority(1)
                     if let plan = account.plan { Text(plan.uppercased()).font(.system(size: 10.5, weight: .medium)).foregroundStyle(Palette.ink3).fixedSize() }
-                    if account.needsAction { Pill(account.health.title, style: .attention, small: true).fixedSize() }
                 }
-                if account.provider == "claude" && external.quotaReadable == false {
-                    // Only a setup-token at the source: nothing to read, nothing to choose.
-                    Text("仅 setup-token").font(.system(size: 10.5, weight: .medium)).foregroundStyle(Palette.disabled)
-                        .padding(.horizontal, 7).frame(height: 20)
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.divider, lineWidth: 1))
-                } else {
-                    ExternalModeButton(account: account, directory: directory)
+                HStack(spacing: 6) {
+                    if account.provider == "claude" && external.quotaReadable == false {
+                        // Only a setup-token at the source: nothing to read, nothing to choose.
+                        Text("仅 setup-token").font(.system(size: 10.5, weight: .medium)).foregroundStyle(Palette.disabled)
+                            .padding(.horizontal, 7).frame(height: 20)
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.divider, lineWidth: 1))
+                    } else {
+                        ExternalModeButton(account: account, directory: directory)
+                    }
+                    // What needs a hand sits beside the mode, so a long name keeps its line (12-04).
+                    if account.needsAction { attention }
                 }
             }
+        }
+    }
+
+    // A login running out is signed in again at its source: the amber tag leads there (12-04).
+    @ViewBuilder private var attention: some View {
+        if account.loginNotice?.needsAttention == true {
+            Button { ExternalLink.open(external.manageUrl ?? source.manageUrl) } label: {
+                Pill(account.health.title + " ↗", style: .attention, small: true).fixedSize()
+            }
+            .buttonStyle(.plain)
+            .help((account.health.detail ?? "") + "。点击去 \(external.name) 重新登录")
+        } else {
+            Pill(account.health.title, style: .attention, small: true).fixedSize().help(account.health.detail ?? "")
         }
     }
 

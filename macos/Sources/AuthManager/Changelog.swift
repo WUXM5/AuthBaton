@@ -21,6 +21,12 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.41.3", month: 12, day: 4, items: [
+            .init(title: "外部账号的登录快到期时提醒你",
+                  detail: "外部账号的登录还剩不到 3 天时会标出来，也算进「N 件事要处理」；点这个标记就能去来源网页重新登录。来源要求重新登录的号同样算进去。"),
+            .init(title: "菜单栏面板点外面就收起",
+                  detail: "以前点面板外面不会收起，得再点一次图标；现在点外面任何地方都会收起。"),
+        ]),
         ReleaseNote(version: "0.41.2", month: 12, day: 3, items: [
             .init(title: "个人云端的 Access 提前失效时自动换新",
                   detail: "由个人云端续期的号，Access 有时没到期就失效，以前换上后 Codex 桌面会读不出账户；现在换号前先检查，失效就让个人云端换个新的，查额度时发现了也会换。"),

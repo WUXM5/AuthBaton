@@ -1181,3 +1181,50 @@ fn a_rule_may_spend_cards_of_a_switch_row_only_with_access_leased_for_it() {
     let key = format!("{}:ref-nova", m.external.config.sources[0].id);
     assert!(!m.external.use_ready(&key));
 }
+
+#[test]
+fn an_external_login_running_out_is_named_in_the_sources_words() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    // The center writes seconds with a fraction (Python's time.time()).
+    let mut soon = claude_entry("orbit");
+    soon["login_expires_at"] = json!(now() as f64 + 2. * 86400. + 0.25);
+    let mut lapsed = claude_entry("vega");
+    lapsed["login_expires_at"] = json!(now() as f64 - 60.5);
+    let mut unknown = claude_entry("lyra");
+    unknown["login_expires_at"] = Value::Null;
+    let _center = Center::new(vec![
+        soon,
+        lapsed,
+        unknown,
+        claude_entry("rigel"),
+        codex_entry("nova"),
+    ]);
+    connect(&mut m);
+    let notice = |r: &str| card(&m, &ext(&m, r))["login_notice"].clone();
+    let orbit = notice("ref-orbit");
+    assert_eq!(orbit["state"], "soon");
+    assert_eq!(
+        orbit["message"],
+        "lab-center 里的登录还剩约 2 天，到期后这里用不了这个号"
+    );
+    assert!(
+        orbit["expires_at"]
+            .as_u64()
+            .is_some_and(|t| t > now() + 86400)
+    );
+    let vega = notice("ref-vega");
+    assert_eq!(
+        (vega["state"].as_str(), vega["message"].as_str()),
+        (Some("expired"), Some("lab-center 里的登录已到期"))
+    );
+    // 20 days left, no date from the center, or a Codex account: nothing to say.
+    for r in ["ref-rigel", "ref-lyra", "ref-nova"] {
+        assert!(notice(r).is_null(), "{r}");
+    }
+    assert!(
+        card(&m, &ext(&m, "ref-rigel"))["refresh_expires_at"]
+            .as_u64()
+            .is_some_and(|t| t > now() + 19 * 86400)
+    );
+}

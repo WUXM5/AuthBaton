@@ -37,6 +37,8 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
     private var overButton = false
     private var overPanel = false
     private var pending: DispatchWorkItem?
+    private var outside: [Any] = []
+    private var resignKey: NSObjectProtocol?
     private var watching: Set<AnyCancellable> = []
     private var openWindow: () -> Void = {}
 
@@ -146,14 +148,44 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
         }
         // Kept open: a click anywhere else closes it.
         pinned = true
-        popover.behavior = .transient
+        watchOutside()
         show()
         AppUpdater.shared.personHere()
     }
 
     func popoverDidClose(_ notification: Notification) {
         pinned = false
-        popover.behavior = .applicationDefined
+        outside.forEach(NSEvent.removeMonitor)
+        outside.removeAll()
+        resignKey.map(NotificationCenter.default.removeObserver)
+        resignKey = nil
+    }
+
+    // Light dismiss (12-04): a kept-open panel closes on a click anywhere else. The popover's transient behaviour
+    // does not do it (both seen in a VM): set while the panel is already showing (hovered, then clicked) it never
+    // starts watching, and it misses clicks in other apps while AuthBaton is not active. A click in another app
+    // reaches the global monitor, one in AuthBaton's own window the local one. When the click itself opened the
+    // panel, the panel is key and the first click elsewhere only takes that away, reaching neither monitor, so
+    // losing key closes it too. Clicks in the panel, in its menus and on the icon, which toggles it, keep it.
+    private func watchOutside() {
+        guard outside.isEmpty else { return }
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: clicks, handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.popover.performClose(nil) }
+        }) { outside.append(monitor) }
+        if let monitor = NSEvent.addLocalMonitorForEvents(matching: clicks, handler: { [weak self] event in
+            MainActor.assumeIsolated {
+                if event.window?.canBecomeMain == true { self?.popover.performClose(nil) }
+            }
+            return event
+        }) { outside.append(monitor) }
+        resignKey = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] note in
+            let resigned = (note.object as AnyObject?).map(ObjectIdentifier.init)
+            MainActor.assumeIsolated {
+                guard let self, let window = self.popover.contentViewController?.view.window, resigned == ObjectIdentifier(window) else { return }
+                self.popover.performClose(nil)
+            }
+        }
     }
 
     private func showMenu() {
@@ -209,7 +241,7 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
             return
         }
         pinned = true
-        popover.behavior = .transient
+        watchOutside()
         show()
         quitAsked = true
     }

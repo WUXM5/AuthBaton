@@ -35,8 +35,9 @@ extension ManagedAccount {
 
     var needsAction: Bool {
         if transferFailed != nil || cloudTrouble != nil { return true }
-        // Its source signs it in and renews it: only a row that can no longer be used here needs a hand.
-        if external != nil { return state == "reauth" }
+        // Its source signs it in and renews it: a hand is needed there when its login runs out or has (12-04),
+        // and here when the row can no longer be used.
+        if external != nil { return state == "reauth" || external?.status == "needs_reauthorization" || loginNotice?.needsAttention == true }
         switch ownState {
         case "reauth", "attention", "unsaved", "backup_pending", "cloud_transfer": return true
         // The cloud renews it; the local login dates behind the notice no longer apply.
@@ -93,6 +94,8 @@ extension ManagedAccount {
         if let trouble = cloudTrouble { return Health(tone: .attention, title: "云端续期出错", detail: trouble) }
         // Gone from its source, or no longer lent, while in use: switch away; it is fixed on the source, not here.
         if external != nil, state == "reauth" { return Health(tone: .attention, title: "外部账号不能再用", detail: external?.reason ?? message) }
+        // Its source asks for a new login: that happens at the source (去网页登录).
+        if external?.status == "needs_reauthorization" { return Health(tone: .attention, title: "需重新登录", detail: external?.reason ?? message) }
         switch ownState {
         case "reauth": return Health(tone: .attention, title: "需重新登录", detail: message)
         case "unsaved":
@@ -107,8 +110,8 @@ extension ManagedAccount {
         case "cloud_managed": return Health(tone: .neutral, title: "由云端维护", detail: message)
         default: break
         }
-        // An external row's login is its source's to keep.
-        if !cloudRenewed, external == nil, let notice = loginNotice, notice.needsAttention {
+        // An external row's notice comes in its source's words, and only in its last 3 days.
+        if !cloudRenewed, let notice = loginNotice, notice.needsAttention {
             return Health(tone: .attention, title: notice.state == "expired" ? "登录已到期" : "登录即将到期", detail: notice.message)
         }
         if cloudRenewed, ["uncertain", "verification_pending"].contains(cloud?.state ?? "") {
