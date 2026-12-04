@@ -312,6 +312,11 @@ impl Accounts {
     pub(super) fn fable_in_use(&self, account: &Account) -> bool {
         account.provider == "claude" && account.native && self.claude_mod.fable_in_use(now())
     }
+    /// A Claude Code session on this account's default login used Fable within the last two hours:
+    /// what a switch back goes by, where `fable_in_use` decides a switch at the line.
+    pub(super) fn fable_lately(&self, account: &Account) -> bool {
+        account.provider == "claude" && account.native && self.claude_mod.fable_lately(now())
+    }
     /// The current Claude account's Fable week is at or under the account's line while Fable is
     /// in use. Outside use its Fable week counts for nothing, as other model limits do.
     pub(super) fn fable_low(&self, account: &Account) -> bool {

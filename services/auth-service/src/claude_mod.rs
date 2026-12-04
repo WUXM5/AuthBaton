@@ -58,6 +58,11 @@ impl Report {
 /// How long after its last Fable request a Claude Code session on the default login still counts
 /// as using Fable: the session reports each model at least once a minute while it sends requests.
 pub const FABLE_RECENT: u64 = 600;
+/// How long after its last Fable request Fable still counts as the session's model when the queue
+/// looks for an account to switch back to: a pause in the work is not a change of model, and going
+/// back to an account whose Fable week is spent would have the next Fable request move the login
+/// away again.
+pub const FABLE_LATELY: u64 = 2 * 3600;
 
 /// The last change of the default Claude login that running sessions will pick up.
 #[derive(Clone, Serialize)]
@@ -81,8 +86,15 @@ impl Runtime {
     /// A Claude Code session on the default login is using Fable: while it is, the strategy holds
     /// the default account's Fable quota to its line as well.
     pub fn fable_in_use(&self, time: u64) -> bool {
+        self.fable_within(time, FABLE_RECENT)
+    }
+    /// A Claude Code session on the default login used Fable within the last two hours.
+    pub fn fable_lately(&self, time: u64) -> bool {
+        self.fable_within(time, FABLE_LATELY)
+    }
+    fn fable_within(&self, time: u64, span: u64) -> bool {
         self.fable_at
-            .is_some_and(|at| at <= time && time - at <= FABLE_RECENT)
+            .is_some_and(|at| at <= time && time - at <= span)
     }
 }
 
