@@ -404,6 +404,30 @@ impl Accounts {
             "reason": reason,
         })
     }
+    /// An external row's login is its source's to renew and to sign in again: named only in its last
+    /// 3 days and once it has run out, in the source's words; nothing otherwise.
+    pub(super) fn external_login_notice(&self, account: &Account) -> Option<Value> {
+        let row = self.external.config.rows.get(&account.id)?;
+        let label = self
+            .external
+            .source(&row.source)
+            .map_or(external::PLACEHOLDER, |s| s.label.as_str());
+        let time = now();
+        let mut notice =
+            crate::clients::login_notice(&account.provider, account.metadata.as_ref(), time)?;
+        let left = notice["expires_at"].as_u64()?.saturating_sub(time);
+        notice["message"] = match notice["state"].as_str()? {
+            "soon" => format!(
+                "{label} 里的登录还剩约 {} 天，到期后这里用不了这个号",
+                left.div_ceil(86400)
+            )
+            .into(),
+            "expired" => format!("{label} 里的登录已到期").into(),
+            _ => return None,
+        };
+        notice["source"] = format!("{label} 记录的登录期限").into();
+        Some(notice)
+    }
     pub(super) fn external_snapshot(&self) -> Value {
         let sources: Vec<Value> = self
             .external

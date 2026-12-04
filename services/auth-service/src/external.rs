@@ -401,7 +401,11 @@ fn directory_entry(a: &Value) -> Option<Value> {
         },
         "plan": text(&a["plan"], 40),
         "status": status,
-        "login_expires_at": a["login_expires_at"].as_u64(),
+        // The center writes seconds with a fraction (Python's time.time()); whole seconds here.
+        "login_expires_at": a["login_expires_at"]
+            .as_f64()
+            .filter(|t| t.is_finite() && *t > 0.)
+            .map(|t| t as u64),
         "quota_readable": a["quota_readable"] == true,
         "credential_version": a["credential_version"].as_u64(),
     }))
