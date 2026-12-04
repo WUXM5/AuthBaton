@@ -475,7 +475,10 @@ impl Accounts {
         }
         let ranked = self.order_rank(provider);
         let position = ranked.iter().position(|s| s.id == current.id)?;
-        let fable = self.fable_in_use(current);
+        // Fable used in the last two hours is still the session's model (a quiet ten minutes is a
+        // pause): an account ahead whose Fable week is at its line is no place to go back to, the
+        // next Fable request would move the login away again.
+        let fable = self.fable_lately(current);
         let floor = |id: &str| {
             config
                 .accounts
@@ -489,19 +492,19 @@ impl Accounts {
         let mut target = None;
         for s in &ranked[..position] {
             let line = floor(&s.id);
-            if s.tier != 0 {
+            let fable_left = !fable
+                || self
+                    .quota
+                    .fable_remaining(&s.id, time)
+                    .is_none_or(|f| f > line);
+            if s.tier != 0 || !fable_left {
                 continue;
             }
             if s.cooling {
                 refilling = refilling.or(Some(s));
                 continue;
             }
-            let fable_left = !fable
-                || self
-                    .quota
-                    .fable_remaining(&s.id, time)
-                    .is_none_or(|f| f > line);
-            if s.five_left.is_none_or(|f| f > line) && fable_left {
+            if s.five_left.is_none_or(|f| f > line) {
                 target = Some(s);
                 break;
             }

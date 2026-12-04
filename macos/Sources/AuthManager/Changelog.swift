@@ -21,6 +21,10 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.41.4", month: 12, day: 4, items: [
+            .init(title: "用 Fable 时不再来回换号",
+                  detail: "以前排在前面的号 Fable 额度见底后，停下十分钟就会换回它，再用又马上换走；现在两小时内用过 Fable，就不会换回这样的号。"),
+        ]),
         ReleaseNote(version: "0.41.3", month: 12, day: 4, items: [
             .init(title: "外部账号的登录快到期时提醒你",
                   detail: "外部账号的登录还剩不到 3 天时会标出来，也算进「N 件事要处理」；点这个标记就能去来源网页重新登录。来源要求重新登录的号同样算进去。"),

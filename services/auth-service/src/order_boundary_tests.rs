@@ -245,12 +245,12 @@ fn each_switch_back_threshold_alone_holds_the_login() {
 
 #[test]
 fn while_fable_is_in_use_a_switch_back_skips_an_account_whose_fable_week_is_low() {
-    let fable = |used: f64| {
+    let fable = |used: f64, ago: u64, five: (f64, Option<u64>)| {
         move |_: &Fixture, m: &mut Accounts| {
-            m.claude_mod.fable_at = Some(now());
+            m.claude_mod.fable_at = Some(now() - ago);
             m.quota.record_reading(
                 "d",
-                (0.0, None),
+                five,
                 (40.0, Some(now() + 20 * H)),
                 Some(used),
                 None,
@@ -258,10 +258,30 @@ fn while_fable_is_in_use_a_switch_back_skips_an_account_whose_fable_week_is_low(
             );
         }
     };
-    let (_f, m) = back_case(fable(98.0));
+    let (_f, m) = back_case(fable(98.0, 0, (0.0, None)));
     assert_eq!(signed_in(&m, "claude"), "c");
-    let (_f, m) = back_case(fable(50.0));
+    let (_f, m) = back_case(fable(50.0, 0, (0.0, None)));
     assert_eq!(signed_in(&m, "claude"), "d");
+    // Fable quiet for half an hour is a pause, not another model: going back to d would only have
+    // the next Fable request move the login away again.
+    let (_f, m) = back_case(fable(98.0, 30 * 60, (0.0, None)));
+    assert_eq!(signed_in(&m, "claude"), "c");
+    assert!(queue(&m, "claude")["switch_back"].is_null());
+    let (_f, m) = back_case(fable(50.0, 30 * 60, (0.0, None)));
+    assert_eq!(signed_in(&m, "claude"), "d");
+    // Past two hours without Fable the week alone decides again.
+    let (_f, m) = back_case(fable(
+        98.0,
+        crate::claude_mod::FABLE_LATELY + 1,
+        (0.0, None),
+    ));
+    assert_eq!(signed_in(&m, "claude"), "d");
+    // With its five hours used up as well, d is not shown as waiting to refill either.
+    let (_f, m) = back_case(fable(98.0, 30 * 60, (99.0, Some(now() + 2 * H))));
+    assert_eq!(signed_in(&m, "claude"), "c");
+    assert!(queue(&m, "claude")["switch_back"].is_null());
+    let (_f, m) = back_case(fable(50.0, 30 * 60, (99.0, Some(now() + 2 * H))));
+    assert_eq!(queue(&m, "claude")["switch_back"]["waiting"], "refill");
 }
 
 #[test]
