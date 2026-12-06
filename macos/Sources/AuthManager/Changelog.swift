@@ -21,6 +21,12 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.42.0", month: 12, day: 5, items: [
+            .init(title: "外部账号加入接力后，和本机账号一样用",
+                  detail: "设为「可换上本机」并加入自动接力的外部账号，现在也会自动预热、参与 Code 无感换号、给 pi 用；点名字能打开账号详情。登录和续期仍在来源网页。"),
+            .init(title: "来源续期后，本机一分钟内跟上",
+                  detail: "来源每次续期，之前领到的 Access 会立刻失效。以前本机要等它快到期才重领，中间可能几小时用不了；现在一分钟内就会重领，查额度发现失效也会让来源续期。"),
+        ]),
         ReleaseNote(version: "0.41.4", month: 12, day: 4, items: [
             .init(title: "用 Fable 时不再来回换号",
                   detail: "以前排在前面的号 Fable 额度见底后，停下十分钟就会换回它，再用又马上换走；现在两小时内用过 Fable，就不会换回这样的号。"),

@@ -168,8 +168,9 @@ struct ClaudeHomePage: View {
             if let directory = service.directory {
                 let use = ClaudeUse.resolve(useSetting, directory)
                 let entries = ClaudeEntry.all(directory, use: use)
-                // An external source's account has no page of its own: its source looks after it.
-                let own = entries.filter { $0.cli?.external == nil }
+                // An external source's account has a page of its own once it is in the relay; before that its
+                // source looks after everything about it.
+                let own = entries.filter { $0.cli?.hasPage != false }
                 if let detail = nav.claudeDetail, let entry = ClaudeEntry.find(detail, in: own) {
                     ClaudeAccountPage(entry: entry, entries: own, use: use, directory: directory, open: { present($0, directory) },
                                       switchTo: { perform($0, $1, directory: directory, use: use) })

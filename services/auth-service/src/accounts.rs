@@ -1970,7 +1970,7 @@ impl Accounts {
             match event {
                 crate::claude_desktop_relay::RelayEvent::Switched { to_id } => {
                     if self.ensure_idle().is_ok() && self.index(&to_id).is_ok() {
-                        let _ = self.activate_native(&to_id);
+                        self.relay_follow(&to_id);
                     } else {
                         self.relay_pending_switch = Some(to_id);
                     }
@@ -1996,7 +1996,11 @@ impl Accounts {
                     }
                 }
                 crate::claude_desktop_relay::RelayEvent::Unauthorized { account_id } => {
-                    if self.ensure_check_admission().is_ok() {
+                    // An external row's login is renewed at its source, asked to by naming the
+                    // access that was refused.
+                    if !self.external_access_refused(&account_id)
+                        && self.ensure_check_admission().is_ok()
+                    {
                         let _ = self.request_check(&account_id, true);
                     }
                 }
@@ -2007,11 +2011,32 @@ impl Accounts {
         {
             self.relay_pending_switch = None;
             if self.index(&to_id).is_ok() {
-                let _ = self.activate_native(&to_id);
+                self.relay_follow(&to_id);
             }
             self.sync_claude_desktop_relay(true);
         }
         self.sync_claude_desktop_relay(false);
+    }
+    /// The default login follows the account the Code relay moved to. An external row goes in
+    /// with access leased for this use: asked for first when missing, and the switch follows it.
+    fn relay_follow(&mut self, id: &str) {
+        if self.is_external(id)
+            && !self.db.accounts.iter().any(|a| a.id == id && a.native)
+            && self.external_switch_later(id) != Ok(false)
+        {
+            return;
+        }
+        let _ = self.activate_native(id);
+    }
+    /// An account the Code relay may use: one of this Mac's in good standing, or an external row
+    /// in the relay that its source lends now.
+    fn relay_ready(&self, account: &Account) -> bool {
+        account.provider == "claude"
+            && if self.is_external(&account.id) {
+                self.external_joined(&account.id) && self.external_switchable(&account.id).is_ok()
+            } else {
+                switch_target_ready(account).is_ok()
+            }
     }
 
     fn sync_claude_desktop_relay(&mut self, force: bool) {
@@ -2059,18 +2084,13 @@ impl Accounts {
             return;
         }
 
-        // External rows stay out of Claude 桌面: their access is lent to this Mac's clients only.
-        let external = &self.external.config.rows;
+        // An external row takes part once it is in the relay (12-05); outside it stays out of
+        // Claude 桌面.
         let active_candidate = self
             .db
             .accounts
             .iter()
-            .find(|a| {
-                a.provider == "claude"
-                    && a.native
-                    && !external.contains_key(&a.id)
-                    && switch_target_ready(a).is_ok()
-            })
+            .find(|a| a.native && self.relay_ready(a))
             .or_else(|| {
                 // Pure-Desktop users who added Code accounts without a pre-existing CLI default
                 // login have no `native` account until their first switch; pick a ready same-Team
@@ -2078,9 +2098,7 @@ impl Accounts {
                 // and 429 failover work immediately.
                 let desk_org = desktop_org.as_deref()?;
                 let same_team = |a: &&Account| {
-                    a.provider == "claude"
-                        && !external.contains_key(&a.id)
-                        && switch_target_ready(a).is_ok()
+                    self.relay_ready(a)
                         && a.metadata
                             .as_ref()
                             .and_then(|m| parse_claude_owner(&m.owner))
@@ -2098,12 +2116,20 @@ impl Accounts {
                     return Some(matched);
                 }
                 self.db.accounts.iter().find(same_team)
-            });
+            })
+            .cloned();
+        // An external row's login is renewed at its source: the version leased tells it apart.
         let active_summary = active_candidate
+            .as_ref()
             .map(|a| {
                 format!(
-                    "{}:{}:{:?}:{:?}",
-                    a.id, a.label, a.last_local, a.last_refresh
+                    "{}:{}:{:?}:{:?}:{:?}",
+                    a.id,
+                    a.label,
+                    a.last_local,
+                    a.last_refresh,
+                    self.external_key(&a.id)
+                        .and_then(|key| self.external.lease(&key).map(|l| l.version))
                 )
             })
             .unwrap_or_default();
@@ -2144,7 +2170,7 @@ impl Accounts {
             })
         };
 
-        let active = active_candidate.and_then(&extract);
+        let active = active_candidate.as_ref().and_then(&extract);
 
         let mut fallbacks = Vec::new();
         if let Some(active_acct) = &active {
@@ -2155,10 +2181,7 @@ impl Accounts {
                 let Some(acct) = self.db.accounts.iter().find(|a| a.id == id) else {
                     continue;
                 };
-                if acct.provider != "claude"
-                    || self.is_external(&acct.id)
-                    || switch_target_ready(acct).is_err()
-                {
+                if !self.relay_ready(acct) {
                     continue;
                 }
                 let Some(owner) = acct.metadata.as_ref().map(|m| m.owner.as_str()) else {
@@ -2309,7 +2332,7 @@ impl Accounts {
                 self.order_sample(&id);
                 self.warmup_observe(&id);
             }
-            if state == "unauthorized" {
+            if state == "unauthorized" && !self.external_access_refused(&id) {
                 self.cloud_access_refused(&id);
             }
         }

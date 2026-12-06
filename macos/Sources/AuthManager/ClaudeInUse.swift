@@ -643,8 +643,8 @@ struct ClaudeRelayRow: View {
     }
 
     private var identity: some View {
-        // An external source's account has no detail page here: its source looks after it.
-        Button { if cli?.external == nil { nav.claudeDetail = entry.id } } label: {
+        // An external source's account outside the relay has no detail page here: its source looks after it.
+        Button { if cli?.hasPage != false { nav.claudeDetail = entry.id } } label: {
             HStack(spacing: 8) {
                 ClaudeSeal(entry: entry, size: 24, rule: cli.flatMap { directory.rule(for: $0.id) })
                 VStack(alignment: .leading, spacing: 1) {
@@ -681,7 +681,7 @@ struct ClaudeRelayRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(cli?.external.map { "\(entry.name) · 由 \($0.name) 登录和续期" } ?? "\(entry.name) · 点开看账号详情")
+        .help(cli.flatMap { $0.hasPage ? nil : $0.external }.map { "\(entry.name) · 由 \($0.name) 登录和续期" } ?? "\(entry.name) · 点开看账号详情")
     }
 
     private func title(relayPill: Bool) -> some View {

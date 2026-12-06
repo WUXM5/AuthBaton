@@ -207,6 +207,8 @@ struct AccountExternal: Decodable, Equatable, Sendable {
     var accountRef: String? = nil
     // "view", "reset" or "switch": what this Mac may do with it.
     var mode: String? = nil
+    // May be switched to and takes part in the relay: used as this Mac's own accounts are (12-05).
+    var joined: Bool? = nil
     var quotaReadable: Bool? = nil
     // "ready", "needs_reauthorization", "disabled" or "gone".
     var status: String? = nil

@@ -36,6 +36,28 @@ impl Accounts {
         let source = self.external.source(&row.source)?;
         Some((source, source.entry(&row.account_ref)))
     }
+    /// An external row that may be switched to and takes part in the relay is used as an account of
+    /// this Mac is (12-05): warm-ups, the Code relay in Claude 桌面 and pi have it as they have any
+    /// other. Only its login stays at its source.
+    pub(super) fn external_joined(&self, id: &str) -> bool {
+        self.external
+            .config
+            .rows
+            .get(id)
+            .is_some_and(|r| r.mode == "switch")
+            && self
+                .db
+                .automation
+                .config
+                .accounts
+                .iter()
+                .any(|r| r.id == id && r.participate)
+    }
+    /// An external row outside the relay: looked at, and switched to by hand where its mode allows,
+    /// and nothing else is done with it.
+    pub(super) fn external_apart(&self, id: &str) -> bool {
+        self.is_external(id) && !self.external_joined(id)
+    }
     /// The access-only login leased for an external row; none for a row of this Mac or the cloud.
     pub(super) fn external_bundle(&self, id: &str) -> Option<Result<Bundle>> {
         let key = self.external_key(id)?;
@@ -336,6 +358,71 @@ impl Accounts {
         self.start_external_lease(account_id, "use", rejected)
             .is_ok()
     }
+    /// A 401 with an external row's leased access, from a quota read or the Code relay: the center
+    /// renews the login when asked for a lease naming that version. Once a minute an account at
+    /// most: whoever was refused may still hold the access from before the last renewal, and each
+    /// renewal revokes the access before it. False for a row that is not external.
+    pub(super) fn external_access_refused(&mut self, id: &str) -> bool {
+        let Some(key) = self.external_key(id) else {
+            return false;
+        };
+        // Access that came in a moment ago is not what was refused: that was the one before it.
+        if self
+            .external
+            .leased_at
+            .get(&key)
+            .is_some_and(|at| *at + 30 > now())
+        {
+            return true;
+        }
+        let tag = format!("refused:{key}");
+        if self
+            .external
+            .tried
+            .get(&tag)
+            .is_none_or(|at| *at + external::RETRY <= now())
+            && self.refresh_from_external(id)
+        {
+            self.external.tried.insert(tag, now());
+        }
+        true
+    }
+    /// pi's access to an external row in the relay: the access leased for it, asked for when none
+    /// is at hand.
+    pub(super) fn pi_external_access(
+        &mut self,
+        reply_id: &str,
+        account: &Account,
+    ) -> Result<Value> {
+        self.external_switchable(&account.id)?;
+        let key = self.external_key(&account.id).ok_or(SOURCE_DOWN)?;
+        let Some(lease) = self.external.lease(&key) else {
+            if !self.external.running(&format!("use:{key}"))
+                && self
+                    .external
+                    .tried
+                    .get(&key)
+                    .is_none_or(|at| *at + 5 <= now())
+            {
+                self.start_external_lease(&account.id, "use", None)?;
+            }
+            return Ok(json!({"state":"waiting","account_id":reply_id,"retry_after_ms":750}));
+        };
+        if account
+            .metadata
+            .as_ref()
+            .is_some_and(|m| m.owner != lease.metadata.owner)
+        {
+            return Err(external::IDENTITY_CHANGED);
+        }
+        let token = lease.bundle.credential["tokens"]["access_token"]
+            .as_str()
+            .filter(|t| !t.chars().any(char::is_control))
+            .ok_or("外部账号的 Access 格式无效")?;
+        let reply = json!({"state":"ready","account_id":reply_id,"label":account.label,"access_token":token,"expires_at":lease.expires_at});
+        self.pi_last_access = Some((account.id.clone(), now()));
+        Ok(reply)
+    }
     /// Settles an activation a restart interrupted: the native store says whether it landed.
     fn settle_external(&mut self) {
         let Some(id) = self.external.config.pending_activation.clone() else {
@@ -397,6 +484,7 @@ impl Accounts {
             "source_label": label,
             "account_ref": row.account_ref,
             "mode": row.mode,
+            "joined": self.external_joined(&account.id),
             "quota_readable": readable,
             "status": status,
             "source_state": source.map_or("error", |s| s.state.as_str()),
@@ -861,7 +949,16 @@ impl Accounts {
                 let Ok(index) = self.index(&id) else {
                     continue;
                 };
+                // In the relay it starts with the plan a new account does (12-05).
+                let plan = self
+                    .external_joined(&id)
+                    .then(|| super::warmup_accounts::new_warmup(provider))
+                    .flatten();
                 let a = &mut self.db.accounts[index];
+                if a.warmup.is_none() && a.warmup_off.is_none() && plan.is_some() {
+                    a.warmup = plan;
+                    rows = true;
+                }
                 if a.label != label
                     || a.state != "external"
                     || a.message != external::ROW_MESSAGE
@@ -926,6 +1023,18 @@ impl Accounts {
         {
             self.notice = Some(message.into());
         }
+        for key in std::mem::take(&mut self.external.renewed) {
+            let row = self
+                .external
+                .config
+                .rows
+                .iter()
+                .find(|(_, r)| external::key(&r.source, &r.account_ref) == key)
+                .map(|(id, _)| id.clone());
+            if let Some(id) = row {
+                self.quota.renewed(&id, now());
+            }
+        }
         self.reconcile_external_rows();
         if self.storage_fault.get() {
             return;
@@ -970,7 +1079,12 @@ impl Accounts {
                         .written
                         .get(provider)
                         .is_none_or(|(expires, version)| {
+                            // The center's directory names a newer login: what is written is revoked.
+                            let listed = self
+                                .external_entry(id)
+                                .and_then(|(_, entry)| entry?["credential_version"].as_u64());
                             *expires <= time + external::NATIVE_LEAD
+                                || listed.is_some_and(|v| v > *version)
                                 || self
                                     .external
                                     .lease(&key)
@@ -1003,7 +1117,8 @@ impl Accounts {
         if source.state != "connected" {
             return;
         }
-        // Access for quota, asked for when a reading is due.
+        // Access for quota, asked for when a reading is due. A row in the relay keeps access at
+        // hand for whatever uses it next: the Code relay, a warm-up, pi.
         let wanted = self
             .external
             .config
@@ -1015,12 +1130,17 @@ impl Accounts {
                 };
                 self.external.lease(&key).is_none()
                     && self.external_usable(id).is_ok()
-                    && self.quota.due(id, time)
+                    && (self.quota.due(id, time) || self.external_joined(id))
                     && retry(self, &key)
             })
             .cloned();
         if let Some(id) = wanted {
-            let _ = self.start_external_lease(&id, "quota", None);
+            let purpose = if self.external_joined(&id) {
+                "use"
+            } else {
+                "quota"
+            };
+            let _ = self.start_external_lease(&id, purpose, None);
             return;
         }
         // Each successful reading goes back to the center once.

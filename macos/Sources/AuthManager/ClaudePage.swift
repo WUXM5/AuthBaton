@@ -127,6 +127,8 @@ private struct ClaudeMain: View {
                         HStack(spacing: 7) {
                             Text(accountName: account.displayName).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                             CloudBadge(account: account)
+                            // An external source's account: its source, which opens what this Mac may do with it.
+                            if account.external != nil { ExternalModeButton(account: account, directory: directory, asTag: true) }
                             InUsePill(entry: entry, use: use, codeRelayOn: directory.claudeDesktop?.codeRelay?.enabled == true)
                         }
                         Text(subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3)
@@ -277,7 +279,8 @@ private struct ClaudeSide: View {
             warmup
             maintenance
             rules
-            removal
+            // An external source's account is removed at its source.
+            if account.external == nil { removal }
         }
     }
 
@@ -382,7 +385,46 @@ private struct ClaudeSide: View {
     // MARK: 自动检查与续期
 
     @ViewBuilder private var maintenance: some View {
-        if account.cloudRenewed { cloudRenewal } else { localMaintenance }
+        if account.external != nil { sourceRenewal } else if account.cloudRenewed { cloudRenewal } else { localMaintenance }
+    }
+
+    // An external source signs this account in and renews it: when what it lends runs out, and the way to its page.
+    private var sourceRenewal: some View {
+        let external = account.external ?? AccountExternal()
+        let stamps: [(String, Double?)] = [("Access 到期", account.expiresAt), ("登录期限", account.refreshExpiresAt)]
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 9) {
+                Icon(.link, size: 15, color: external.trouble ? Palette.attention : Palette.ink2, weight: 2)
+                Text("来源续期").font(.system(size: 13, weight: .semibold))
+            }
+            Text("由 \(external.name) 登录和续期，这台 Mac 领取短期凭据；换上后要保持 AuthBaton 运行。")
+                .font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 24).padding(.top, 3.5)
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 7) {
+                ForEach(stamps, id: \.0) { stamp in
+                    GridRow {
+                        Text(stamp.0).foregroundStyle(Palette.ink3)
+                        Text(stamp.1.map { When.text($0) } ?? "暂无记录").monospacedDigit()
+                            .foregroundStyle(stamp.1 == nil ? Palette.ink3 : Palette.ink)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .help(stamp.1.map(When.exact) ?? "")
+                    }
+                }
+            }
+            .font(.system(size: 11))
+            .padding(.top, 10)
+            ExternalWebLink(title: "去来源网页", address: external.manageUrl ?? directory.source(of: account)?.manageUrl)
+                .padding(.top, 12)
+            if let notice = account.loginNotice {
+                Text(notice.message).font(.system(size: 11))
+                    .foregroundStyle(notice.needsAttention ? Palette.attentionText : Palette.ink3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 9)
+            }
+        }
+        .padding(.horizontal, 17).padding(.vertical, 15)
+        .loopCard()
     }
 
     private var localMaintenance: some View {

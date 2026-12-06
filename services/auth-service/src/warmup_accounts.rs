@@ -5,7 +5,7 @@ use crate::warmup::{Plan, Step};
 /// The hour the app offers first. A plan made to show a warm-up by hand starts off with it, and a
 /// plan from before 0.40 still on it turned automatic (DB v11).
 const DEFAULT_HOUR: u8 = 6;
-const EXTERNAL_NO_WARMUP: &str = "外部账号不预热";
+const EXTERNAL_NO_WARMUP: &str = "这个外部账号加入接力后才能预热";
 
 /// The plan a new account starts with: a Claude account's warm-up is on and automatic (12-01).
 pub(super) fn new_warmup(provider: &str) -> Option<Plan> {
@@ -31,7 +31,7 @@ impl Accounts {
         }
         let index = self.index(id)?;
         self.transfer_guard(id, false)?;
-        if self.is_external(id) {
+        if self.external_apart(id) {
             return Err(EXTERNAL_NO_WARMUP);
         }
         let account = &mut self.db.accounts[index];
@@ -81,7 +81,7 @@ impl Accounts {
         }
         let index = self.index(id)?;
         self.transfer_guard(id, false)?;
-        if self.is_external(id) {
+        if self.external_apart(id) {
             return Err(EXTERNAL_NO_WARMUP);
         }
         let account = &mut self.db.accounts[index];
@@ -103,6 +103,10 @@ impl Accounts {
         self.warmup.request(id)
     }
     pub(super) fn warmup_view(&self, account: &Account) -> Option<Value> {
+        // An external row outside the relay is not warmed, whatever plan it had while in it.
+        if self.external_apart(&account.id) {
+            return None;
+        }
         let (plan, enabled) = match (&account.warmup, &account.warmup_off) {
             (Some(plan), _) => (plan, true),
             (None, Some(plan)) => (plan, false),
@@ -207,6 +211,9 @@ impl Accounts {
             let Some(plan) = &account.warmup else {
                 continue;
             };
+            if self.external_apart(&account.id) {
+                continue;
+            }
             let blocked =
                 paused.or_else(|| (!quota_eligible(account)).then_some("账号认证状态待处理"));
             let step = match blocked {
@@ -272,6 +279,9 @@ impl Accounts {
             .map(|a| (a, None));
         let Some((account, day)) = manual.or_else(|| {
             self.db.accounts.iter().find_map(|a| {
+                if self.external_apart(&a.id) {
+                    return None;
+                }
                 let Step::Send(day) = self.warmup_step(a, a.warmup.as_ref()?, time) else {
                     return None;
                 };
@@ -317,7 +327,8 @@ impl Accounts {
 impl Accounts {
     /// DB v11 (12-01, warm-up on by default): a Claude account without a plan gets one, on and
     /// automatic; one on turns automatic, an hour chosen by hand included (12-02, the person's call);
-    /// one switched off stays off and is automatic once switched on. External accounts never warm up.
+    /// one switched off stays off and is automatic once switched on. An external account gets its
+    /// plan when it joins the relay (12-05), not here.
     pub(super) fn warmup_migrate(&mut self) {
         let external: Vec<String> = self
             .db
@@ -395,9 +406,10 @@ impl Accounts {
     /// Whether a reading taken at `at` may teach the habit: only while the account is in use on this
     /// Mac, or was within the 15 minutes before. A window or quota another Mac's warm-up or use
     /// moved (a cloud account shared by two Macs, an external one) is not this person's work here;
-    /// learning it would pull the starts earlier day by day (12-01 review). External accounts never.
+    /// learning it would pull the starts earlier day by day (12-01 review). An external account
+    /// outside the relay never.
     fn used_here(&self, id: &str, at: u64) -> bool {
-        !self.is_external(id)
+        !self.external_apart(id)
             && (self.claude_in_use().iter().any(|u| u == id)
                 || self.warmup.in_use.get(id).is_some_and(|t| t + 900 >= at))
     }
@@ -553,7 +565,7 @@ impl Accounts {
             .iter()
             .filter(|a| {
                 a.provider == "claude"
-                    && !self.is_external(&a.id)
+                    && !self.external_apart(&a.id)
                     && a.warmup.as_ref().is_some_and(|p| p.auto)
             })
             .collect();

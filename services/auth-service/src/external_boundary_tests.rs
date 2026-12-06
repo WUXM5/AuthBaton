@@ -283,7 +283,7 @@ fn pairing_makes_one_row_per_account_merges_this_macs_own_and_keeps_secrets_in_t
     assert_eq!(
         view["external"],
         json!({"source":source_id,"source_label":"lab-center","account_ref":"ref-orbit","mode":"view",
-            "quota_readable":true,"status":"ready","source_state":"connected",
+            "joined":false,"quota_readable":true,"status":"ready","source_state":"connected",
             "manage_url":"https://lab.example/accounts","reason":null})
     );
     assert!(view["cloud"].is_null());
@@ -732,7 +732,8 @@ fn leases_become_access_only_bundles_and_anything_carrying_a_refresh_token_is_re
 }
 
 #[test]
-fn external_rows_never_enter_renewal_warmup_pi_the_cloud_or_claude_desktop() {
+fn external_rows_never_enter_renewal_or_the_cloud_and_outside_the_relay_no_warmup_pi_or_claude_desktop()
+ {
     let f = Fixture::new();
     let mut m = f.manager();
     Center::new(vec![codex_entry("nova"), claude_entry("orbit")]);
@@ -768,9 +769,9 @@ fn external_rows_never_enter_renewal_warmup_pi_the_cloud_or_claude_desktop() {
     }
     assert_eq!(
         m.configure_warmup(&orbit, true, None, Some(6)),
-        Err("外部账号不预热")
+        Err("这个外部账号加入接力后才能预热")
     );
-    assert_eq!(m.warmup_now(&orbit), Err("外部账号不预热"));
+    assert_eq!(m.warmup_now(&orbit), Err("这个外部账号加入接力后才能预热"));
     assert!(row(&m, &orbit).warmup.is_none() && row(&m, &orbit).warmup_off.is_none());
     // DB v11 turns Claude warm-up on for every account but external ones.
     let mut old = serde_json::to_value(&m.db).unwrap();
@@ -782,7 +783,11 @@ fn external_rows_never_enter_renewal_warmup_pi_the_cloud_or_claude_desktop() {
     assert!(reopened.is_external(&orbit));
     assert!(row(&reopened, &orbit).warmup.is_none() && row(&reopened, &orbit).warmup_off.is_none());
     assert!(m.pi_accounts()["accounts"].as_array().unwrap().is_empty());
-    assert_eq!(m.pi_access(Some(&nova)), Err("外部账号不提供给 pi"));
+    assert_eq!(
+        m.pi_access(Some(&nova)),
+        Err("这个外部账号加入接力后才能给 pi 用")
+    );
+    assert!(!m.relay_ready(row(&m, &orbit)));
     // The routine scan never picks them, however due they look.
     for a in &mut m.db.accounts {
         a.next_check = 0;
@@ -1227,4 +1232,187 @@ fn an_external_login_running_out_is_named_in_the_sources_words() {
             .as_u64()
             .is_some_and(|t| t > now() + 19 * 86400)
     );
+}
+
+/// 12-05: an external row that may be switched to and takes part in the relay is used as this Mac's
+/// own accounts are. Its login alone stays at its source.
+#[test]
+fn a_row_in_the_relay_is_warmed_relayed_and_given_to_pi_as_this_macs_own_are() {
+    use crate::automation::{Config, Enabled};
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let center = Center::new(vec![codex_entry("nova"), claude_entry("orbit")]);
+    connect(&mut m);
+    let nova = ext(&m, "ref-nova");
+    let orbit = ext(&m, "ref-orbit");
+    mode(&mut m, &nova, "switch");
+    mode(&mut m, &orbit, "switch");
+    m.external_tick();
+    // May be switched to, but not in the relay: still apart.
+    assert_eq!(card(&m, &orbit)["external"]["joined"], false);
+    assert!(card(&m, &orbit)["warmup"].is_null());
+    assert!(row(&m, &orbit).warmup.is_none());
+    assert!(!m.relay_ready(row(&m, &orbit)));
+    assert!(m.pi_accounts()["accounts"].as_array().unwrap().is_empty());
+    let relay = |accounts| Config {
+        enabled: Enabled::both(true),
+        accounts,
+    };
+    m.configure_strategy(relay(vec![relay_rule(&nova), relay_rule(&orbit)]), true)
+        .unwrap();
+    for _ in 0..6 {
+        m.external_tick();
+    }
+    // In the relay: the plan a new Claude account starts with, on and automatic.
+    let view = card(&m, &orbit);
+    assert_eq!(view["external"]["joined"], true);
+    assert_eq!(view["warmup"]["enabled"], true);
+    assert_eq!(view["warmup"]["auto"], true);
+    assert!(
+        row(&m, &nova).warmup.is_none(),
+        "a Codex account has no window to warm"
+    );
+    assert!(m.warmup_board(now()).contains_key(&orbit));
+    // Switched off by the person, it stays off.
+    m.configure_warmup(&orbit, false, None, None).unwrap();
+    m.external_tick();
+    assert!(row(&m, &orbit).warmup.is_none() && row(&m, &orbit).warmup_off.is_some());
+    m.configure_warmup(&orbit, true, Some(true), None).unwrap();
+    // The Code relay may use it, and pi gets the access leased for it: never a refresh token.
+    assert!(m.relay_ready(row(&m, &orbit)));
+    let listed = m.pi_accounts();
+    assert_eq!(listed["accounts"][0]["id"], nova.as_str());
+    assert_eq!(listed["accounts"][0]["state"], "healthy");
+    let access = m.pi_access(Some(&nova)).unwrap();
+    assert_eq!(access["state"], "ready");
+    assert_eq!(access["account_id"], nova.as_str());
+    assert_eq!(access["access_token"], leased_token(&center, "ref-nova"));
+    assert!(!access.to_string().contains("refresh"));
+    // Without access at hand pi waits while it is leased for this use.
+    let uses = center.leased("use");
+    m.external.forget(&m.external_key(&nova).unwrap());
+    assert_eq!(m.pi_access(Some(&nova)).unwrap()["state"], "waiting");
+    assert_eq!(center.leased("use"), uses + 1);
+    m.external_tick();
+    assert_eq!(m.pi_access(Some(&nova)).unwrap()["state"], "ready");
+    // A source that does not answer: nothing uses the row, and its rule stays.
+    m.external.config.sources[0].state = "error".into();
+    assert!(!m.relay_ready(row(&m, &orbit)));
+    assert_eq!(m.pi_accounts()["accounts"][0]["state"], "reauth");
+    assert!(m.pi_access(Some(&nova)).is_err());
+    m.external.config.sources[0].state = "connected".into();
+    // Out of the relay again: apart, with the plan it had left alone.
+    m.configure_strategy(relay(vec![]), true).unwrap();
+    assert_eq!(card(&m, &orbit)["external"]["joined"], false);
+    assert!(card(&m, &orbit)["warmup"].is_null());
+    assert!(row(&m, &orbit).warmup.is_some());
+    assert!(!m.warmup_board(now()).contains_key(&orbit));
+    assert_eq!(m.warmup_now(&orbit), Err("这个外部账号加入接力后才能预热"));
+    assert!(!m.relay_ready(row(&m, &orbit)));
+    assert!(m.pi_accounts()["accounts"].as_array().unwrap().is_empty());
+    assert_eq!(
+        m.pi_access(Some(&nova)),
+        Err("这个外部账号加入接力后才能给 pi 用")
+    );
+}
+
+/// Measured 12-05 on a Claude login: the moment the center renews it, the access leased before is
+/// revoked. The directory names the login's version, so this Mac sees a renewal within a minute.
+#[test]
+fn a_login_the_center_renewed_drops_its_lease_and_is_rewritten_where_it_is_in_use() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let native = f.native();
+    m.native_override = Some(native.clone());
+    let lab = claude("lab", "SYNTHETIC-lab-refresh");
+    native.initialize(&f.platform, &lab).unwrap();
+    f.platform.vault_write("lab", &lab.encoded()).unwrap();
+    m.db.accounts.push(account("lab", &lab, true));
+    m.save().unwrap();
+    let center = Center::new(vec![claude_entry("orbit")]);
+    connect(&mut m);
+    let orbit = ext(&m, "ref-orbit");
+    mode(&mut m, &orbit, "switch");
+    m.activate(&orbit, true).unwrap();
+    m.external_tick();
+    assert_eq!(
+        native.cloud_read(&f.platform).unwrap().credential["accessToken"],
+        "SYNTHETIC-access-orbit-1"
+    );
+    assert_eq!(m.external.written["claude"].1, 1);
+    // Someone else had the center renew the login: far from its expiry here.
+    center
+        .leases
+        .borrow_mut()
+        .insert("ref-orbit".into(), claude_lease("orbit", 2));
+    center.accounts.borrow_mut()[0]["credential_version"] = json!(2);
+    sync(&mut m);
+    assert!(
+        matches!(m.external_bundle(&orbit), Some(Err(_))),
+        "the revoked access is handed to nothing"
+    );
+    m.external_tick();
+    assert_eq!(
+        native.cloud_read(&f.platform).unwrap().credential["accessToken"],
+        "SYNTHETIC-access-orbit-2"
+    );
+    assert_eq!(m.external.written["claude"].1, 2);
+    assert!(matches!(m.external_bundle(&orbit), Some(Ok(_))));
+    // It asked for the login as it is now, naming nothing refused: no second renewal.
+    assert!(
+        center
+            .calls
+            .borrow()
+            .iter()
+            .all(|(op, body)| op != "lease" || body["rejected_version"].is_null())
+    );
+    // A directory that names the version held changes nothing.
+    let leases = center.ops().iter().filter(|op| *op == "lease").count();
+    sync(&mut m);
+    m.external_tick();
+    assert_eq!(
+        center.ops().iter().filter(|op| *op == "lease").count(),
+        leases
+    );
+}
+
+/// A 401 with leased access: the center renews the login when the lease asked for names that
+/// version. Never for access that only just came in, and once a minute at most.
+#[test]
+fn a_refused_quota_read_names_the_version_held_once_a_minute_and_never_a_lease_just_in() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let center = Center::new(vec![codex_entry("nova")]);
+    connect(&mut m);
+    let nova = ext(&m, "ref-nova");
+    let key = m.external_key(&nova).unwrap();
+    let named = |center: &Center| {
+        center
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(op, body)| op == "lease" && body["rejected_version"] == 1)
+            .count()
+    };
+    assert!(m.external.lease(&key).is_some());
+    // Leased a moment ago: what was refused is the access before it.
+    assert!(m.external_access_refused(&nova));
+    assert_eq!(named(&center), 0);
+    m.external.leased_at.insert(key.clone(), now() - 60);
+    m.quota.transport = Some(|_, _| {
+        Ok(crate::codex_api::Response {
+            status: 401,
+            retry_after: None,
+            body: json!({}),
+        })
+    });
+    m.quota_tick();
+    m.quota.stop(now());
+    m.quota_tick();
+    assert_eq!(card(&m, &nova)["usage"]["state"], "unauthorized");
+    assert_eq!(named(&center), 1, "the quota read's 401 names version 1");
+    // Refused again within the minute, by whoever still holds the access from before.
+    assert!(m.external_access_refused(&nova));
+    assert_eq!(named(&center), 1);
+    assert!(!m.external_access_refused("not-an-external-row"));
 }
