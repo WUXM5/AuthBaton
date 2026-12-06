@@ -336,15 +336,18 @@ enum Fixture {
     }
 
     // An external source (contract 2.7) next to the Claude page of the 11-22 redesign: lab-center lends four Claude and two
-    // Codex accounts in every mode. "external": none of them in the relay; "externalqueue": run-c and run-e joined it;
+    // Codex accounts in every mode. "external": none of them in the relay; "externalqueue": run-c and run-e joined it
+    // (12-05: in the relay they are warmed and opened as this Mac's own accounts are);
     // "externalinuse": Code uses run-c; "externalerror": the pairing lapsed, the rows keep their last numbers.
     static func external(_ data: inout [String: Any], _ variant: String, now: Double) {
         let format = ISO8601DateFormatter()
         func at(_ seconds: Double) -> String { format.string(from: Date(timeIntervalSince1970: now + seconds)) }
         let trouble = variant == "externalerror"
         let manage = "https://lab-center.example.invalid/accounts"
+        let queued = !["external", "externalexpiring"].contains(variant)
         func info(_ ref: String, mode: String, readable: Bool = true) -> [String: Any] {
             ["source": "src-lab", "source_label": "lab-center", "account_ref": ref, "mode": mode, "quota_readable": readable,
+             "joined": queued && ["ref-x-c", "ref-x-e"].contains(ref),
              "status": "ready", "source_state": trouble ? "error" : "connected", "manage_url": manage,
              "reason": readable ? NSNull() : "只有 setup-token，读不了额度和重置卡"]
         }
@@ -369,9 +372,14 @@ enum Fixture {
                 row["usage"] = ["state": "ready", "message": "额度已检查", "checked_at": now - 60, "attempted_at": now - 60, "next_update": now + 240,
                                 "refreshing": false, "windows": windows, "claude_resets": resets]
             }
+            // In the relay it has the plan a new account starts with.
+            if queued, ["x-c", "x-e"].contains(id) {
+                row["warmup"] = ["enabled": true, "auto": true, "hour": 6, "running": false, "skipped": false,
+                                 "start": Calendar.current.startOfDay(for: Date(timeIntervalSince1970: now)).timeIntervalSince1970 + (id == "x-c" ? 520 : 570) * 60,
+                                 "rank": id == "x-c" ? 2 : 3, "explain": "工作日多在 10:30 开工，排接力第 \(id == "x-c" ? 3 : 4) 位，比前一位错开 50 分钟，避免同时见底。"]
+            }
             return row
         }
-        let queued = !["external", "externalexpiring"].contains(variant)
         var rows = [
             claude("x-a", "run-a@lab.example", plan: "team", mode: "view", five: 62, week: 41, fable: 80, fiveIn: 2 * 3600, weekIn: 4 * 86400,
                    cards: [("session", 6), ("weekly", 9)]),
@@ -3426,51 +3434,51 @@ extension NSWindow {
         select(.accounts)
         UserDefaults.standard.set("0.37.3", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.41.4", "记的版本更旧：开着的窗口弹出更新说明")
+        check.visible("已更新到 0.42.0", "记的版本更旧：开着的窗口弹出更新说明")
         // OCR reads 级 as 級 now and then.
         check.visible("从 0.37.3", "副标题写从哪版升级")
-        check.visible("不再来回换号", "列出这一版的条目")
+        check.visible("一分钟内跟上", "列出这一版的条目")
         // OCR drops the 的 in 跳过的 now and then.
-        check.visible("10 个版本（0.41.3、0.41.2", "中间的版本收成一行")
-        check.expect(!Driver.visible("0.41.1 · 12月2日", wait: 0.3), "跳过的版本默认收着")
+        check.visible("11 个版本（0.41.4、0.41.3", "中间的版本收成一行")
+        check.expect(!Driver.visible("0.41.4 · 12月4日", wait: 0.3), "跳过的版本默认收着")
         Driver.press("展开")
-        check.visible("0.41.1 · 12月2日", "展开后列出跳过的版本")
+        check.visible("0.41.4 · 12月4日", "展开后列出跳过的版本")
         check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3" && model.pending != nil, "弹出时还不算看过")
         // The window closed with it still up: not seen, and back the next time the window is opened.
         model.windowGone()
         check.expect(model.shown == nil && model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3",
                      "没关掉就关了窗口：不算看过")
         model.windowAppeared()
-        check.visible("已更新到 0.41.4", "下次打开窗口再弹")
+        check.visible("已更新到 0.42.0", "下次打开窗口再弹")
         Driver.press("知道了")
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil, "「知道了」关掉")
-        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.41.4" && model.pending == nil, "关掉才记为看过")
+        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.42.0" && model.pending == nil, "关掉才记为看过")
         model.launch()
         check.expect(model.pending == nil && model.shown == nil, "同一版本再打开不弹")
-        UserDefaults.standard.set("0.41.3", forKey: ChangelogModel.seenKey)
+        UserDefaults.standard.set("0.41.4", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("从 0.41.3 升级", "从上一版升级")
+        check.visible("从 0.41.4", "从上一版升级")
         check.expect(!Driver.visible("之前跳过", wait: 0.3), "没有跳过的版本时不写那一行")
         Driver.escape(main)
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.41.4", "Esc 关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.42.0", "Esc 关掉，记为看过")
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.41.4", "再升一次又弹")
+        check.visible("已更新到 0.42.0", "再升一次又弹")
         Driver.click(main, NSPoint(x: main.contentView!.bounds.width - 60, y: 60))
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.41.4", "点外面关掉，记为看过")
-        UserDefaults.standard.set("0.42.0", forKey: ChangelogModel.seenKey)
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.42.0", "点外面关掉，记为看过")
+        UserDefaults.standard.set("0.43.0", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.42.0",
+        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.43.0",
                      "降级不弹，也不改记下的版本")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: false)
-        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.41.4",
+        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.42.0",
                      "全新安装只记下版本、不弹")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: true)
-        check.visible("已更新到 0.41.4", "老用户第一次装上带更新说明的版本：当成升级弹出")
+        check.visible("已更新到 0.42.0", "老用户第一次装上带更新说明的版本：当成升级弹出")
         check.expect(!Driver.visible("从 0.", wait: 0.3), "副标题不写从哪版升级")
         Driver.press("知道了")
         // An update relaunching AuthBaton on its own: the window coming up with it does not count.
@@ -3516,12 +3524,12 @@ extension NSWindow {
         model.launch()
         var opened = 0
         var panel = open(MenuBarPanel(openWindow: { opened += 1 }), size: NSSize(width: 306, height: 700))
-        check.visible("已更新到 0.41.4", "面板里写已更新到哪版")
+        check.visible("已更新到 0.42.0", "面板里写已更新到哪版")
         Driver.press("看看变了什么")
         check.expect(opened == 1 && model.shown == .update(from: "0.37.3"), "点了打开主窗口并弹出更新说明")
         check.expect(model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3", "弹框还没关时不算看过")
         model.close()
-        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.41.4", "关掉弹框记为看过")
+        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.42.0", "关掉弹框记为看过")
         check.expect(!Driver.visible("看看变了什么", wait: 0.5), "面板里的提示消失")
         panel.orderOut(nil)
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
@@ -3539,12 +3547,12 @@ extension NSWindow {
     section(62, "侧栏左下角版本号（12-01 Gemini 稿）：淡灰写当前版本，点了打开全部更新记录，逐版写版本和日期；「关闭」关掉") {
         select(.accounts)
         // OCR reads the small v0 as VO.
-        check.visible(".41.4", "侧栏左下角写当前版本")
-        Driver.press(".41.4")
-        check.visible("0.41.4 · 12月4日", "打开全部更新记录，每一版写版本和日期")
-        check.visible("0.41.3 · 12月4日", "上一版也在")
+        check.visible(".42.0", "侧栏左下角写当前版本")
+        Driver.press(".42.0")
+        check.visible("0.42.0 · 12月5日", "打开全部更新记录，每一版写版本和日期")
+        check.visible("0.41.4 · 12月4日", "上一版也在")
         Driver.press("关闭", .exact)
-        check.expect(!Driver.visible("0.41.4 · 12月4日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
+        check.expect(!Driver.visible("0.42.0 · 12月5日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
     }
     section(63, "无感换号插件要更新（12-02）：开着无感换号、装的插件比 App 带的旧时，Claude 页顶上一条醒目提示带「更新插件」，点了发 code_relay_install confirm:true；算一件要处理的事，菜单栏点名、指向 Claude 页；插件是新的就不提") {
         Fixture.load("coderelayupdate", into: state)
@@ -3589,6 +3597,34 @@ extension NSWindow {
         check.visible("登录即将到期", "菜单栏点名登录即将到期")
         panel.orderOut(nil)
         main.orderFrontRegardless()
+    }
+    section(65, "外部账号进接力后当本机账号用（12-05）：队列里的外部号点名字打开账号详情，有 5 小时窗口预热和「立即预热」，续期一栏写由来源续期和「去来源网页」，没有移除；「…」里有账号详情；没进接力的外部号点名字不开详情") {
+        main.setContentSize(NSSize(width: 1020, height: 1600))
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
+        Fixture.load("externalqueue", into: state)
+        select(.claude)
+        check.expect(state.directory!.accounts.first { $0.id == "x-c" }?.hasPage == true, "进了接力的外部号有自己的详情页")
+        Driver.press("run-c@lab.example", .exact)
+        Driver.settle()
+        check.expect(AppNavigation.shared.claudeDetail == "x-c", "点队列行的名字打开账号详情")
+        // OCR reads the card's title as 圈口 now and then; the line under it is steady.
+        check.expect(Driver.visible("每天从几点开始") && Driver.visible("立即预热"), "详情页有 5 小时窗口预热和「立即预热」")
+        check.expect(Driver.visible("来源续期") && Driver.visible("由lab-center登录和续期") && Driver.visible("去来源网页"), "续期一栏写由来源登录和续期，给「去来源网页」")
+        check.expect(!Driver.visible("从AuthBaton移除", wait: 0.3) && !Driver.visible("认证检查", wait: 0.3), "没有移除和认证检查")
+        state.calls.removeAll()
+        Driver.press("立即预热", .exact)
+        check.expect((check.lastCall("accounts.warmup_now") ?? "").contains("\"x-c\""), "「立即预热」照常发出")
+        state.calls.removeAll()
+        Driver.press("去来源网页", .prefix)
+        check.expect(state.calls.contains { $0.hasPrefix("open https://lab-center.example.invalid/accounts") }, "「去来源网页」打开来源的账号页")
+        AppNavigation.shared.claudeDetail = nil
+        print("  → 没进接力的外部号")
+        Fixture.load("external", into: state)
+        select(.claude)
+        check.expect(state.directory!.accounts.first { $0.id == "x-c" }?.hasPage == false, "可换上本机但没进接力的外部号没有详情页")
+        Driver.press("run-c@lab.example", .prefix)
+        Driver.settle()
+        check.expect(AppNavigation.shared.claudeDetail == nil, "点它的名字不开详情")
     }
     main.orderOut(nil)
     UserDefaults.standard.removeObject(forKey: "dismissedExpiryReminders")
@@ -3879,6 +3915,7 @@ extension NSWindow {
                 // 个人云端 with the source connected or lapsed (not connected is "cloud").
                 ("claude-external", "external", .claude, nil), ("claude-external-queue", "externalqueue", .claude, nil),
                 ("claude-external-inuse", "externalinuse", .claude, nil), ("claude-external-error", "externalerror", .claude, nil),
+                ("claude-external-page", "externalqueue", .claude, "x-c"),
                 ("codex-external", "external", .codex, nil), ("cloud-external", "external", .cloud, nil),
                 ("cloud-external-error", "externalerror", .cloud, nil), ("cloud-external-none", "externalnone", .cloud, nil),
                 // Auto order (12-01): the queue ranked by the weeks with a*** cooling first, its reason bubble, a switch back

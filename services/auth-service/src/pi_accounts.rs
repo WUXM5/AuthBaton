@@ -4,14 +4,22 @@ use super::*;
 impl Accounts {
     pub fn pi_accounts(&self) -> Value {
         // A cloud row is listed like any other under its own id, so pi keeps its name.
-        // External rows lend their access to this Mac's own clients only, never to pi.
-        let accounts: Vec<Value> = self.db.accounts.iter().filter(|a| a.provider == "codex" && a.metadata.is_some() && a.pending_profile.is_none() && !self.is_external(&a.id) && self.cloud.config.bindings.get(&a.id).is_none_or(|b| b.cloud())).map(|a| {
+        // An external row is listed once it is in the relay (12-05).
+        let accounts: Vec<Value> = self.db.accounts.iter().filter(|a| a.provider == "codex" && a.metadata.is_some() && a.pending_profile.is_none() && !self.external_apart(&a.id) && self.cloud.config.bindings.get(&a.id).is_none_or(|b| b.cloud())).map(|a| {
             json!({"id":a.id,"label":a.label,"current":a.native,"state":self.pi_state(a),"automatic":a.automatic})
         }).collect();
         json!({"accounts":accounts,"recovery_needed":self.db.switch.is_some()})
     }
-    /// A cloud row the cloud cannot renew right now reads to pi as one that needs a new login.
+    /// A cloud row the cloud cannot renew right now reads to pi as one that needs a new login; so
+    /// does an external row its source does not lend now.
     fn pi_state<'a>(&self, account: &'a Account) -> &'a str {
+        if self.is_external(&account.id) {
+            return if self.external_switchable(&account.id).is_ok() {
+                "healthy"
+            } else {
+                "reauth"
+            };
+        }
         match self.cloud_lease_id(&account.id) {
             Some(cloud_id)
                 if self
@@ -67,11 +75,14 @@ impl Accounts {
         if account.provider != "codex" {
             return Err("pi 接入仅支持已登记的 Codex 订阅账号");
         }
-        if self.is_external(&id) {
-            return Err("外部账号不提供给 pi");
+        if self.external_apart(&id) {
+            return Err("这个外部账号加入接力后才能给 pi 用");
         }
         // A stopped transfer leaves the login where it was, as it does for 换上.
         self.transfer_guard(&id, true)?;
+        if self.is_external(&id) {
+            return self.pi_external_access(&reply_id, &account);
+        }
         if let Some(cloud_id) = self.cloud_lease_id(&id).map(str::to_string) {
             return self.pi_cloud_access(&reply_id, &account, &cloud_id);
         }

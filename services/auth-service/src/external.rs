@@ -741,6 +741,11 @@ pub struct Runtime {
     /// Row id → the reading last reported to the center.
     pub reported: HashMap<String, u64>,
     pub follow: Option<Follow>,
+    /// Account keys whose login came in renewed since they were last taken: what waited for it
+    /// asks again.
+    pub renewed: Vec<String>,
+    /// Account key → when the lease held now came in.
+    pub leased_at: HashMap<String, u64>,
 }
 impl Runtime {
     pub fn open(root: &Path) -> Result<Self> {
@@ -763,6 +768,8 @@ impl Runtime {
             written: HashMap::new(),
             reported: HashMap::new(),
             follow: None,
+            renewed: vec![],
+            leased_at: HashMap::new(),
         })
     }
     pub fn save(&self) -> Result<()> {
@@ -831,6 +838,7 @@ impl Runtime {
         self.leases.remove(key);
         self.tried.remove(key);
         self.failed.remove(key);
+        self.leased_at.remove(key);
     }
     pub fn clear(&mut self) {
         self.leases.clear();
@@ -839,6 +847,8 @@ impl Runtime {
         self.written.clear();
         self.reported.clear();
         self.follow = None;
+        self.renewed.clear();
+        self.leased_at.clear();
     }
     pub fn finish(&mut self) {
         // Background requests are dropped: each is asked for again after a restart.
@@ -955,6 +965,16 @@ impl Runtime {
         s.read_at = Some(directory.read_at);
         s.state = "connected".into();
         s.error = None;
+        // A login the center renewed since: the access leased before it is revoked the moment the
+        // login is renewed (measured 12-05 on a Claude login), so it is no lease any more.
+        for entry in &s.directory {
+            let key = key(&s.id, entry["account_ref"].as_str().unwrap_or(""));
+            if let Some(version) = entry["credential_version"].as_u64()
+                && self.leases.get(&key).is_some_and(|l| l.version < version)
+            {
+                self.leases.remove(&key);
+            }
+        }
     }
     fn broke(&mut self, index: usize, fail: &Fail) {
         let s = &mut self.config.sources[index];
@@ -970,6 +990,14 @@ impl Runtime {
                 return;
             }
             lease.used_at = lease.used_at.max(old.used_at);
+        }
+        if self
+            .leases
+            .get(&key)
+            .is_none_or(|old| old.version < lease.version)
+        {
+            self.renewed.push(key.clone());
+            self.leased_at.insert(key.clone(), now());
         }
         self.failed.remove(&key);
         self.leases.insert(key, lease);

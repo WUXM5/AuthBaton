@@ -23,7 +23,7 @@ enum ExternalMode: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .view: "只看额度和重置卡，不能在本机操作"
         case .reset: "允许手动用重置卡，不进接力队列，不能换上本机"
-        case .swap: "允许换上本机和加入自动接力（含按规则自动用卡），会用掉 \(source) 的额度"
+        case .swap: "允许换上本机、加入自动接力；加入后和本机账号一样用（自动用卡、预热、无感换号），会用掉 \(source) 的额度"
         }
     }
     var rank: Int { ExternalMode.allCases.firstIndex(of: self) ?? 0 }
@@ -34,6 +34,8 @@ extension AccountExternal {
     var level: ExternalMode { mode.flatMap(ExternalMode.init(rawValue:)) ?? .view }
     var allowsReset: Bool { level != .view }
     var allowsSwitch: Bool { level == .swap }
+    // In the relay: warmed, relayed and opened as this Mac's own accounts are.
+    var inRelay: Bool { joined == true }
     var name: String { sourceLabel ?? "外部来源" }
     var trouble: Bool { sourceState == "error" }
     // Its quota cannot be read, or the source no longer lends it: the reason stands where the numbers would.
@@ -61,6 +63,8 @@ extension ManagedAccount {
             : (usage?.claudeResets?.grants?.items ?? []).filter { $0.remaining > 0 }.compactMap { QuotaResetCredit.date($0.endsAt) }
         return dates.sorted()
     }
+    // An account with a page of its own: this Mac's, and an external source's once it is in the relay.
+    var hasPage: Bool { external.map(\.inRelay) ?? true }
     // In use by its tool: Claude Code's, or Codex's (the desktop's too while hot switching).
     func inUse(_ directory: AccountDirectory) -> Bool {
         native || (provider == "codex" && directory.desktop?.selected == id)
@@ -622,6 +626,9 @@ struct ExternalAccountMenu: View {
         let querying = service.quotaRequests.contains(account.id) || account.usage?.refreshing == true
         let external = account.external ?? AccountExternal()
         Menu {
+            if account.provider == "claude", external.inRelay {
+                Button("账号详情") { AppNavigation.shared.claudeDetail = account.id }
+            }
             Button(querying ? "正在查询额度…" : "查询额度") { Task { await service.checkQuota(id: account.id) } }
                 .disabled(querying || external.blocked)
             if external.allowsSwitch {
