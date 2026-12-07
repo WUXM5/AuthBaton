@@ -101,8 +101,12 @@ impl Accounts {
         }
     }
     /// Claude accounts in the order Code 无感换号 tries them after a 429: the relay's order now (the
-    /// person's while auto order is off or held), then the accounts that take no part.
+    /// person's while auto order is off or held), then the accounts that take no part. None while
+    /// Claude's relay is off: the 429 reaches Claude 桌面 and the login stays where it is (12-07).
     pub(super) fn relay_fallback_order(&self) -> Vec<String> {
+        if !self.db.automation.config.enabled.claude {
+            return vec![];
+        }
         let mut ids = self.relay_order("claude");
         for a in &self.db.accounts {
             if a.provider == "claude" && !ids.contains(&a.id) {

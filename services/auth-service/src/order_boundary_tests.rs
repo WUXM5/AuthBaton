@@ -768,6 +768,19 @@ fn code_seamless_switching_tries_accounts_in_the_relays_order_then_the_rest() {
     assert_eq!(m.relay_fallback_order(), ["c", "d", "e", "x"]);
 }
 
+#[test]
+fn code_seamless_switching_offers_no_other_account_while_claudes_relay_is_off() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(&f, &mut m, &[("c", "org-1"), ("d", "org-1")]);
+    let both = rules(&[("c", Order::SwitchOnly), ("d", Order::SwitchOnly)]);
+    // Codex's relay on does not count for Claude.
+    relay(&mut m, true, false, both.clone());
+    assert!(m.relay_fallback_order().is_empty());
+    relay(&mut m, true, true, both);
+    assert_eq!(m.relay_fallback_order().len(), 2);
+}
+
 /// Codex accounts a (signed in) and b, with the desktop connected on a.
 fn codex_pair(f: &Fixture, order: Order) -> Accounts {
     let (mut m, _, _) = super::desktop_boundary_tests::setup(f);
