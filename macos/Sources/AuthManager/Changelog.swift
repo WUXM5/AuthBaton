@@ -21,6 +21,10 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.42.1", month: 12, day: 7, items: [
+            .init(title: "关掉自动接力后，不再自动换号",
+                  detail: "以前关掉 Claude 的自动接力，桌面 Code 标签碰到额度用完时仍会换到同 Team 的其他号，Claude Code 的登录也跟着换。现在关着时会停在当前号，开着时照旧。"),
+        ]),
         ReleaseNote(version: "0.42.0", month: 12, day: 5, items: [
             .init(title: "外部账号加入接力后，和本机账号一样用",
                   detail: "设为「可换上本机」并加入自动接力的外部账号，现在也会自动预热、参与 Code 无感换号、给 pi 用；点名字能打开账号详情。登录和续期仍在来源网页。"),

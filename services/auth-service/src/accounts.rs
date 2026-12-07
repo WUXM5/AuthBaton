@@ -2133,12 +2133,14 @@ impl Accounts {
                 )
             })
             .unwrap_or_default();
+        // Claude's relay decides whether there are fallbacks: turning it off drops them at once.
         let fp = format!(
-            "on:{}:{}:{}:{}",
+            "on:{}:{}:{}:{}:{}",
             desktop_acct.as_deref().unwrap_or(""),
             desktop_org.as_deref().unwrap_or(""),
             active_summary,
-            self.db.accounts.len()
+            self.db.accounts.len(),
+            self.db.automation.config.enabled.claude
         );
         let time = now();
         if !force && self.relay_last_fingerprint == fp && time < self.relay_last_sync + 15 {
