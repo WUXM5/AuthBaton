@@ -547,7 +547,8 @@ enum Fixture {
         }
         var accounts: [[String: Any]] = [
             account("ag-nova", "nova@example.com", current: variant != "agunknown",
-                    groups: [gemini(five: 74, week: 62, fiveIn: 3.1 * 3600), thirdParty(five: 38, week: 26)],
+                    // agfraction: a week with a fraction of a percent left, as 12-08's real account had (0.41%).
+                    groups: [gemini(five: 74, week: variant == "agfraction" ? 0.4 : 62, fiveIn: 3.1 * 3600), thirdParty(five: 38, week: 26)],
                     cards: [card("weekly", "Weekly reset", 1, 26 * 60, buckets: ["gemini-weekly", "3p-weekly"]),
                             card("group", "Model group reset", 2, 4.4 * 86400, buckets: ["3p-weekly"])],
                     order: "reset_first",
@@ -636,7 +637,7 @@ enum Fixture {
             "network": network(now, "busy"),
         ]
         switch scenario {
-        case "antigravity", "agagy", "agunknown", "agoff", "agempty", "aglogin", "agadded", "agfailed":
+        case "antigravity", "agagy", "agunknown", "agoff", "agempty", "aglogin", "agadded", "agfailed", "agfraction":
             antigravity(&data, scenario, now: now)
         case "external", "externalqueue", "externalinuse", "externalerror", "externalexpiring":
             inUse(&data, "inuse", now: now)
@@ -3545,59 +3546,69 @@ extension NSWindow {
     }
     section(60, "更新说明（12-01 Gemini 稿）：升级后打开窗口弹一次，标题写版本、副标题写从哪版升级和日期，跳过的版本收成一行可展开；「知道了」、Esc、点外面都关，关掉才记为看过，没关就关了窗口下次再弹；同版重装、降级、新装都不弹；老用户第一次不写从哪版；更新自己重启时不弹，等人打开或回到窗口") {
         let model = ChangelogModel.shared
+        // OCR loses the white 知道了 on its button at some card heights (12-08: under a one-line card, and under the
+        // open list). Then it is the right end of the row that starts with 全部更新记录, 157 right of the card's middle.
+        @MainActor func gotIt() {
+            if let hit = Driver.hits("知道了", .exact).first {
+                Driver.click(hit.window, hit.center)
+            } else if let link = Driver.hits("全部更新记录", .exact).first {
+                Driver.click(link.window, NSPoint(x: link.window.frame.width / 2 + 157, y: link.rect.midY))
+            } else {
+                check.expect(false, "找到「知道了」")
+            }
+            Driver.settle()
+        }
         select(.accounts)
         UserDefaults.standard.set("0.37.3", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.44.0", "记的版本更旧：开着的窗口弹出更新说明")
+        check.visible("已更新到 0.44.1", "记的版本更旧：开着的窗口弹出更新说明")
         // OCR reads 级 as 級 now and then.
         check.visible("从 0.37.3", "副标题写从哪版升级")
-        check.visible("右击账号就能打开菜单", "列出这一版的条目")
+        check.visible("Gemini 周额度快用完时", "列出这一版的条目")
         // OCR drops the 的 in 跳过的 now and then.
-        check.visible("14 个版本（0.43.0、0.42.1", "中间的版本收成一行")
+        check.visible("15 个版本（0.44.0、0.43.0", "中间的版本收成一行")
         check.expect(!Driver.visible("0.41.4 · 12月4日", wait: 0.3), "跳过的版本默认收着")
         // 0.44.0's notes say 展开 too; the button's line starts with it.
         Driver.press("展开", .prefix)
-        check.visible("0.43.0 · 12月8日", "展开后列出跳过的版本")
-        // Under the open list OCR loses the white 知道了 on its button (the card is right: SNAP shows it whole).
-        Driver.press("收起", .prefix)
+        check.visible("0.44.0 · 12月8日", "展开后列出跳过的版本")
         check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3" && model.pending != nil, "弹出时还不算看过")
         // The window closed with it still up: not seen, and back the next time the window is opened.
         model.windowGone()
         check.expect(model.shown == nil && model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3",
                      "没关掉就关了窗口：不算看过")
         model.windowAppeared()
-        check.visible("已更新到 0.44.0", "下次打开窗口再弹")
-        Driver.press("知道了")
+        check.visible("已更新到 0.44.1", "下次打开窗口再弹")
+        gotIt()
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil, "「知道了」关掉")
-        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.0" && model.pending == nil, "关掉才记为看过")
+        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.1" && model.pending == nil, "关掉才记为看过")
         model.launch()
         check.expect(model.pending == nil && model.shown == nil, "同一版本再打开不弹")
-        UserDefaults.standard.set("0.43.0", forKey: ChangelogModel.seenKey)
+        UserDefaults.standard.set("0.44.0", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("从 0.43.0", "从上一版升级")
+        check.visible("从 0.44.0", "从上一版升级")
         check.expect(!Driver.visible("之前跳过", wait: 0.3), "没有跳过的版本时不写那一行")
         Driver.escape(main)
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.0", "Esc 关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.1", "Esc 关掉，记为看过")
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.44.0", "再升一次又弹")
+        check.visible("已更新到 0.44.1", "再升一次又弹")
         Driver.click(main, NSPoint(x: main.contentView!.bounds.width - 60, y: 60))
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.0", "点外面关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.1", "点外面关掉，记为看过")
         UserDefaults.standard.set("0.99.0", forKey: ChangelogModel.seenKey)
         model.launch()
         check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.99.0",
                      "降级不弹，也不改记下的版本")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: false)
-        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.0",
+        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.1",
                      "全新安装只记下版本、不弹")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: true)
-        check.visible("已更新到 0.44.0", "老用户第一次装上带更新说明的版本：当成升级弹出")
+        check.visible("已更新到 0.44.1", "老用户第一次装上带更新说明的版本：当成升级弹出")
         check.expect(!Driver.visible("从 0.", wait: 0.3), "副标题不写从哪版升级")
-        Driver.press("知道了")
+        gotIt()
         // An update relaunching AuthBaton on its own: the window coming up with it does not count.
         model.windowGone()
         UserDefaults.standard.set("0.37.3", forKey: ChangelogModel.seenKey)
@@ -3641,12 +3652,12 @@ extension NSWindow {
         model.launch()
         var opened = 0
         var panel = open(MenuBarPanel(openWindow: { opened += 1 }), size: NSSize(width: 306, height: 700))
-        check.visible("已更新到 0.44.0", "面板里写已更新到哪版")
+        check.visible("已更新到 0.44.1", "面板里写已更新到哪版")
         Driver.press("看看变了什么")
         check.expect(opened == 1 && model.shown == .update(from: "0.37.3"), "点了打开主窗口并弹出更新说明")
         check.expect(model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3", "弹框还没关时不算看过")
         model.close()
-        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.0", "关掉弹框记为看过")
+        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.1", "关掉弹框记为看过")
         check.expect(!Driver.visible("看看变了什么", wait: 0.5), "面板里的提示消失")
         panel.orderOut(nil)
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
@@ -3664,12 +3675,12 @@ extension NSWindow {
     section(62, "侧栏左下角版本号（12-01 Gemini 稿）：淡灰写当前版本，点了打开全部更新记录，逐版写版本和日期；「关闭」关掉") {
         select(.accounts)
         // OCR reads the small v0 as VO.
-        check.visible(".44.0", "侧栏左下角写当前版本")
-        Driver.press(".44.0")
-        check.visible("0.44.0 · 12月8日", "打开全部更新记录，每一版写版本和日期")
-        check.visible("0.43.0 · 12月8日", "上一版也在")
+        check.visible(".44.1", "侧栏左下角写当前版本")
+        Driver.press(".44.1")
+        check.visible("0.44.1 · 12月8日", "打开全部更新记录，每一版写版本和日期")
+        check.visible("0.44.0 · 12月8日", "上一版也在")
         Driver.press("关闭", .exact)
-        check.expect(!Driver.visible("0.44.0 · 12月8日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
+        check.expect(!Driver.visible("0.44.1 · 12月8日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
     }
     section(63, "无感换号插件要更新（12-02）：开着无感换号、装的插件比 App 带的旧时，Claude 页顶上一条醒目提示带「更新插件」，点了发 code_relay_install confirm:true；算一件要处理的事，菜单栏点名、指向 Claude 页；插件是新的就不提") {
         Fixture.load("coderelayupdate", into: state)
@@ -3805,6 +3816,12 @@ extension NSWindow {
         state.calls.removeAll()
         _ = pressQueue("orbit@example.com", "换上")
         check.expect(!Driver.visible("确认换上", wait: 0.5), "agy 在跑时「换上」点不了")
+        // A week with a fraction of a percent left is not used up: Google still serves it, and the 5 小时 window with it.
+        // Read as 0 it took the card for a week used up, which leaves the 5 小时 figure out (12-08, the real account at 0.41%).
+        Fixture.load("agfraction", into: state)
+        Driver.settle()
+        check.expect(Driver.visible("74") && Driver.visible("5小时") && !Driver.visible("7 天剩 0%", wait: 0.3),
+                     "周额度剩不到 1% 不算用完：在用卡照样显示 5 小时")
     }
     section(67, "右键菜单（12-08）：在账号的行或卡片上右击，弹出它「…」里的那几项；Codex、Claude、Antigravity 都一样，选了就照做") {
         main.setContentSize(NSSize(width: 1020, height: 1300))

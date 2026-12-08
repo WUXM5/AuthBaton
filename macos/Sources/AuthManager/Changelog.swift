@@ -21,6 +21,10 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.44.1", month: 12, day: 8, items: [
+            .init(title: "Gemini 周额度快用完时，照样显示 5 小时",
+                  detail: "Antigravity 账号的 Gemini 周额度剩不到 1% 时，以前会被当成用完，卡片上只写什么时候回满；现在 5 小时额度照常显示，周额度写剩 1%。"),
+        ]),
         ReleaseNote(version: "0.44.0", month: 12, day: 8, items: [
             .init(title: "右击账号就能打开菜单",
                   detail: "在账号的行或卡片上右击，弹出和「…」一样的菜单，不用再点「…」。"),
