@@ -234,6 +234,41 @@ impl Platform {
         }
         Ok(())
     }
+    /// An official item whose value is not JSON (Antigravity's go-keyring text), byte for byte.
+    pub fn native_read_raw(&self, service: &str, account: &str) -> Result<Option<Vec<u8>>> {
+        self.require_unlocked_keychain()?;
+        let (status, bytes) = self.run_native_status(
+            Path::new("/usr/bin/security"),
+            &["find-generic-password", "-s", service, "-a", account, "-w"],
+            &[],
+        )?;
+        match status {
+            Some(0) => security_bytes(&bytes).map(Some),
+            Some(44) => Ok(None),
+            _ => Err("无法读取原生钥匙串，请检查系统访问权限"),
+        }
+    }
+    /// Writes such an item in place through the same `security` path, then reads it back.
+    pub fn native_write_raw(&self, service: &str, account: &str, value: &[u8]) -> Result<()> {
+        let plan = native_write_plan_bytes(service, account, value)?;
+        self.require_unlocked_keychain()?;
+        match plan {
+            NativeWritePlan::Interactive(command) => {
+                self.run_native(Path::new("/usr/bin/security"), &["-i"], command.as_bytes())?;
+            }
+            NativeWritePlan::Large(hex) => {
+                self.run_native(
+                    Path::new("/usr/bin/security"),
+                    &["add-generic-password", "-U", "-a", account, "-s", service, "-X", &hex],
+                    &[],
+                )?;
+            }
+        }
+        if self.native_read_raw(service, account)?.as_deref() != Some(value) {
+            return Err("原生钥匙串保存后校验失败");
+        }
+        Ok(())
+    }
     pub fn native_delete_key(&self, service: &str, account: &str) -> Result<()> {
         self.require_unlocked_keychain()?;
         let (status, _) = self.run_native_status(
@@ -344,6 +379,10 @@ enum NativeWritePlan {
     Large(String),
 }
 fn native_write_plan(service: &str, account: &str, value: &Value) -> Result<NativeWritePlan> {
+    let bytes = serde_json::to_vec(value).map_err(|_| "凭据格式无效")?;
+    native_write_plan_bytes(service, account, &bytes)
+}
+fn native_write_plan_bytes(service: &str, account: &str, bytes: &[u8]) -> Result<NativeWritePlan> {
     if service.len() > 512
         || account.len() > 512
         || service.contains(['"', '\\', '\n', '\r', '\0'])
@@ -351,7 +390,6 @@ fn native_write_plan(service: &str, account: &str, value: &Value) -> Result<Nati
     {
         return Err("钥匙串标识无效");
     }
-    let bytes = serde_json::to_vec(value).map_err(|_| "凭据格式无效")?;
     if bytes.len() > 32 * 1024 {
         return Err("原生钥匙串数据超过 32 KB 写入上限；已停止续期，请由官方客户端处理");
     }
@@ -362,6 +400,25 @@ fn native_write_plan(service: &str, account: &str, value: &Value) -> Result<Nati
         return Ok(NativeWritePlan::Large(hex));
     }
     Ok(NativeWritePlan::Interactive(command))
+}
+
+/// `security -w` prints a printable value as it is and any other as unprefixed hex.
+fn security_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    if bytes.is_empty() {
+        return Err("原生钥匙串格式无效");
+    }
+    if bytes.len().is_multiple_of(2) && bytes.iter().all(u8::is_ascii_hexdigit) {
+        return Ok(bytes
+            .chunks_exact(2)
+            .map(|pair| {
+                let high = (pair[0] as char).to_digit(16).unwrap() as u8;
+                let low = (pair[1] as char).to_digit(16).unwrap() as u8;
+                (high << 4) | low
+            })
+            .collect());
+    }
+    Ok(bytes.to_vec())
 }
 
 fn decode_security_value(bytes: &[u8]) -> Result<Value> {

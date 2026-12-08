@@ -488,6 +488,10 @@ extension AccountDirectory {
         if !reminders.isEmpty {
             result.append(Issue(id: "reminders", summary: "\(reminders.reduce(0) { $0 + $1.count }) 张重置卡快到期", account: reminders.first?.accountID))
         }
+        // An Antigravity account Google no longer takes: it cannot be switched to until it signs in again (v0.43).
+        for account in antigravity?.loginsToRedo ?? [] {
+            result.append(Issue(id: "antigravity-\(account.id)", summary: "\(account.label) 要重新登录", account: nil, page: .antigravity))
+        }
         return result
     }
 }

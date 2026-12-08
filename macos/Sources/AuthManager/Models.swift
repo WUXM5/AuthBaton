@@ -88,6 +88,10 @@ struct LoginParams: Encodable, Sendable {
     // drag, hold_until puts the hold back as it was (0 for none).
     var drag: Bool? = nil
     var hold_until: Int? = nil
+    // accounts.antigravity (v0.43): what to do; a whole order (every account's ID) or one account's rule.
+    var antigravity_action: String? = nil
+    var ids: [String]? = nil
+    var rule: AntigravityAccount.Rule? = nil
 }
 
 struct LoginResult: Decodable, Sendable { let attempt: LoginAttempt? }
@@ -173,6 +177,8 @@ struct AccountDirectory: Decodable, Equatable, Sendable {
     var clients: [ClientSource]? = nil
     // External account sources (a credential centre this Mac is paired with as an account viewer); empty when none.
     var external: ExternalStatus? = nil
+    // Antigravity 桌面 (v0.43); nil while the service has not started it.
+    var antigravity: AntigravityStatus? = nil
 }
 
 // The service's word on external sources (contract 2.7). Every field may be missing from an older service.

@@ -21,6 +21,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.43.0", month: 12, day: 8, items: [
+            .init(title: "支持 Antigravity 桌面版",
+                  detail: "侧栏多了 Antigravity：存多个 Google 账号，一键换上，桌面不用退出；每个号按模型组显示 5 小时和周额度。"),
+            .init(title: "Antigravity 也能自动接力",
+                  detail: "在用的模型组见底时，按你定的规则用重置卡或换到下一个号；预热默认关着，要用时在账号上打开。终端里开着 agy 时不换号，免得它把旧登录写回去。"),
+            .init(title: "菜单栏也能换 Antigravity 账号",
+                  detail: "菜单栏面板多了 Antigravity 的额度环和换号列表。"),
+        ]),
         ReleaseNote(version: "0.42.1", month: 12, day: 7, items: [
             .init(title: "关掉自动接力后，不再自动换号",
                   detail: "以前关掉 Claude 的自动接力，桌面 Code 标签碰到额度用完时仍会换到同 Team 的其他号，Claude Code 的登录也跟着换。现在关着时会停在当前号，开着时照旧。"),

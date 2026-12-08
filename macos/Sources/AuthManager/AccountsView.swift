@@ -129,6 +129,12 @@ struct AccountsView: View {
                 .buttonStyle(.pill(.onAttention, height: 20))
             }
         }
+        // Antigravity accounts live on their own page; one Google no longer takes counts here too (v0.43).
+        if let redo = directory.antigravity?.loginsToRedo, !redo.isEmpty {
+            Banner(glyph: .accounts, text: "Antigravity：\(redo.map(\.label).joined(separator: "、")) 要重新登录，登录前不能换上，也不参与接力。") {
+                Button("去看看") { AppNavigation.shared.show(.antigravity) }.buttonStyle(.pill(.onAttention, height: 20))
+            }
+        }
         if let login = service.login {
             HStack(spacing: 9) {
                 if login.isActive { ProgressView().controlSize(.small) } else { Icon(login.phase == "succeeded" ? .check : .info, size: 14, color: Palette.ink3) }

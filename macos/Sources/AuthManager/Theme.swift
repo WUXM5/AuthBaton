@@ -46,6 +46,8 @@ enum Palette {
     static let codexTile = dynamic(0xF1F2F8, 0x26283F)
     static let claude = dynamic(0xD9774F, 0xE38A66)
     static let claudeTile = dynamic(0xFBF1EC, 0x3A2A23)
+    static let antigravity = dynamic(0x2B7BE4, 0x76A9F5)
+    static let antigravityTile = dynamic(0xEEF4FD, 0x1F2A3D)
 
     private static func dynamic(_ light: UInt32, _ dark: UInt32, alpha: (CGFloat, CGFloat) = (1, 1)) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in

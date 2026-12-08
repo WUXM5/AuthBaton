@@ -293,6 +293,15 @@ final class ServiceController: ObservableObject {
             snapshot: snapshot))
     }
 
+    // Antigravity 桌面 (v0.43): account is the service's ID for an Antigravity account.
+    func antigravity(_ action: String, account: String? = nil, label: String? = nil, enabled: Bool? = nil, auto: Bool? = nil,
+                     hour: Int? = nil, ids: [String]? = nil, rule: AntigravityAccount.Rule? = nil, resetID: String? = nil,
+                     drag: Bool? = nil, confirm: Bool? = nil) async {
+        await accountOperation("accounts.antigravity", params: LoginParams(
+            label: label, confirm: confirm, enabled: enabled, reset_id: resetID, hour: hour, auto: auto, account: account, drag: drag,
+            antigravity_action: action, ids: ids, rule: rule))
+    }
+
     // Safe network switching. The password, when there is one, goes to the service once and never comes back.
     func network(_ action: String, phone: String? = nil, ssid: String? = nil, password: String? = nil) async {
         await accountOperation("accounts.network", params: LoginParams(network_action: action, phone: phone, ssid: ssid, password: password))
@@ -370,7 +379,9 @@ final class ServiceController: ObservableObject {
                     || directory?.claudeDesktop?.chromeSync?.busy == true
                     || directory?.claudeDesktop?.chromeSync?.state == "awaiting_login"
                     || (directory?.claudeDesktop?.chromeSync?.enabled == true && directory?.claudeDesktop?.chromeSync?.connected == false)
-                    || directory?.network?.switching == true ? .milliseconds(500)
+                    || directory?.network?.switching == true
+                    // An Antigravity sign-in brings its page, a switch its result.
+                    || directory?.antigravity?.operation?.running == true ? .milliseconds(500)
                     : directory?.network?.watching == true ? .seconds(1) : .seconds(2)
                 do { try await Task.sleep(for: interval) } catch { return }
                 await reloadAccounts()
