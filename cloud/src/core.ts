@@ -7,8 +7,10 @@ type Entry = { id: string; label: string; bundle: Bundle; identity: Identity; ve
 type Export = { device: string; operation: string; at: number };
 // An export abandoned after an hour, at the version the device was given.
 type Exported = { device: string; operation: string; version: number };
-type Device = { id: string; label: string; secret_hash: string; revoked: boolean; last_seen: number };
-type Pair = { id: string; code: string; label: string; proof: string; expires: number; approved: boolean; source: string; device?: Device; token?: string };
+// A device with role 'lease' is only ever given short-lived access: it can list accounts and lease one, nothing else.
+type Role = 'lease';
+type Device = { id: string; label: string; secret_hash: string; revoked: boolean; last_seen: number; role?: Role };
+type Pair = { id: string; code: string; label: string; proof: string; expires: number; approved: boolean; source: string; role?: Role; device?: Device; token?: string };
 export type State = { schema: 1; accounts: Entry[]; devices: Device[]; pairs: Pair[] };
 export interface Store { load(): Promise<State | null>; save(state: State): Promise<void>; }
 export interface Issuer { verify(bundle: Bundle): Promise<void>; refresh(bundle: Bundle): Promise<Bundle>; }
@@ -67,23 +69,25 @@ export class Authority {
       // filling the directory, and a refused request writes nothing.
       const proof = text(body.proof, 128); if (!/^[a-f0-9]{64}$/.test(proof)) throw new Fault('invalid_proof', 400);
       const label = text(body.label, 80);
+      // A device says at pairing what it is for; the owner sees it before approving, and it never changes.
+      if (body.role !== undefined && body.role !== 'lease') throw new Fault('invalid_role', 400);
       if (s.pairs.length >= 100 || s.pairs.filter(p => !p.approved && p.source === source).length >= 3) throw new Fault('pair_limit', 429);
-      const p: Pair = { id: crypto.randomUUID(), code: random().slice(0, 12).toUpperCase(), label, proof: await hash(proof), expires: now + 600, approved: false, source };
+      const p: Pair = { id: crypto.randomUUID(), code: random().slice(0, 12).toUpperCase(), label, proof: await hash(proof), expires: now + 600, approved: false, source, ...(body.role ? { role: body.role as Role } : {}) };
       s.pairs.push(p); await this.store.save(s); return { id: p.id, code: p.code, expires_at: p.expires };
     }
     if (action === 'pair.poll') {
       const p = s.pairs.find(p => p.id === body.id && p.proof === bearer);
       if (!p) throw new Fault('pair_expired', 401);
-      return p.approved ? { state: 'paired', device_id: p.device!.id, device_token: p.token } : { state: 'pending' };
+      return p.approved ? { state: 'paired', device_id: p.device!.id, device_token: p.token, role: p.device!.role ?? 'full' } : { state: 'pending' };
     }
-    if (action === 'admin.pairs' && admin) return { pairs: s.pairs.filter(p => !p.approved).map(p => ({ id: p.id, code: p.code, label: p.label, expires_at: p.expires, source: p.source, same_network: p.source === source })) };
+    if (action === 'admin.pairs' && admin) return { pairs: s.pairs.filter(p => !p.approved).map(p => ({ id: p.id, code: p.code, label: p.label, role: p.role ?? 'full', expires_at: p.expires, source: p.source, same_network: p.source === source })) };
     if (action === 'admin.approve' && admin) {
       const p = s.pairs.find(p => p.id === body.id && p.code === body.code);
       if (!p) throw new Fault('pair_expired');
-      if (!p.approved) { const token = random(); p.device = { id: crypto.randomUUID(), label: p.label, secret_hash: await hash(token), revoked: false, last_seen: now }; p.token = token; p.approved = true; s.devices.push(p.device); await this.store.save(s); }
+      if (!p.approved) { const token = random(); p.device = { id: crypto.randomUUID(), label: p.label, secret_hash: await hash(token), revoked: false, last_seen: now, ...(p.role ? { role: p.role } : {}) }; p.token = token; p.approved = true; s.devices.push(p.device); await this.store.save(s); }
       return { approved: true };
     }
-    if (action === 'admin.devices' && admin) return { devices: s.devices.map(d => ({ id: d.id, label: d.label, revoked: d.revoked, last_seen: d.last_seen })) };
+    if (action === 'admin.devices' && admin) return { devices: s.devices.map(d => ({ id: d.id, label: d.label, role: d.role ?? 'full', revoked: d.revoked, last_seen: d.last_seen })) };
     if (action === 'admin.revoke' && admin) { const d = s.devices.find(d => d.id === body.id); if (!d) throw new Fault('device_missing'); d.revoked = true; s.pairs = s.pairs.filter(p => p.device?.id !== d.id); await this.store.save(s); return { revoked: true }; }
     if (action === 'maintenance' && admin) {
       for (const a of s.accounts) {
@@ -108,6 +112,11 @@ export class Authority {
     }
     const device = s.devices.find(d => !d.revoked && d.secret_hash === bearer);
     if (!device) throw new Fault('device_unauthorized', 401);
+    if (device.role === 'lease') {
+      // Importing, taking back, removing and changing accounts stay with the owner's own devices.
+      if (action !== 'accounts' && action !== 'lease') throw new Fault('role_forbidden', 403);
+      if (action === 'accounts') return { accounts: s.accounts.map(safe) };
+    }
     if (action === 'accounts') return { accounts: s.accounts.map(a => ({ ...safe(a), used_by: usedBy(s, a, now) })), devices: s.devices.filter(d => !d.revoked).map(d => ({ id: d.id, label: d.label, last_seen: d.last_seen })) };
     if (action === 'import') {
       const operation = text(body.operation, 80); const bundle = body.bundle as Bundle; const id = identity(bundle);
@@ -170,9 +179,13 @@ export class Authority {
       if (a.state === 'verification_pending') await this.verifyRotated(s, a);
       if (a.state === 'uncertain' && a.automatic) await this.renew(s, a);
       if (a.state !== 'ready') throw new Fault(a.error || 'reauthorization_required');
-      if (action !== 'usage' && (a.identity.expires_at < now + 600 || (body.rejected_version !== undefined && body.rejected_version === a.version))) {
-        if (!a.automatic) throw new Fault('maintenance_disabled');
-        await this.renew(s, a);
+      // A device that hands the access on to work in progress asks for it to last longer (min_validity_s, an hour at
+      // most): the renewal then happens in this reply, not later in maintenance while that work still holds the old access.
+      const asked = typeof body.min_validity_s === 'number' && Number.isFinite(body.min_validity_s) ? body.min_validity_s : 0;
+      const refused = body.rejected_version !== undefined && body.rejected_version === a.version;
+      if (refused || a.identity.expires_at < now + Math.max(600, Math.min(asked, 3600))) {
+        if (a.automatic) await this.renew(s, a);
+        else if (refused || a.identity.expires_at < now + 600) throw new Fault('maintenance_disabled');
       }
       if (a.state !== 'ready' || a.identity.expires_at <= now + 60) throw new Fault(a.error || 'credential_expired');
     }

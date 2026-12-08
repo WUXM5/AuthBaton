@@ -6,6 +6,8 @@ An optional component: a Worker with a SQLite Durable Object in your own Cloudfl
 
 An account can also move back to one device: `/v1/export.begin` gives that device the full credential and stops cloud renewal, `/v1/export.commit` then deletes the account from the Worker, and `/v1/export.abort` (or an hour without a commit) returns it to cloud renewal. `/v1/accounts` lists the devices that used each account in the last 30 days, and `/v1/leave` lets a device unpair itself.
 
+A device can pair with the role `lease` (`/v1/pair.begin` with `"role": "lease"`). The admin page shows the role before you approve it. Such a device can only list accounts and lease short-lived access: it cannot import, take back, remove or change an account. Use it for a machine that only runs work with your accounts. `/v1/lease` accepts `min_validity_s` (3600 at most): when the access would not last that long, the account is renewed in that reply, so a device that hands the access on to work in progress has the new one before the old one stops working.
+
 ## Worker configuration
 
 | Name | Type | Description |

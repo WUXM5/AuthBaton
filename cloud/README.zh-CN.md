@@ -6,6 +6,8 @@
 
 账号也能转回某一台设备：`/v1/export.begin` 把完整凭据交给这台设备并停止云端续期，`/v1/export.commit` 随后从 Worker 删除该账号，`/v1/export.abort`（或一小时内没有提交）让它回到云端续期。`/v1/accounts` 列出每个账号最近 30 天用过它的设备，`/v1/leave` 让设备自行断开配对。
 
+设备配对时可以声明角色 `lease`（`/v1/pair.begin` 带 `"role": "lease"`），管理页在授权前显示这个角色。这样的设备只能列出账号、领取短期 access，不能导入、取回、移除或修改账号，适合只用你的账号跑任务的机器。`/v1/lease` 可带 `min_validity_s`（最多 3600）：access 撑不到这么久时，在这次回复里续期；把 access 再交给进行中任务的设备，会在旧 access 失效前拿到新的。
+
 ## Worker 配置
 
 | 名称 | 类型 | 说明 |

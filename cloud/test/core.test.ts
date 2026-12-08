@@ -847,3 +847,73 @@ test('nobody can remove an account while it is being taken back', async () => {
   await f.authority.run('export.abort', request, f.device.bearer);
   assert.deepEqual(await f.authority.run('remove', { id: f.id }, other.bearer), { removed: true });
 });
+
+async function pairLease(authority: Authority, suffix = 'c') {
+  const proof = suffix.repeat(64);
+  const pending = await authority.run('pair.begin', { proof, label: `synthetic-${suffix}`, role: 'lease' }, null);
+  await authority.run('admin.approve', { id: pending.id, code: pending.code }, null, true);
+  const response = await authority.run('pair.poll', { id: pending.id }, await hash(proof));
+  return { id: response.device_id as string, bearer: await hash(response.device_token), role: response.role as string };
+}
+
+test('pairing shows the owner the role a device asks for, and refuses an unknown one', async () => {
+  const authority = new Authority(new Memory(), new SyntheticIssuer());
+  await assert.rejects(authority.run('pair.begin', { proof: 'a'.repeat(64), label: 'Synthetic', role: 'admin' }, null), code('invalid_role'));
+  await authority.run('pair.begin', { proof: 'a'.repeat(64), label: 'Synthetic full' }, null);
+  await authority.run('pair.begin', { proof: 'b'.repeat(64), label: 'Synthetic lease', role: 'lease' }, null);
+  const { pairs } = await authority.run('admin.pairs', {}, null, true);
+  assert.deepEqual(pairs.map((p: any) => [p.label, p.role]), [['Synthetic full', 'full'], ['Synthetic lease', 'lease']]);
+  const full = await pair(authority, 'd');
+  assert.equal((await authority.run('pair.poll', { id: full.pending.id }, full.proofHash)).role, 'full');
+  assert.equal((await pairLease(authority)).role, 'lease');
+  const { devices } = await authority.run('admin.devices', {}, null, true);
+  assert.deepEqual(devices.map((d: any) => d.role), ['full', 'lease']);
+});
+
+test('a lease-only device lists accounts and leases one, and is refused everything else', async () => {
+  const { authority, id, commit } = await setup(); await commit();
+  const lease = await pairLease(authority);
+  const listed = await authority.run('accounts', {}, lease.bearer);
+  assert.deepEqual(Object.keys(listed), ['accounts']);
+  assert.equal(listed.accounts[0].id, id);
+  const leased = await authority.run('lease', { id }, lease.bearer);
+  assert.equal(leased.access_token, 'SYNTHETIC-access-1');
+  assert.equal(JSON.stringify(leased).includes('SYNTHETIC-refresh'), false);
+  const refused: [string, any][] = [
+    ['export.begin', { id, operation: 'synthetic-export' }], ['export.commit', { id, operation: 'synthetic-export' }],
+    ['export.abort', { id, operation: 'synthetic-export' }], ['remove', { id }], ['update', { id, automatic: false }],
+    ['check', { id }], ['usage', { id }], ['import', { operation: 'synthetic-other', label: 'Other', bundle: bundle('claude', 1, 'synthetic-other') }],
+    ['import.status', { operation: 'synthetic-import' }], ['import.abort', { operation: 'synthetic-import' }],
+    ['import.commit', { id, operation: 'synthetic-import' }],
+  ];
+  for (const [action, body] of refused) await assert.rejects(authority.run(action, body, lease.bearer), code('role_forbidden'), action);
+  assert.equal((await authority.run('accounts', {}, lease.bearer)).accounts[0].automatic, true);
+  // It can still unpair itself; after that it is given nothing.
+  assert.deepEqual(await authority.run('leave', {}, lease.bearer), { revoked: true });
+  await assert.rejects(authority.run('lease', { id }, lease.bearer), code('device_unauthorized'));
+});
+
+test('a lease asking for longer validity renews the account in that reply, an hour ahead at most', async () => {
+  const { authority, id, commit, device, issuer, advance } = await setup(); await commit();
+  const synthetic = issuer as SyntheticIssuer;
+  // An hour is left: neither 25 minutes nor a day (held to an hour) asks for more than there is.
+  assert.equal((await authority.run('lease', { id, min_validity_s: 1500 }, device.bearer)).version, 1);
+  assert.equal((await authority.run('lease', { id, min_validity_s: 86400 }, device.bearer)).version, 1);
+  advance(2200);
+  assert.equal((await authority.run('lease', { id }, device.bearer)).version, 1);
+  assert.equal(synthetic.refreshes, 0);
+  const renewed = await authority.run('lease', { id, min_validity_s: 1500 }, device.bearer);
+  assert.equal(renewed.version, 2);
+  assert.equal(renewed.access_token, 'SYNTHETIC-access-2');
+  assert.equal(synthetic.refreshes, 1);
+});
+
+test('with cloud renewal off, asking for longer validity still hands out an access that has ten minutes left', async () => {
+  const { authority, id, commit, device, issuer, advance } = await setup(); await commit();
+  await authority.run('update', { id, automatic: false }, device.bearer);
+  advance(2200);
+  assert.equal((await authority.run('lease', { id, min_validity_s: 1500 }, device.bearer)).version, 1);
+  advance(900);
+  await assert.rejects(authority.run('lease', { id, min_validity_s: 1500 }, device.bearer), code('maintenance_disabled'));
+  assert.equal((issuer as SyntheticIssuer).refreshes, 0);
+});
