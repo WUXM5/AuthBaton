@@ -715,8 +715,12 @@ fn a_card_is_used_by_hand_only_when_confirmed_and_listed() {
 fn a_warm_up_by_the_hour_starts_an_idle_window_once_with_the_cheapest_model() {
     let mut lab = Lab::new();
     let (nova, _) = lab.two_accounts();
-    // An idle five-hour window: no reset time.
-    lab.set_quota("nova@example.com", quota(1.0, None, 0.6, json!([])));
+    // An idle five-hour window: Google still sends a reset time, the reading's time plus five
+    // hours (seen 12-08).
+    lab.set_quota(
+        "nova@example.com",
+        quota(1.0, Some("2026-12-07T19:00:00Z"), 0.6, json!([])),
+    );
     lab.command("refresh", None, false).unwrap();
     lab.settle(NOW + 1);
     let hour = (0..24u8)

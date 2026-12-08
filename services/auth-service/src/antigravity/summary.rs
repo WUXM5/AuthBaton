@@ -2,7 +2,9 @@
 //! desktop's settings show): model groups, each with its windows (a week, often five hours too),
 //! and banked resets that put a group's windows back to full. Groups differ by plan: one account
 //! seen 12-07 had only a weekly Gemini window, another Gemini and "Claude and GPT", each with a
-//! week and five hours.
+//! week and five hours. A window that has not started (full) still comes with a reset time, but a
+//! rolling one, the time of reading plus the window's length (seen 12-08); it is dropped here, so
+//! a reset time always means the window is counting, as with Claude.
 use crate::platform::Result;
 use serde::Serialize;
 use serde_json::Value;
@@ -170,13 +172,16 @@ fn window(bucket: &Value) -> Option<Window> {
         .as_f64()
         .unwrap_or(0.0)
         .clamp(0.0, 1.0);
+    // Any use leaves a full window (one warm-up turn takes about 0.00003 of five hours).
+    let started = fraction < 1.0 - 1e-6;
     Some(Window {
         id,
         span,
         remaining: (fraction * 10000.0).round() / 100.0,
         resets_at: bucket["resetTime"]
             .as_str()
-            .and_then(crate::quota::iso_time),
+            .and_then(crate::quota::iso_time)
+            .filter(|_| started),
         disabled: bucket["disabled"].as_bool().unwrap_or(false),
     })
 }
@@ -282,6 +287,24 @@ mod tests {
         assert!(s.reset_helps(&s.resets[0], "3p"));
         assert!(!s.reset_helps(&s.resets[0], "gemini"));
         assert!(s.reset_helps(&s.resets[1], "gemini"));
+    }
+
+    #[test]
+    fn a_full_window_drops_its_rolling_reset_time() {
+        let read = |fraction: f64| {
+            parse(&json!({"groups":[{"displayName":"Gemini Models","buckets":[
+                {"bucketId":"gemini-5h","window":"5h","remainingFraction":fraction,"resetTime":"2026-12-07T19:00:00Z"}]}]}))
+            .unwrap()
+            .groups[0]
+                .windows[0]
+                .clone()
+        };
+        let idle = read(1.0);
+        assert_eq!((idle.remaining, idle.resets_at), (100.0, None));
+        // Just warmed: still 100.00 to two places, but counting.
+        let warmed = read(0.99996);
+        assert_eq!(warmed.remaining, 100.0);
+        assert!(warmed.resets_at.is_some());
     }
 
     #[test]
