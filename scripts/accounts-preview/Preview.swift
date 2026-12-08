@@ -63,6 +63,13 @@ import Vision
     func network(_ action: String, phone: String? = nil, ssid: String? = nil, password: String? = nil) async {
         await accountOperation("accounts.network", params: LoginParams(network_action: action, phone: phone, ssid: ssid, password: password))
     }
+    func antigravity(_ action: String, account: String? = nil, label: String? = nil, enabled: Bool? = nil, auto: Bool? = nil,
+                     hour: Int? = nil, ids: [String]? = nil, rule: AntigravityAccount.Rule? = nil, resetID: String? = nil,
+                     drag: Bool? = nil, confirm: Bool? = nil) async {
+        await accountOperation("accounts.antigravity", params: LoginParams(
+            label: label, confirm: confirm, enabled: enabled, reset_id: resetID, hour: hour, auto: auto, account: account, drag: drag,
+            antigravity_action: action, ids: ids, rule: rule))
+    }
     // Passive: keeps the service reading traffic. Not a request the checks count.
     func watchNetwork() async {}
     func clearAccountError() { accountError = nil; accountErrorID = nil }
@@ -509,6 +516,79 @@ enum Fixture {
                         ["at": now - 28 * 3600, "from": "Studio-5G", "to": "我的 iPhone", "result": "timeout", "message": "5 分钟没等到空闲，网络没动"]],
         ]
     }
+    // Antigravity 桌面 (v0.43), shaped like the Gemini neon 稿: nova in use with two groups, orbit next, vega's week
+    // at its line in Gemini with the five hours still counting (as 12-08's real test account) and spent in Claude/GPT
+    // (cards), sol on a weekly-only Gemini plan, lab refused by Google.
+    static func antigravity(_ data: inout [String: Any], _ variant: String, now: Double) {
+        func at(_ seconds: Double) -> Double { (now + seconds).rounded() }
+        func window(_ id: String, _ span: String, _ remaining: Double, _ resets: Double?, disabled: Bool = false) -> [String: Any] {
+            ["id": id, "span": span, "remaining": remaining, "resets_at": resets.map { at($0) } as Any, "disabled": disabled]
+        }
+        func gemini(five: Double?, week: Double, fiveIn: Double = 3.4 * 3600, weekIn: Double = 3.6 * 86400) -> [String: Any] {
+            var windows = [window("gemini-weekly", "week", week, weekIn)]
+            if let five { windows.insert(window("gemini-5h", "five", five, fiveIn), at: 0) }
+            return ["key": "gemini", "name": "Gemini Models", "models": ["Gemini 4 Neon", "Gemini 4 Hydrogen"], "windows": windows]
+        }
+        func thirdParty(five: Double, week: Double, fiveIn: Double = 2.9 * 3600, weekIn: Double = 2.3 * 86400, spent: Bool = false) -> [String: Any] {
+            ["key": "3p", "name": "Claude and GPT models", "models": ["Claude Opus 5.5", "GPT-6"],
+             "windows": [window("3p-5h", "five", five, spent ? nil : fiveIn, disabled: spent), window("3p-weekly", "week", week, weekIn)]]
+        }
+        func card(_ id: String, _ label: String, _ count: Int, _ expires: Double?, buckets: [String], ineligible: String? = nil) -> [String: Any] {
+            ["id": id, "label": label, "count": count, "expires_at": expires.map { at($0) } as Any, "claimable": ineligible == nil,
+             "ineligible": ineligible as Any, "buckets": buckets]
+        }
+        func account(_ id: String, _ email: String, current: Bool = false, groups: [[String: Any]]?, inUse: [String] = [], cards: [[String: Any]] = [],
+                     order: String = "switch_only", participate: Bool = true, needsLogin: Bool = false,
+                     warmup: [String: Any] = ["mode": "off", "hour": 9]) -> [String: Any] {
+            ["id": id, "email": email, "name": NSNull(), "label": email, "added_at": at(-9 * 86400), "current": current, "needs_login": needsLogin,
+             "rule": ["participate": participate, "order": order, "below": 2], "latch": NSNull(),
+             "quota": groups.map { ["checked_at": at(-120), "groups": $0, "resets": cards] } as Any,
+             "in_use": inUse, "quota_error": NSNull(), "warmup": warmup]
+        }
+        var accounts: [[String: Any]] = [
+            account("ag-nova", "nova@example.com", current: variant != "agunknown",
+                    groups: [gemini(five: 74, week: 62, fiveIn: 3.1 * 3600), thirdParty(five: 38, week: 26)], inUse: ["gemini", "3p"],
+                    cards: [card("weekly", "Weekly reset", 1, 26 * 60, buckets: ["gemini-weekly", "3p-weekly"]),
+                            card("group", "Model group reset", 2, 4.4 * 86400, buckets: ["3p-weekly"])],
+                    order: "reset_first",
+                    warmup: ["mode": "auto", "hour": 9, "next": at(2.6 * 3600), "explain": "按这台 Mac 的作息：一般 9:10 开工"]),
+            account("ag-orbit", "orbit@example.com", groups: [gemini(five: 96, week: 92), thirdParty(five: 90, week: 81)]),
+            account("ag-vega", "vega@example.com", groups: [gemini(five: 99, week: 1.5), thirdParty(five: 0, week: 0, weekIn: 1.4 * 86400, spent: true)],
+                    cards: [card("weekly", "Weekly reset", 2, 26 * 60, buckets: ["gemini-weekly", "3p-weekly"]),
+                            card("group", "Model group reset", 1, 4.6 * 86400, buckets: ["3p-weekly"]),
+                            card("admin", "Admin weekly reset", 1, 160 * 86400, buckets: [], ineligible: "只有套餐管理员能用")],
+                    order: "reset_first"),
+            account("ag-sol", "sol@example.com", groups: [gemini(five: nil, week: 67, weekIn: 5.2 * 86400)]),
+            account("ag-lab", "lab@example.com", groups: nil, needsLogin: true),
+        ]
+        if variant == "agempty" { accounts = [] }
+        let current: Any = variant == "agunknown" || variant == "agempty" ? NSNull() : "ag-nova"
+        var operation: Any = NSNull()
+        if variant == "aglogin" {
+            operation = ["kind": "login", "account": NSNull(), "running": true, "ok": NSNull(), "message": NSNull(),
+                         "login_url": "https://accounts.google.com/o/oauth2/v2/auth?synthetic=1"]
+        } else if variant == "agadded" {
+            operation = ["kind": "login", "account": "ag-orbit", "running": false, "ok": true, "message": "已添加 orbit@example.com", "login_url": NSNull()]
+        } else if variant == "agfailed" {
+            operation = ["kind": "switch", "account": "ag-orbit", "running": false, "ok": false,
+                         "message": "agy 正在运行：它会把旧登录写回，先退出 agy 再换号", "login_url": NSNull()]
+        }
+        data["antigravity"] = [
+            "looked": true, "installed": true, "desktop_running": variant != "agoff", "agy_running": variant == "agagy",
+            "signed_out": false, "unreadable": false, "current": current,
+            "unknown_login": variant == "agunknown" ? "dev@example.com" : NSNull() as Any,
+            "accounts": accounts,
+            "relay": ["enabled": true, "auto_order": true, "hold_until": NSNull(),
+                      "queue": accounts.filter { ($0["rule"] as! [String: Any])["participate"] as! Bool }.map { $0["id"]! },
+                      "next": variant == "agunknown" ? NSNull() as Any : "ag-orbit"],
+            "operation": operation,
+            "records": [["at": at(-40 * 60), "kind": "switch", "account": "ag-nova", "ok": true, "message": "已换上 nova@example.com"],
+                        ["at": at(-3 * 3600), "kind": "relay", "account": "ag-vega", "ok": true, "message": "Claude 与 GPT 模型周额度到见底线，换到 nova@example.com"],
+                        ["at": at(-26 * 3600), "kind": "warmup", "account": "ag-nova", "ok": true, "message": "已预热 Gemini 模型"]],
+            "busy": false, "notice": NSNull(),
+        ]
+    }
+
     static func directory(_ scenario: String) -> [String: Any] {
         var accounts: [[String: Any]] = [
             codex("synthetic-nova", "Codex · nova", "o***@example.invalid", plan: "pro", native: false, state: "healthy", used: 0, resetDays: 7,
@@ -556,6 +636,8 @@ enum Fixture {
             "network": network(now, "busy"),
         ]
         switch scenario {
+        case "antigravity", "agagy", "agunknown", "agoff", "agempty", "aglogin", "agadded", "agfailed":
+            antigravity(&data, scenario, now: now)
         case "external", "externalqueue", "externalinuse", "externalerror", "externalexpiring":
             inUse(&data, "inuse", now: now)
             external(&data, scenario, now: now)
@@ -3434,13 +3516,13 @@ extension NSWindow {
         select(.accounts)
         UserDefaults.standard.set("0.37.3", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.42.1", "记的版本更旧：开着的窗口弹出更新说明")
+        check.visible("已更新到 0.43.0", "记的版本更旧：开着的窗口弹出更新说明")
         // OCR reads 级 as 級 now and then.
         check.visible("从 0.37.3", "副标题写从哪版升级")
-        check.visible("不再自动换号", "列出这一版的条目")
+        check.visible("支持 Antigravity 桌面版", "列出这一版的条目")
         // OCR drops the 的 in 跳过的 now and then.
-        check.visible("12 个版本（0.42.0、0.41.4", "中间的版本收成一行")
-        check.expect(!Driver.visible("0.42.0 · 12月5日", wait: 0.3), "跳过的版本默认收着")
+        check.visible("13 个版本（0.42.1、0.42.0", "中间的版本收成一行")
+        check.expect(!Driver.visible("0.41.4 · 12月4日", wait: 0.3), "跳过的版本默认收着")
         Driver.press("展开")
         check.visible("0.42.0 · 12月5日", "展开后列出跳过的版本")
         check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3" && model.pending != nil, "弹出时还不算看过")
@@ -3449,36 +3531,36 @@ extension NSWindow {
         check.expect(model.shown == nil && model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3",
                      "没关掉就关了窗口：不算看过")
         model.windowAppeared()
-        check.visible("已更新到 0.42.1", "下次打开窗口再弹")
+        check.visible("已更新到 0.43.0", "下次打开窗口再弹")
         Driver.press("知道了")
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil, "「知道了」关掉")
-        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.42.1" && model.pending == nil, "关掉才记为看过")
+        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.43.0" && model.pending == nil, "关掉才记为看过")
         model.launch()
         check.expect(model.pending == nil && model.shown == nil, "同一版本再打开不弹")
-        UserDefaults.standard.set("0.42.0", forKey: ChangelogModel.seenKey)
+        UserDefaults.standard.set("0.42.1", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("从 0.42.0", "从上一版升级")
+        check.visible("从 0.42.1", "从上一版升级")
         check.expect(!Driver.visible("之前跳过", wait: 0.3), "没有跳过的版本时不写那一行")
         Driver.escape(main)
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.42.1", "Esc 关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.43.0", "Esc 关掉，记为看过")
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.42.1", "再升一次又弹")
+        check.visible("已更新到 0.43.0", "再升一次又弹")
         Driver.click(main, NSPoint(x: main.contentView!.bounds.width - 60, y: 60))
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.42.1", "点外面关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.43.0", "点外面关掉，记为看过")
         UserDefaults.standard.set("0.43.0", forKey: ChangelogModel.seenKey)
         model.launch()
         check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.43.0",
                      "降级不弹，也不改记下的版本")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: false)
-        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.42.1",
+        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.43.0",
                      "全新安装只记下版本、不弹")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: true)
-        check.visible("已更新到 0.42.1", "老用户第一次装上带更新说明的版本：当成升级弹出")
+        check.visible("已更新到 0.43.0", "老用户第一次装上带更新说明的版本：当成升级弹出")
         check.expect(!Driver.visible("从 0.", wait: 0.3), "副标题不写从哪版升级")
         Driver.press("知道了")
         // An update relaunching AuthBaton on its own: the window coming up with it does not count.
@@ -3524,12 +3606,12 @@ extension NSWindow {
         model.launch()
         var opened = 0
         var panel = open(MenuBarPanel(openWindow: { opened += 1 }), size: NSSize(width: 306, height: 700))
-        check.visible("已更新到 0.42.1", "面板里写已更新到哪版")
+        check.visible("已更新到 0.43.0", "面板里写已更新到哪版")
         Driver.press("看看变了什么")
         check.expect(opened == 1 && model.shown == .update(from: "0.37.3"), "点了打开主窗口并弹出更新说明")
         check.expect(model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3", "弹框还没关时不算看过")
         model.close()
-        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.42.1", "关掉弹框记为看过")
+        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.43.0", "关掉弹框记为看过")
         check.expect(!Driver.visible("看看变了什么", wait: 0.5), "面板里的提示消失")
         panel.orderOut(nil)
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
@@ -3547,12 +3629,12 @@ extension NSWindow {
     section(62, "侧栏左下角版本号（12-01 Gemini 稿）：淡灰写当前版本，点了打开全部更新记录，逐版写版本和日期；「关闭」关掉") {
         select(.accounts)
         // OCR reads the small v0 as VO.
-        check.visible(".42.1", "侧栏左下角写当前版本")
-        Driver.press(".42.1")
-        check.visible("0.42.1 · 12月7日", "打开全部更新记录，每一版写版本和日期")
+        check.visible(".43.0", "侧栏左下角写当前版本")
+        Driver.press(".43.0")
+        check.visible("0.43.0 · 12月8日", "打开全部更新记录，每一版写版本和日期")
         check.visible("0.42.0 · 12月5日", "上一版也在")
         Driver.press("关闭", .exact)
-        check.expect(!Driver.visible("0.42.1 · 12月7日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
+        check.expect(!Driver.visible("0.43.0 · 12月8日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
     }
     section(63, "无感换号插件要更新（12-02）：开着无感换号、装的插件比 App 带的旧时，Claude 页顶上一条醒目提示带「更新插件」，点了发 code_relay_install confirm:true；算一件要处理的事，菜单栏点名、指向 Claude 页；插件是新的就不提") {
         Fixture.load("coderelayupdate", into: state)
@@ -3625,6 +3707,65 @@ extension NSWindow {
         Driver.press("run-c@lab.example", .prefix)
         Driver.settle()
         check.expect(AppNavigation.shared.claudeDetail == nil, "点它的名字不开详情")
+    }
+    section(66, "Antigravity 桌面（12-07 Gemini neon 稿）：在用卡按模型组分栏，周额度用完的组写 5 小时不适用，缺组的号写明；队列行「换上」先确认再发带 confirm 的 switch，agy 在跑时点不了；见底的号「用重置卡」选卡后发 claim；自动接力开关先确认") {
+        main.setContentSize(NSSize(width: 1020, height: 1500))
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
+        // A row's button: level with the account's name in the queue (the leftmost of its names), right of it.
+        @MainActor func pressQueue(_ name: String, _ wanted: String) -> Bool {
+            guard let anchor = Driver.hits(name).min(by: { $0.rect.minX < $1.rect.minX }) else { return false }
+            let targets = Driver.hits(wanted, .exact).filter { $0.window == anchor.window && $0.rect.minX > anchor.rect.maxX && abs($0.rect.midY - anchor.rect.midY) < 30 }
+            guard let target = targets.min(by: { abs($0.rect.midY - anchor.rect.midY) < abs($1.rect.midY - anchor.rect.midY) }) else { return false }
+            Driver.click(target.window, target.center)
+            return true
+        }
+        Fixture.load("antigravity", into: state)
+        select(.antigravity)
+        check.visible("Gemini 模型", "在用卡按模型组分栏：Gemini 模型")
+        check.visible("Claude 与 GPT 模型", "在用卡按模型组分栏：Claude 与 GPT 模型")
+        check.visible("5 小时不适用", "周额度用完的组写 5 小时不适用")
+        check.expect(Driver.count("5 小时不适用") == 1, "周额度只是到见底线、5 小时还在计时的组不写 5 小时不适用")
+        check.visible("没有 Claude/GPT 额度", "缺组的号写明没有这组")
+        check.visible("需要重新登录", "登录失效的号在不参与抽屉里")
+        state.calls.removeAll()
+        check.expect(pressQueue("orbit@example.com", "换上"), "orbit 那一行有「换上」")
+        check.visible("确认换上", "换号先确认")
+        check.expect(check.lastCall("accounts.antigravity") == nil, "确认前什么都不发")
+        Driver.press("确认换上", .exact)
+        let switched = check.lastCall("accounts.antigravity") ?? ""
+        check.expect(switched.contains("\"antigravity_action\":\"switch\"") && switched.contains("\"ag-orbit\"") && switched.contains("\"confirm\":true"),
+                     "确认后发 switch，带账号和 confirm")
+        state.calls.removeAll()
+        check.expect(pressQueue("vega@example.com", "用重置卡"), "见底的 vega 给「用重置卡」")
+        check.visible("选一张重置卡", "用卡先选卡")
+        check.visible("暂不可用：只有套餐管理员能用", "不能用的卡写原因")
+        Driver.press("用 1 张重置卡", .exact)
+        let claimed = check.lastCall("accounts.antigravity") ?? ""
+        check.expect(claimed.contains("\"claim\"") && claimed.contains("\"ag-vega\"") && claimed.contains("\"reset_id\":\"weekly\"") && claimed.contains("\"confirm\":true"),
+                     "默认选最早到期的那种卡，发 claim")
+        state.calls.removeAll()
+        // OCR reads this small 自 as 目 now and then; the label is the line with 动接力 that is neither the title nor the drawer's.
+        let labels = Driver.hits("动接力").filter { !$0.text.contains("队列") && !$0.text.contains("参与") }
+        let relaySwitch = Driver.views(NSSwitch.self).first { view in
+            let rect = view.convert(view.bounds, to: nil)
+            return labels.contains { $0.window == view.window && abs(rect.midY - $0.rect.midY) < 14 && rect.minX > $0.rect.minX && rect.minX - $0.rect.minX < 120 }
+        }
+        if let toggle = relaySwitch {
+            Driver.click(toggle)
+            check.visible("关闭 Antigravity 自动接力？", "关自动接力先确认")
+            Driver.press("关闭", .exact)
+            let relay = check.lastCall("accounts.antigravity") ?? ""
+            check.expect(relay.contains("\"relay\"") && relay.contains("\"enabled\":false"), "确认后发 relay 关")
+        } else {
+            check.expect(false, "队列标题有自动接力开关")
+        }
+        print("  → agy 在跑")
+        Fixture.load("agagy", into: state)
+        select(.antigravity)
+        check.visible("agy 正在运行", "页头琥珀条说 agy 在跑")
+        state.calls.removeAll()
+        _ = pressQueue("orbit@example.com", "换上")
+        check.expect(!Driver.visible("确认换上", wait: 0.5), "agy 在跑时「换上」点不了")
     }
     main.orderOut(nil)
     UserDefaults.standard.removeObject(forKey: "dismissedExpiryReminders")
@@ -3725,7 +3866,7 @@ extension NSWindow {
 
 @main struct Preview {
     static func page(_ name: String) -> Page {
-        ["accounts": .accounts, "codex": .codex, "claude": .claude,
+        ["accounts": .accounts, "codex": .codex, "claude": .claude, "antigravity": .antigravity,
          "clients": .clients, "cloud": .cloud, "network": .network][name]!
     }
     @MainActor static func main() {
@@ -3793,6 +3934,30 @@ extension NSWindow {
             print("saved", NSTemporaryDirectory() + "accounts-preview-dump.png")
             exit(0)
         }
+        if args.count == 3 && args[1] == "agsheets" {
+            // Antigravity's sheets (v0.43), each in a window of its own and captured, light and dark.
+            app.setActivationPolicy(.accessory)
+            let state = ServiceController.shared
+            let output = URL(fileURLWithPath: args[2], isDirectory: true)
+            try! FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+            let sheets: [(String, String, AgSheet)] = [("antigravity", "switch", .switchTo("ag-orbit")), ("antigravity", "card", .card("ag-vega")),
+                                                       ("antigravity", "relay-on", .relay(true)), ("antigravity", "remove", .remove("ag-sol")),
+                                                       ("antigravity", "records", .records), ("aglogin", "login-waiting", .add),
+                                                       ("agadded", "login-added", .add), ("agagy", "switch-agy", .switchTo("ag-orbit"))]
+            for (scenario, name, item) in sheets {
+                Fixture.load(scenario, into: state)
+                for appearance in ["light", "dark"] {
+                    let (window, _) = makeWindow(AgSheetView(item: item, close: {}, present: { _ in }).fixedSize(), size: NSSize(width: 480, height: 600),
+                                                 appearance: appearance, chrome: false)
+                    window.setContentSize(window.contentView!.fittingSize)
+                    window.orderFrontRegardless()
+                    Driver.settle(0.6)
+                    try! capture(window).representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent("\(name)-\(appearance).png"))
+                    window.close()
+                }
+            }
+            exit(0)
+        }
         if args.count >= 3 && args[1] == "classes" {
             // Lists the AppKit views behind one page, to find controls OCR cannot read.
             app.setActivationPolicy(.accessory)
@@ -3855,7 +4020,8 @@ extension NSWindow {
             let output = URL(fileURLWithPath: args[4], isDirectory: true)
             try! FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
             let claude = state.directory!.accounts.first { $0.provider == "claude" }?.id
-            for (name, page, selection) in [("accounts", Page.accounts, nil), ("codex", .codex, nil), ("claude-home", .claude, nil), ("claude", .claude, claude)] {
+            for (name, page, selection) in [("accounts", Page.accounts, nil), ("codex", .codex, nil), ("claude-home", .claude, nil), ("claude", .claude, claude),
+                                            ("antigravity", .antigravity, nil)] {
                 AppNavigation.shared.show(page, select: selection)
                 let size = (ProcessInfo.processInfo.environment["DUMP_SIZE"] ?? "1020x660").split(separator: "x").compactMap { Double($0) }
                 _ = render(DashboardView(), size: NSSize(width: size[0], height: size[1]), appearance: "light", to: output.appendingPathComponent("live-\(name).png"))

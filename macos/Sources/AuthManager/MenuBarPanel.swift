@@ -30,6 +30,9 @@ struct MenuBarPanel: View {
                 ForEach(["codex", "claude"], id: \.self) { provider in
                     switchList(provider, directory: directory)
                 }
+                if let antigravity = directory.antigravity, !antigravity.accounts.isEmpty {
+                    AgMenuSwitchList(status: antigravity, expanded: $expanded, openWindow: openWindow)
+                }
                 if let desktop = directory.claudeDesktop, desktop.installed { claudeDesktop(desktop) }
                 if let network = directory.network, network.available { networkRow(network) }
             } else if service.isConnected {
@@ -109,20 +112,28 @@ struct MenuBarPanel: View {
 
     @ViewBuilder private func rings(_ directory: AccountDirectory) -> some View {
         let providers = ["codex", "claude"].filter { provider in directory.accounts.contains { $0.provider == provider } }
-        if providers.isEmpty {
+        // Antigravity (v0.43) joins once it has accounts; three across draw smaller rings.
+        let antigravity = directory.antigravity.flatMap { $0.accounts.isEmpty ? nil : $0 }
+        let count = providers.count + (antigravity == nil ? 0 : 1)
+        let shown = MenuBarShows.provider(shows, last: lastPage)
+        if count == 0 {
             Text("还没有账号；打开 AuthBaton 添加。").font(.system(size: 11)).foregroundStyle(Palette.ink3).padding(7)
         } else {
-            HStack(spacing: 9) {
+            HStack(spacing: count > 2 ? 7 : 9) {
                 ForEach(providers, id: \.self) { provider in
-                    ringCard(provider, current: directory.current(provider), shown: providers.count > 1 && provider == MenuBarShows.provider(shows, last: lastPage))
+                    ringCard(provider, current: directory.current(provider), shown: count > 1 && provider == shown, size: count > 2 ? 50 : 65)
+                }
+                if let antigravity {
+                    AgMenuRing(status: antigravity, shown: count > 1 && shown == "antigravity", size: count > 2 ? 50 : 65, openWindow: openWindow)
                 }
             }
         }
     }
 
     // shown: the tool whose number the menu bar carries, ringed and tagged.
-    private func ringCard(_ provider: String, current: ManagedAccount?, shown: Bool) -> some View {
+    private func ringCard(_ provider: String, current: ManagedAccount?, shown: Bool, size: CGFloat = 65) -> some View {
         let windows = Array((current?.primaryWindows ?? []).prefix(2))
+        let compact = size < 60
         return Button {
             AppNavigation.shared.show(provider == "codex" ? .codex : .claude)
             openWindow()
@@ -130,11 +141,12 @@ struct MenuBarPanel: View {
             VStack(spacing: 0) {
                 HStack(spacing: 5) {
                     Icon(.provider(provider), size: 12)
-                    Text(GlyphTile.name(provider)).font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink2)
+                    Text(compact && provider == "claude" ? "Claude" : GlyphTile.name(provider))
+                        .font(.system(size: compact ? 10 : 11, weight: .semibold)).foregroundStyle(Palette.ink2).lineLimit(1)
                     Spacer(minLength: 0)
-                    if shown { Pill("菜单栏", style: .brand, small: true).fixedSize().help("菜单栏显示的是它；右键菜单栏图标可以改") }
+                    if shown && !compact { Pill("菜单栏", style: .brand, small: true).fixedSize().help("菜单栏显示的是它；右键菜单栏图标可以改") }
                 }
-                Ring(values: windows.map(\.remaining), size: 65).padding(.top, 7)
+                Ring(values: windows.map(\.remaining), size: size).padding(.top, 7)
                 HStack(spacing: 5) {
                     if let current { Seal(current.displayName, style: current.external != nil ? .external : .inUse, size: 15) }
                     Text(accountName: current?.displayName ?? "没有在用的账号").font(.system(size: 11, weight: .semibold)).lineLimit(1)

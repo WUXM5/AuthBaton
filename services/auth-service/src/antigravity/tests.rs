@@ -1,0 +1,892 @@
+//! The runtime against a fake Antigravity: an in-memory keychain and Vault, a desktop language
+//! server and private ones that answer as whoever they were given. Synthetic values only.
+use super::*;
+use std::sync::atomic::AtomicU16;
+
+const DESKTOP: u16 = 1;
+
+#[derive(Default)]
+struct Fake {
+    keychain: Mutex<Option<Vec<u8>>>,
+    vault: Mutex<HashMap<String, Value>>,
+    desktop: AtomicBool,
+    agy: AtomicBool,
+    /// Each private server's token file, by port.
+    files: Mutex<HashMap<u16, Option<Value>>>,
+    /// Who each server answers as, by port.
+    active: Mutex<HashMap<u16, String>>,
+    /// Each account's quota summary, by email.
+    quotas: Mutex<HashMap<String, Value>>,
+    expired: Mutex<HashSet<String>>,
+    calls: Mutex<Vec<(u16, String, Value)>>,
+    next_port: AtomicU16,
+    login_as: Mutex<Option<Value>>,
+    cancelled: AtomicBool,
+    claim_failures: Mutex<u32>,
+}
+
+struct FakeSystem(Arc<Fake>);
+struct FakeServer {
+    fake: Arc<Fake>,
+    port: u16,
+}
+
+fn credential(email: &str, refresh: &str) -> Value {
+    json!({"token":{"access_token":"ya29.synthetic","token_type":"Bearer","refresh_token":refresh,
+        "expiry":"2026-12-07T20:00:12+08:00","expires_in":3599},"auth_method":"consumer",
+        "id_token_email":email,"writer_id":"w"})
+}
+
+fn quota(
+    gemini_five: f64,
+    gemini_five_resets: Option<&str>,
+    gemini_week: f64,
+    resets: Value,
+) -> Value {
+    let mut five = json!({"bucketId":"gemini-5h","window":"5h","remainingFraction":gemini_five});
+    if let Some(at) = gemini_five_resets {
+        five["resetTime"] = json!(at);
+    }
+    json!({"response":{"groups":[
+        {"displayName":"Gemini Models","description":"Models within this group: Gemini 4 Neon",
+         "buckets":[{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":gemini_week,"resetTime":"2026-12-12T23:47:37Z"}, five]}],
+        "bankedResets": resets}})
+}
+
+impl Fake {
+    fn call(&self, port: u16, method: &str, body: &Value) -> Result<Value> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((port, method.into(), body.clone()));
+        match method {
+            "HasAuthToken" => {
+                let given = if port == DESKTOP {
+                    self.keychain
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .and_then(|raw| login::decode(raw).ok())
+                } else {
+                    let mut files = self.files.lock().unwrap();
+                    let file = files.get_mut(&port).and_then(|f| f.as_mut());
+                    // A private server renews the access token it was given.
+                    if let Some(file) = file {
+                        file["token"]["access_token"] = json!("ya29.renewed");
+                    }
+                    files.get(&port).cloned().flatten()
+                };
+                if let Some(email) = given.as_ref().and_then(login::email) {
+                    self.active.lock().unwrap().insert(port, email);
+                }
+                Ok(json!({}))
+            }
+            "GetUserStatus" => {
+                let email = self.answers_as(port).ok_or(EXPIRED)?;
+                if self.expired.lock().unwrap().contains(&email) {
+                    return Err(EXPIRED);
+                }
+                Ok(
+                    json!({"userStatus":{"email":email,"cascadeModelConfigData":{"clientModelConfigs":[
+                    {"label":"Gemini 4 Neon (High)","modelOrAlias":{"model":"MODEL_PLACEHOLDER_M1"}},
+                    {"label":"Gemini 4 Neon (Low)","modelOrAlias":{"model":"MODEL_PLACEHOLDER_M2"}},
+                    {"label":"Claude Opus 5.5","modelOrAlias":{"model":"MODEL_PLACEHOLDER_M3"}}]}}}),
+                )
+            }
+            "RetrieveUserQuotaSummary" => {
+                let email = self.answers_as(port).ok_or(EXPIRED)?;
+                if self.expired.lock().unwrap().contains(&email) {
+                    return Err(EXPIRED);
+                }
+                self.quotas
+                    .lock()
+                    .unwrap()
+                    .get(&email)
+                    .cloned()
+                    .ok_or("Antigravity 语言服务报错")
+            }
+            "ClaimBankedQuotaReset" => {
+                let mut failures = self.claim_failures.lock().unwrap();
+                if *failures > 0 {
+                    *failures -= 1;
+                    return Err("Antigravity 服务暂时不可用");
+                }
+                let email = self
+                    .active
+                    .lock()
+                    .unwrap()
+                    .get(&port)
+                    .cloned()
+                    .ok_or(EXPIRED)?;
+                let summary = quota(1.0, None, 1.0, json!([]));
+                self.quotas.lock().unwrap().insert(email, summary.clone());
+                Ok(json!({"response":{"quotaSummary": summary["response"]}}))
+            }
+            "Login" => {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    if self.cancelled.load(Ordering::Acquire) {
+                        return Err("Antigravity 语言服务报错");
+                    }
+                    if let Some(signed) = self.login_as.lock().unwrap().clone() {
+                        self.files.lock().unwrap().insert(port, Some(signed));
+                        return Ok(json!({}));
+                    }
+                    if Instant::now() >= deadline {
+                        return Err("Antigravity 语言服务没有按时回应");
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            "GetLoginSession" => Ok(
+                json!({"active":true,"authUrl":"https://accounts.google.com/o/oauth2/auth?state=s","mode":"LOGIN_SESSION_MODE_LOOPBACK"}),
+            ),
+            "CancelLogin" => {
+                self.cancelled.store(true, Ordering::Release);
+                Ok(json!({}))
+            }
+            _ => Err("Antigravity 接口名无效"),
+        }
+    }
+    /// The desktop starts as whoever the keychain held.
+    fn answers_as(&self, port: u16) -> Option<String> {
+        let mut active = self.active.lock().unwrap();
+        if port == DESKTOP && !active.contains_key(&port) {
+            active.insert(port, self.signed_in()?);
+        }
+        active.get(&port).cloned()
+    }
+    fn methods(&self, port: Option<u16>, method: &str) -> Vec<Value> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, m, _)| m == method && port.is_none_or(|port| port == *p))
+            .map(|(_, _, body)| body.clone())
+            .collect()
+    }
+    fn signed_in(&self) -> Option<String> {
+        login::email(&login::decode(self.keychain.lock().unwrap().as_ref()?).ok()?)
+    }
+}
+
+impl System for FakeSystem {
+    fn read_login(&self) -> Result<Option<Vec<u8>>> {
+        Ok(self.0.keychain.lock().unwrap().clone())
+    }
+    fn write_login(&self, raw: &[u8]) -> Result<()> {
+        *self.0.keychain.lock().unwrap() = Some(raw.to_vec());
+        Ok(())
+    }
+    fn vault_read(&self, key: &str) -> Result<Option<Value>> {
+        Ok(self.0.vault.lock().unwrap().get(key).cloned())
+    }
+    fn vault_write(&self, key: &str, value: &Value) -> Result<()> {
+        self.0
+            .vault
+            .lock()
+            .unwrap()
+            .insert(key.into(), value.clone());
+        Ok(())
+    }
+    fn vault_delete(&self, key: &str) -> Result<()> {
+        self.0.vault.lock().unwrap().remove(key);
+        Ok(())
+    }
+    fn installed(&self) -> bool {
+        true
+    }
+    fn agy_running(&self) -> bool {
+        self.0.agy.load(Ordering::Acquire)
+    }
+    fn desktop(&self) -> Option<Endpoint> {
+        self.0.desktop.load(Ordering::Acquire).then(|| Endpoint {
+            port: DESKTOP,
+            csrf: "c".into(),
+        })
+    }
+    fn call(&self, at: &Endpoint, method: &str, body: &Value, _: Duration) -> Result<Value> {
+        self.0.call(at.port, method, body)
+    }
+    fn isolate(&self, credential: Option<&Value>) -> Result<Box<dyn Isolated>> {
+        let port = 100 + self.0.next_port.fetch_add(1, Ordering::AcqRel);
+        self.0
+            .files
+            .lock()
+            .unwrap()
+            .insert(port, credential.cloned());
+        Ok(Box::new(FakeServer {
+            fake: self.0.clone(),
+            port,
+        }))
+    }
+}
+
+impl Isolated for FakeServer {
+    fn endpoint(&self) -> Endpoint {
+        Endpoint {
+            port: self.port,
+            csrf: "c".into(),
+        }
+    }
+    fn put(&mut self, credential: &Value) -> Result<()> {
+        self.fake
+            .files
+            .lock()
+            .unwrap()
+            .insert(self.port, Some(credential.clone()));
+        Ok(())
+    }
+    fn saved(&self) -> Result<Option<Value>> {
+        Ok(self
+            .fake
+            .files
+            .lock()
+            .unwrap()
+            .get(&self.port)
+            .cloned()
+            .flatten())
+    }
+    fn converse(&self, model: &str, prompt: &str) -> Result<()> {
+        self.fake.calls.lock().unwrap().push((
+            self.port,
+            "converse".into(),
+            json!({"model": model, "prompt": prompt}),
+        ));
+        let email = self
+            .fake
+            .active
+            .lock()
+            .unwrap()
+            .get(&self.port)
+            .cloned()
+            .ok_or(EXPIRED)?;
+        // The window starts counting.
+        if let Some(q) = self.fake.quotas.lock().unwrap().get_mut(&email) {
+            q["response"]["groups"][0]["buckets"][1]["remainingFraction"] = json!(0.999);
+            q["response"]["groups"][0]["buckets"][1]["resetTime"] = json!("2026-12-08T03:00:00Z");
+        }
+        Ok(())
+    }
+}
+
+struct Lab {
+    fake: Arc<Fake>,
+    runtime: Runtime,
+    root: PathBuf,
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        self.runtime.stop();
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// 2026-12-07 22:00 at UTC+8.
+const NOW: u64 = 1_796_652_000;
+
+impl Lab {
+    fn new() -> Lab {
+        let root =
+            std::env::temp_dir().join(format!("ag-runtime-{}", platform::random_id().unwrap()));
+        platform::private_dir(&root).unwrap();
+        let fake = Arc::new(Fake::default());
+        fake.desktop.store(true, Ordering::Release);
+        let runtime = Runtime::with(&root, Box::new(FakeSystem(fake.clone())));
+        Lab {
+            fake,
+            runtime,
+            root,
+        }
+    }
+    /// Ticks at `now` until nothing runs and nothing more is planned.
+    fn settle(&mut self, now: u64) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            self.runtime.tick(now, habits);
+            std::thread::sleep(Duration::from_millis(5));
+            let idle = self
+                .runtime
+                .look
+                .as_ref()
+                .is_none_or(JoinHandle::is_finished)
+                && self
+                    .runtime
+                    .work
+                    .as_ref()
+                    .is_none_or(JoinHandle::is_finished)
+                && self
+                    .runtime
+                    .login
+                    .as_ref()
+                    .is_none_or(JoinHandle::is_finished);
+            if idle {
+                self.runtime.tick(now, habits);
+                if self.runtime.work.is_none()
+                    && self.runtime.look.is_none()
+                    && self.runtime.pending.is_none()
+                {
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "the runtime never settled");
+        }
+    }
+    fn command(&mut self, action: &str, account: Option<&str>, confirm: bool) -> Result<()> {
+        self.runtime.command(
+            Command {
+                action,
+                account,
+                label: None,
+                enabled: None,
+                auto: None,
+                hour: None,
+                ids: None,
+                rule: None,
+                reset_id: None,
+                drag: false,
+                confirm,
+            },
+            NOW,
+        )
+    }
+    fn snapshot(&self, now: u64) -> Value {
+        self.runtime.snapshot(now)
+    }
+    fn id(&self, email: &str) -> String {
+        self.snapshot(NOW)["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["email"] == email)
+            .unwrap_or_else(|| panic!("no account {email}"))["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+    fn sign_in(&self, email: &str, refresh: &str) {
+        *self.fake.keychain.lock().unwrap() = Some(
+            login::encode(&credential(email, refresh))
+                .unwrap()
+                .into_bytes(),
+        );
+    }
+    fn set_quota(&self, email: &str, value: Value) {
+        self.fake.quotas.lock().unwrap().insert(email.into(), value);
+    }
+    /// Imports nova (signed in) and adds orbit through a sign-in.
+    fn two_accounts(&mut self) -> (String, String) {
+        self.sign_in("nova@example.com", "1//nova");
+        self.set_quota(
+            "nova@example.com",
+            quota(0.8, Some("2026-12-07T16:00:00Z"), 0.6, json!([])),
+        );
+        self.set_quota(
+            "orbit@example.com",
+            quota(0.9, Some("2026-12-07T16:00:00Z"), 0.9, json!([])),
+        );
+        self.settle(NOW);
+        self.command("import", None, false).unwrap();
+        self.settle(NOW);
+        *self.fake.login_as.lock().unwrap() = Some(credential("orbit@example.com", "1//orbit"));
+        self.command("login", None, false).unwrap();
+        self.settle(NOW);
+        (self.id("nova@example.com"), self.id("orbit@example.com"))
+    }
+    fn rule(&mut self, id: &str, participate: bool, order: Order, below: u8) {
+        self.runtime
+            .command(
+                Command {
+                    action: "rule",
+                    account: Some(id),
+                    label: None,
+                    enabled: None,
+                    auto: None,
+                    hour: None,
+                    ids: None,
+                    rule: Some(RuleInput {
+                        participate,
+                        order,
+                        below,
+                    }),
+                    reset_id: None,
+                    drag: false,
+                    confirm: true,
+                },
+                NOW,
+            )
+            .unwrap();
+    }
+    fn relay(&mut self, on: bool) {
+        self.runtime
+            .command(
+                Command {
+                    action: "relay",
+                    account: None,
+                    label: None,
+                    enabled: Some(on),
+                    auto: None,
+                    hour: None,
+                    ids: None,
+                    rule: None,
+                    reset_id: None,
+                    drag: false,
+                    confirm: true,
+                },
+                NOW,
+            )
+            .unwrap();
+    }
+}
+
+fn habits() -> Habits {
+    habit::learn(&habit::Activity::default(), habit::day_of(NOW).0)
+}
+
+#[test]
+fn importing_and_signing_in_add_accounts_with_their_sign_ins_in_the_vault() {
+    let mut lab = Lab::new();
+    let (nova, orbit) = lab.two_accounts();
+    let snapshot = lab.snapshot(NOW);
+    assert_eq!(snapshot["current"], nova);
+    assert_eq!(snapshot["accounts"].as_array().unwrap().len(), 2);
+    // The finished sign-in names the account it added, so the window can offer to rename it.
+    assert_eq!(snapshot["operation"]["kind"], "login");
+    assert_eq!(snapshot["operation"]["account"], orbit);
+    let vault = lab.fake.vault.lock().unwrap().clone();
+    assert_eq!(
+        login::email(&vault[&store::vault_key(&nova)]).as_deref(),
+        Some("nova@example.com")
+    );
+    assert_eq!(
+        login::email(&vault[&store::vault_key(&orbit)]).as_deref(),
+        Some("orbit@example.com")
+    );
+    // The login page went to the window, and the sign-in landed in a private server, not the keychain.
+    assert!(!lab.fake.methods(None, "GetLoginSession").is_empty());
+    assert_eq!(lab.fake.signed_in().as_deref(), Some("nova@example.com"));
+    // Nothing in the snapshot is a credential.
+    let text = snapshot.to_string();
+    assert!(!text.contains("1//") && !text.contains("ya29"));
+}
+
+#[test]
+fn a_switch_keeps_the_old_sign_in_writes_the_new_one_and_tells_the_desktop() {
+    let mut lab = Lab::new();
+    let (nova, orbit) = lab.two_accounts();
+    assert!(
+        lab.command("switch", Some(&orbit), false).is_err(),
+        "a switch is confirmed"
+    );
+    // The desktop renewed nova's access token since: the switch keeps that copy.
+    let mut renewed = credential("nova@example.com", "1//nova");
+    renewed["token"]["access_token"] = json!("ya29.desktop");
+    *lab.fake.keychain.lock().unwrap() = Some(login::encode(&renewed).unwrap().into_bytes());
+    lab.command("switch", Some(&orbit), true).unwrap();
+    lab.settle(NOW);
+    assert_eq!(lab.fake.signed_in().as_deref(), Some("orbit@example.com"));
+    assert!(!lab.fake.methods(Some(DESKTOP), "HasAuthToken").is_empty());
+    // The stale copy was replaced (by the desktop's, then a private server's renewal).
+    let kept = lab.fake.vault.lock().unwrap()[&store::vault_key(&nova)].clone();
+    assert_ne!(kept["token"]["access_token"], "ya29.synthetic");
+    assert_eq!(kept["token"]["refresh_token"], "1//nova");
+    let snapshot = lab.snapshot(NOW);
+    assert_eq!(snapshot["current"], orbit);
+    assert_eq!(snapshot["operation"]["ok"], true);
+    assert_eq!(snapshot["records"][0]["kind"], "switch");
+}
+
+#[test]
+fn no_switch_while_agy_runs() {
+    let mut lab = Lab::new();
+    let (_, orbit) = lab.two_accounts();
+    lab.fake.agy.store(true, Ordering::Release);
+    lab.command("switch", Some(&orbit), true).unwrap();
+    lab.settle(NOW);
+    assert_eq!(lab.fake.signed_in().as_deref(), Some("nova@example.com"));
+    assert_eq!(lab.snapshot(NOW)["operation"]["ok"], false);
+    assert_eq!(lab.snapshot(NOW)["operation"]["message"], AGY);
+}
+
+#[test]
+fn a_sign_in_nobody_saved_becomes_an_account_before_it_is_replaced() {
+    let mut lab = Lab::new();
+    let (_, orbit) = lab.two_accounts();
+    lab.sign_in("vega@example.com", "1//vega");
+    lab.settle(NOW + 20);
+    assert_eq!(lab.snapshot(NOW + 20)["unknown_login"], "vega@example.com");
+    lab.command("switch", Some(&orbit), true).unwrap();
+    lab.settle(NOW + 20);
+    let vega = lab.id("vega@example.com");
+    assert_eq!(
+        login::email(&lab.fake.vault.lock().unwrap()[&store::vault_key(&vega)]).as_deref(),
+        Some("vega@example.com")
+    );
+    assert_eq!(lab.fake.signed_in().as_deref(), Some("orbit@example.com"));
+}
+
+#[test]
+fn quota_comes_from_the_desktop_for_the_signed_in_account_and_a_private_server_for_others() {
+    let mut lab = Lab::new();
+    let (nova, orbit) = lab.two_accounts();
+    lab.command("refresh", None, false).unwrap();
+    lab.settle(NOW + 1);
+    let snapshot = lab.snapshot(NOW + 1);
+    let accounts = snapshot["accounts"].as_array().unwrap();
+    let week = |id: &str| {
+        accounts.iter().find(|a| a["id"] == id).unwrap()["quota"]["groups"][0]["windows"][0]["remaining"].as_f64()
+    };
+    assert_eq!(week(&nova), Some(60.0));
+    assert_eq!(week(&orbit), Some(90.0));
+    assert!(
+        !lab.fake
+            .methods(Some(DESKTOP), "RetrieveUserQuotaSummary")
+            .is_empty()
+    );
+    // orbit's renewed access token, from the private server, is kept.
+    assert_eq!(
+        lab.fake.vault.lock().unwrap()[&store::vault_key(&orbit)]["token"]["access_token"],
+        "ya29.renewed"
+    );
+    assert_eq!(
+        lab.fake.vault.lock().unwrap()[&store::vault_key(&orbit)]["token"]["refresh_token"],
+        "1//orbit"
+    );
+}
+
+#[test]
+fn an_account_google_refuses_needs_signing_in_again_and_cannot_be_switched_to() {
+    let mut lab = Lab::new();
+    let (_, orbit) = lab.two_accounts();
+    lab.fake
+        .expired
+        .lock()
+        .unwrap()
+        .insert("orbit@example.com".into());
+    lab.command("refresh", Some(&orbit), false).unwrap();
+    lab.settle(NOW + 1);
+    let snapshot = lab.snapshot(NOW + 1);
+    let row = snapshot["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == orbit)
+        .unwrap()
+        .clone();
+    assert_eq!(row["needs_login"], true);
+    assert!(lab.command("switch", Some(&orbit), true).is_err());
+    // Signing in again clears it.
+    lab.fake.expired.lock().unwrap().clear();
+    *lab.fake.login_as.lock().unwrap() = Some(credential("orbit@example.com", "1//orbit2"));
+    lab.command("login", None, false).unwrap();
+    lab.settle(NOW + 2);
+    let snapshot = lab.snapshot(NOW + 2);
+    let row = snapshot["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == orbit)
+        .unwrap()
+        .clone();
+    assert_eq!(row["needs_login"], false);
+}
+
+#[test]
+fn the_relay_switches_away_from_a_group_in_use_that_reached_its_line() {
+    let mut lab = Lab::new();
+    let (nova, orbit) = lab.two_accounts();
+    lab.rule(&nova, true, Order::SwitchFirst, 5);
+    lab.rule(&orbit, true, Order::SwitchFirst, 5);
+    lab.relay(true);
+    lab.command("refresh", None, false).unwrap();
+    lab.settle(NOW + 1);
+    assert_eq!(
+        lab.fake.signed_in().as_deref(),
+        Some("nova@example.com"),
+        "not used yet: no switch"
+    );
+    // nova's Gemini goes down to the line.
+    lab.set_quota(
+        "nova@example.com",
+        quota(0.03, Some("2026-12-07T16:00:00Z"), 0.5, json!([])),
+    );
+    lab.command("refresh", None, false).unwrap();
+    lab.settle(NOW + 60);
+    assert_eq!(lab.fake.signed_in().as_deref(), Some("orbit@example.com"));
+    let snapshot = lab.snapshot(NOW + 60);
+    assert_eq!(snapshot["current"], orbit);
+    assert_eq!(snapshot["records"][0]["kind"], "relay");
+    let row = snapshot["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == nova)
+        .unwrap()
+        .clone();
+    assert_eq!(row["latch"], "switched");
+}
+
+#[test]
+fn the_relay_uses_a_card_first_once_and_with_one_request_id_across_retries() {
+    let mut lab = Lab::new();
+    let (nova, orbit) = lab.two_accounts();
+    lab.rule(&nova, true, Order::ResetFirst, 5);
+    lab.rule(&orbit, true, Order::ResetFirst, 5);
+    lab.relay(true);
+    let card = json!([{"resetId":"r-1","displayLabel":"Weekly reset","remainingCount":1,"claimable":true}]);
+    lab.set_quota(
+        "nova@example.com",
+        quota(0.8, Some("2026-12-07T16:00:00Z"), 0.6, card.clone()),
+    );
+    lab.command("refresh", None, false).unwrap();
+    lab.settle(NOW + 1);
+    lab.set_quota(
+        "nova@example.com",
+        quota(0.02, Some("2026-12-07T16:00:00Z"), 0.5, card),
+    );
+    *lab.fake.claim_failures.lock().unwrap() = 1;
+    lab.command("refresh", None, false).unwrap();
+    lab.settle(NOW + 60);
+    // The first send's outcome is unknown: it is kept and sent again later with the same ID.
+    assert_eq!(lab.fake.methods(None, "ClaimBankedQuotaReset").len(), 1);
+    lab.settle(NOW + 60 + QUOTA_RETRY);
+    let sends = lab.fake.methods(None, "ClaimBankedQuotaReset");
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[0]["requestId"], sends[1]["requestId"]);
+    assert_eq!(sends[0]["resetId"], "r-1");
+    let snapshot = lab.snapshot(NOW + 60 + QUOTA_RETRY);
+    assert_eq!(snapshot["current"], nova, "the card helped: no switch");
+    let row = snapshot["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == nova)
+        .unwrap()
+        .clone();
+    // Back to full: the episode is over, and the next low one may use a card again.
+    assert_eq!(row["latch"], Value::Null);
+    assert_eq!(row["quota"]["groups"][0]["windows"][0]["remaining"], 100.0);
+    assert_eq!(snapshot["records"][0]["kind"], "reset");
+}
+
+#[test]
+fn a_card_is_used_by_hand_only_when_confirmed_and_listed() {
+    let mut lab = Lab::new();
+    let (nova, _) = lab.two_accounts();
+    lab.set_quota(
+        "nova@example.com",
+        quota(
+            0.5,
+            Some("2026-12-07T16:00:00Z"),
+            0.5,
+            json!([{"resetId":"r-9","remainingCount":1,"claimable":true}]),
+        ),
+    );
+    lab.command("refresh", Some(&nova), false).unwrap();
+    lab.settle(NOW + 1);
+    let claim = |lab: &mut Lab, reset: &str, confirm: bool| {
+        lab.runtime.command(
+            Command {
+                action: "claim",
+                account: Some(&nova),
+                label: None,
+                enabled: None,
+                auto: None,
+                hour: None,
+                ids: None,
+                rule: None,
+                reset_id: Some(reset),
+                drag: false,
+                confirm,
+            },
+            NOW + 1,
+        )
+    };
+    assert!(claim(&mut lab, "r-9", false).is_err());
+    assert!(claim(&mut lab, "r-other", true).is_err());
+    claim(&mut lab, "r-9", true).unwrap();
+    lab.settle(NOW + 2);
+    assert_eq!(lab.fake.methods(None, "ClaimBankedQuotaReset").len(), 1);
+    assert_eq!(lab.snapshot(NOW + 2)["operation"]["ok"], true);
+}
+
+#[test]
+fn a_warm_up_by_the_hour_starts_an_idle_window_once_with_the_cheapest_model() {
+    let mut lab = Lab::new();
+    let (nova, _) = lab.two_accounts();
+    // An idle five-hour window: Google still sends a reset time, the reading's time plus five
+    // hours (seen 12-08).
+    lab.set_quota(
+        "nova@example.com",
+        quota(1.0, Some("2026-12-07T19:00:00Z"), 0.6, json!([])),
+    );
+    lab.command("refresh", None, false).unwrap();
+    lab.settle(NOW + 1);
+    let hour = (0..24u8)
+        .find(|h| crate::warmup::slot(*h, NOW + 2).is_some_and(|s| NOW + 2 - s < 3600))
+        .unwrap();
+    lab.runtime
+        .command(
+            Command {
+                action: "warmup",
+                account: Some(&nova),
+                label: None,
+                enabled: Some(true),
+                auto: Some(false),
+                hour: Some(hour),
+                ids: None,
+                rule: None,
+                reset_id: None,
+                drag: false,
+                confirm: false,
+            },
+            NOW + 2,
+        )
+        .unwrap();
+    lab.settle(NOW + 2);
+    let sent = lab.fake.methods(None, "converse");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["model"], "MODEL_PLACEHOLDER_M2");
+    let snapshot = lab.snapshot(NOW + 2);
+    let row = snapshot["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == nova)
+        .unwrap()
+        .clone();
+    assert_eq!(row["warmup"]["last"]["ok"], true);
+    assert_eq!(snapshot["records"][0]["kind"], "warmup");
+    // The window runs now: nothing more until it ends.
+    lab.settle(NOW + 400);
+    assert_eq!(lab.fake.methods(None, "converse").len(), 1);
+}
+
+#[test]
+fn warm_ups_skip_a_week_at_its_line() {
+    let mut lab = Lab::new();
+    let (nova, _) = lab.two_accounts();
+    lab.rule(&nova, false, Order::ResetFirst, 10);
+    lab.set_quota("nova@example.com", quota(1.0, None, 0.05, json!([])));
+    lab.command("refresh", None, false).unwrap();
+    lab.settle(NOW + 1);
+    let hour = (0..24u8)
+        .find(|h| crate::warmup::slot(*h, NOW + 2).is_some_and(|s| NOW + 2 - s < 3600))
+        .unwrap();
+    lab.runtime
+        .command(
+            Command {
+                action: "warmup",
+                account: Some(&nova),
+                label: None,
+                enabled: Some(true),
+                auto: None,
+                hour: Some(hour),
+                ids: None,
+                rule: None,
+                reset_id: None,
+                drag: false,
+                confirm: false,
+            },
+            NOW + 2,
+        )
+        .unwrap();
+    lab.settle(NOW + 2);
+    assert!(lab.fake.methods(None, "converse").is_empty());
+}
+
+fn plain<'a>(
+    action: &'a str,
+    account: Option<&'a str>,
+    label: Option<&'a str>,
+    ids: Option<&'a [String]>,
+    drag: bool,
+    confirm: bool,
+) -> Command<'a> {
+    Command {
+        action,
+        account,
+        label,
+        enabled: None,
+        auto: None,
+        hour: None,
+        ids,
+        rule: None,
+        reset_id: None,
+        drag,
+        confirm,
+    }
+}
+
+#[test]
+fn edits_rename_order_hold_and_remove() {
+    let mut lab = Lab::new();
+    let (nova, orbit) = lab.two_accounts();
+    lab.runtime
+        .command(
+            plain("rename", Some(&orbit), Some(" 备用 "), None, false, false),
+            NOW,
+        )
+        .unwrap();
+    let order = vec![orbit.clone(), nova.clone()];
+    lab.runtime
+        .command(plain("order", None, None, Some(&order), true, false), NOW)
+        .unwrap();
+    let snapshot = lab.snapshot(NOW);
+    assert_eq!(snapshot["accounts"][0]["label"], "备用");
+    assert_eq!(snapshot["relay"]["hold_until"], NOW + HOLD);
+    assert!(
+        lab.runtime
+            .command(
+                plain(
+                    "order",
+                    None,
+                    None,
+                    Some(std::slice::from_ref(&nova)),
+                    false,
+                    false
+                ),
+                NOW
+            )
+            .is_err()
+    );
+    assert!(
+        lab.runtime
+            .command(plain("remove", Some(&nova), None, None, false, true), NOW)
+            .is_err(),
+        "signed in"
+    );
+    assert!(
+        lab.runtime
+            .command(plain("remove", Some(&orbit), None, None, false, false), NOW)
+            .is_err(),
+        "confirmed"
+    );
+    lab.runtime
+        .command(plain("remove", Some(&orbit), None, None, false, true), NOW)
+        .unwrap();
+    assert!(
+        !lab.fake
+            .vault
+            .lock()
+            .unwrap()
+            .contains_key(&store::vault_key(&orbit))
+    );
+    assert_eq!(lab.snapshot(NOW)["accounts"].as_array().unwrap().len(), 1);
+    // The state file reads back.
+    let state = store::load(&lab.root).unwrap();
+    assert_eq!(state.accounts.len(), 1);
+}
+
+#[test]
+fn a_sign_in_can_be_cancelled() {
+    let mut lab = Lab::new();
+    lab.command("login", None, false).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    lab.command("login_cancel", None, false).unwrap();
+    lab.settle(NOW);
+    let snapshot = lab.snapshot(NOW);
+    assert_eq!(snapshot["operation"]["ok"], false);
+    assert!(snapshot["accounts"].as_array().unwrap().is_empty());
+}

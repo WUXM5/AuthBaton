@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum Page: Hashable {
-    case accounts, codex, claude, clients, cloud, network
+    case accounts, codex, claude, antigravity, clients, cloud, network
 }
 
 // Shared so the menu bar panel can open the window on a specific page or account.
@@ -98,6 +98,7 @@ struct DashboardView: View {
         case .accounts: AccountsView()
         case .codex: CodexPage()
         case .claude: ClaudeHomePage()
+        case .antigravity: AntigravityPage()
         case .clients: ClientsPage()
         case .cloud: CloudPage()
         case .network: NetworkPage()
@@ -179,6 +180,18 @@ private struct Sidebar: View {
                     }
                 }
                 .accessibilityLabel(claudeDesktop?.attention.map { "Claude，\($0)" } ?? (relayUpdate ? "Claude，无感换号插件要更新" : chatOnly ? "Claude，仅 Chat：尚无 Code 账号" : "Claude"))
+                // Antigravity 桌面 (v0.43): there once it is installed or has accounts.
+                if let antigravity = directory?.antigravity, antigravity.installed || !antigravity.accounts.isEmpty {
+                    let trouble = antigravity.agyRunning || antigravity.unknownLogin != nil || !antigravity.loginsToRedo.isEmpty
+                    item(.antigravity, "Antigravity", glyph: .antigravity) {
+                        HStack(spacing: 6) {
+                            if trouble { Circle().fill(Palette.attentionDot).frame(width: 6, height: 6) }
+                            if let lowest = antigravity.currentAccount?.lowest { trailingText("\(lowest)%") }
+                        }
+                    }
+                    .accessibilityLabel(antigravity.agyRunning ? "Antigravity，agy 正在运行，暂时不能换号"
+                                        : !antigravity.loginsToRedo.isEmpty ? "Antigravity，有账号要重新登录" : "Antigravity")
+                }
                 Color.clear.frame(height: 12)
                 item(.clients, "客户端与服务", glyph: .clients) {
                     if !service.isConnected && !service.isConnecting {

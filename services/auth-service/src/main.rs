@@ -1,4 +1,5 @@
 mod accounts;
+mod antigravity;
 mod auto_order;
 mod automation;
 mod chrome_sync;
@@ -100,6 +101,10 @@ struct AccountParams {
     phone: Option<String>,
     ssid: Option<String>,
     password: Option<String>,
+    // accounts.antigravity: the action, a whole relay order (ids) or one account's rule.
+    antigravity_action: Option<String>,
+    ids: Option<Vec<String>>,
+    rule: Option<antigravity::RuleInput>,
 }
 
 #[derive(Deserialize)]
@@ -403,6 +408,22 @@ fn response(
                             confirm: params.confirm == Some(true),
                         })?
                     }
+                    "accounts.antigravity" => manager.antigravity(antigravity::Command {
+                        action: params
+                            .antigravity_action
+                            .as_deref()
+                            .ok_or("缺少 Antigravity 操作")?,
+                        account: params.account.as_deref(),
+                        label: params.label.as_deref(),
+                        enabled: params.enabled,
+                        auto: params.auto,
+                        hour: params.hour,
+                        ids: params.ids.as_deref(),
+                        rule: params.rule,
+                        reset_id: params.reset_id.as_deref(),
+                        drag: params.drag == Some(true),
+                        confirm: params.confirm == Some(true),
+                    })?,
                     "accounts.network" => manager.network(network_switch::Command {
                         action: params.network_action.as_deref().ok_or("缺少网络操作")?,
                         phone: params.phone.as_deref(),

@@ -5,7 +5,7 @@ import SwiftUI
 // Which tool the menu bar shows (11-25, Gemini 稿): by default the page last picked in the window, Codex or
 // Claude; the right-click menu can fix it to one.
 enum MenuBarShows: String {
-    case follow, codex, claude
+    case follow, codex, claude, antigravity
 
     static let key = "menubar.shows"
     // The tool page last open in the window.
@@ -15,7 +15,8 @@ enum MenuBarShows: String {
         switch MenuBarShows(rawValue: setting) ?? .follow {
         case .codex: "codex"
         case .claude: "claude"
-        case .follow: last == "claude" ? "claude" : "codex"
+        case .antigravity: "antigravity"
+        case .follow: last == "claude" || last == "antigravity" ? last : "codex"
         }
     }
 
@@ -82,7 +83,13 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
         let service = ServiceController.shared
         AppNavigation.shared.$page
             .sink { page in
-                if page == .codex || page == .claude { UserDefaults.standard.set(page == .claude ? "claude" : "codex", forKey: MenuBarShows.lastKey) }
+                let tool: String? = switch page {
+                case .codex: "codex"
+                case .claude: "claude"
+                case .antigravity: "antigravity"
+                default: nil
+                }
+                if let tool { UserDefaults.standard.set(tool, forKey: MenuBarShows.lastKey) }
             }
             .store(in: &watching)
         Publishers.MergeMany(
@@ -103,6 +110,7 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
         let lowest = directory.flatMap { directory in
             provider == "claude"
                 ? directory.claudeLowest(ClaudeUse.resolve(UserDefaults.standard.string(forKey: ClaudeUse.key) ?? "auto", directory))
+                : provider == "antigravity" ? directory.antigravity?.currentAccount?.lowest
                 : directory.current("codex")?.lowestPrimary
         }
         let urgent = (directory?.attentionCount ?? 0) > 0
@@ -196,7 +204,9 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
         heading.isEnabled = false
         menu.addItem(heading)
         let setting = MenuBarShows(rawValue: UserDefaults.standard.string(forKey: MenuBarShows.key) ?? "") ?? .follow
-        for (shows, title) in [(MenuBarShows.follow, "跟随主窗口"), (.codex, "Codex"), (.claude, "Claude")] {
+        let tools: [(MenuBarShows, String)] = [(.follow, "跟随主窗口"), (.codex, "Codex"), (.claude, "Claude")]
+            + (ServiceController.shared.directory?.antigravity?.accounts.isEmpty == false ? [(.antigravity, "Antigravity")] : [])
+        for (shows, title) in tools {
             let entry = NSMenuItem(title: title, action: #selector(pick(_:)), keyEquivalent: "")
             entry.target = self
             entry.representedObject = shows.rawValue

@@ -1,0 +1,265 @@
+//! Live steps against the real desktop, run by hand: a Runtime on a throwaway root with the real
+//! keychain item, the running desktop's language server and private copies of it. The vault items
+//! it adds are real (`antigravity-<id>`); the `cleanup` step deletes them.
+//!
+//! AUTHMANAGER_LIVE_AG_ROOT=<private dir> AUTHMANAGER_LIVE_AG_STEPS='[{"action":"import"},{"settle":60},
+//! {"snapshot":true}]' cargo test --offline antigravity::live_tests -- --ignored --nocapture
+//!
+//! Steps: `{"seed":"<auth.json>"}` keeps a sign-in as signing in would; `{"action":..}` sends one
+//! window command (`account` may be an email); `{"settle":secs}` ticks until idle; `{"snapshot":true}`;
+//! `{"who":true}` prints the desktop's account; `{"raw":email}` its quota as Google sends it;
+//! `{"converse":email,"prompt"?:..}` one conversation in a private server and how the quota moves;
+//! `{"probe":email}` what a private server answers after taking it; `{"cleanup":true}`.
+//! Nothing prints a credential.
+use super::*;
+use crate::status::now;
+
+#[test]
+#[ignore = "real keychain and desktop; run by hand"]
+fn live_steps() {
+    let Some(root) = std::env::var_os("AUTHMANAGER_LIVE_AG_ROOT") else {
+        eprintln!("skipped: set AUTHMANAGER_LIVE_AG_ROOT and AUTHMANAGER_LIVE_AG_STEPS");
+        return;
+    };
+    let root = PathBuf::from(root);
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    assert!(
+        !root.starts_with(home.join("Library/Application Support/AuthManager")),
+        "never the service's own folder"
+    );
+    platform::private_dir(&root).unwrap();
+    let steps: Vec<Value> =
+        serde_json::from_str(&std::env::var("AUTHMANAGER_LIVE_AG_STEPS").unwrap()).unwrap();
+    let platform = Platform {
+        // The pinned helper that owns the vault items, so reading them never prompts.
+        helper: home.join("Library/Application Support/AuthManager/credential-store-v1"),
+        recovery_wait: None,
+        fixture_keychain: false,
+    };
+    let mut runtime = Runtime::start(&root, &home, platform);
+    let shared = runtime.shared.clone().expect("the Antigravity file reads");
+    settle(&mut runtime, 30);
+    for step in steps {
+        println!("STEP {step}");
+        if let Some(path) = step["seed"].as_str() {
+            let credential = login::decode(&std::fs::read(path).unwrap()).unwrap();
+            let email = login::email(&credential).unwrap();
+            println!("SEED {:?}", upsert(&shared, &email, &credential, now()));
+        } else if let Some(action) = step["action"].as_str() {
+            let account = step["account"].as_str().map(|a| {
+                let state = shared.state.lock().unwrap();
+                state.by_email(a).map_or(a.to_string(), |x| x.id.clone())
+            });
+            let ids: Option<Vec<String>> = step
+                .get("ids")
+                .map(|v| serde_json::from_value(v.clone()).unwrap());
+            let result = runtime.command(
+                Command {
+                    action,
+                    account: account.as_deref(),
+                    label: step["label"].as_str(),
+                    enabled: step["enabled"].as_bool(),
+                    auto: step["auto"].as_bool(),
+                    hour: step["hour"].as_u64().map(|h| h as u8),
+                    ids: ids.as_deref(),
+                    rule: step
+                        .get("rule")
+                        .map(|v| serde_json::from_value(v.clone()).unwrap()),
+                    reset_id: step["reset_id"].as_str(),
+                    drag: step["drag"].as_bool().unwrap_or(false),
+                    confirm: step["confirm"].as_bool().unwrap_or(false),
+                },
+                now(),
+            );
+            println!("COMMAND {result:?}");
+        } else if let Some(secs) = step["settle"].as_u64() {
+            settle(&mut runtime, secs);
+        } else if step["snapshot"] == true {
+            println!("SNAPSHOT {}", runtime.snapshot(now()));
+        } else if step["who"] == true {
+            let who = shared
+                .system
+                .desktop()
+                .ok_or("desktop not running")
+                .and_then(|at| email_of(&*shared.system, &at));
+            println!("WHO {who:?}");
+        } else if let Some(who) = step["converse"].as_str() {
+            let prompt = step["prompt"].as_str().unwrap_or(WARM_PROMPT);
+            converse(
+                &shared,
+                who,
+                step["group"].as_str().unwrap_or("gemini"),
+                prompt,
+            );
+        } else if let Some(who) = step["raw"].as_str() {
+            let id = shared
+                .state
+                .lock()
+                .unwrap()
+                .by_email(who)
+                .unwrap()
+                .id
+                .clone();
+            let (email, given) = credential(&shared, &id).unwrap();
+            let mut server = shared.system.isolate(Some(&given)).unwrap();
+            take(&*shared.system, &mut *server, &email, &given).unwrap();
+            let raw = shared.system.call(
+                &server.endpoint(),
+                "RetrieveUserQuotaSummary",
+                &json!({"forceRefresh": true}),
+                SHORT,
+            );
+            println!("RAW {raw:?}");
+            keep_renewed(&shared, &*server, &id, &given);
+        } else if let Some(who) = step["probe"].as_str() {
+            probe(&shared, who);
+        } else if step["cleanup"] == true {
+            let state = shared.state.lock().unwrap().clone();
+            for account in &state.accounts {
+                println!(
+                    "CLEANUP {} {:?}",
+                    account.email,
+                    shared.system.vault_delete(&account.vault_key())
+                );
+            }
+            let _ = std::fs::remove_file(store::path(&root));
+        }
+    }
+    runtime.stop();
+}
+
+/// One conversation (the warm-up prompt unless `prompt`) on `group` in a private server signed in
+/// as `email`, and how the group's windows move: what a warm-up costs.
+fn converse(shared: &Shared, email: &str, group: &str, prompt: &str) {
+    let system = &*shared.system;
+    let id = shared
+        .state
+        .lock()
+        .unwrap()
+        .by_email(email)
+        .unwrap()
+        .id
+        .clone();
+    let (email, given) = credential(shared, &id).unwrap();
+    let mut server = system.isolate(Some(&given)).unwrap();
+    take(system, &mut *server, &email, &given).unwrap();
+    let at = server.endpoint();
+    let status = system
+        .call(&at, "GetUserStatus", &json!({}), SHORT)
+        .unwrap();
+    let raw = system
+        .call(
+            &at,
+            "RetrieveUserQuotaSummary",
+            &json!({"forceRefresh": true}),
+            SHORT,
+        )
+        .unwrap();
+    println!("CONVERSE raw {raw}");
+    let before = summary::parse(&raw).unwrap().group(group).unwrap().clone();
+    let model = model_for(&status, &before).unwrap();
+    println!("CONVERSE model {model} before {}", json!(before.windows));
+    let started = Instant::now();
+    println!("CONVERSE sent {:?}", server.converse(&model, prompt));
+    let mut last = before.windows.clone();
+    let mut seen = String::new();
+    while started.elapsed() < Duration::from_secs(150) {
+        std::thread::sleep(Duration::from_secs(3));
+        if let Ok(all) = system.call(&at, "GetAllCascadeTrajectories", &json!({}), SHORT) {
+            let runs: Vec<String> = all["trajectorySummaries"]
+                .as_object()
+                .into_iter()
+                .flat_map(|o| o.values())
+                .map(|s| format!("{} steps {} {}", s["status"], s["stepCount"], s["summary"]))
+                .collect();
+            let text = runs.join("; ");
+            if text != seen {
+                println!(
+                    "CONVERSE {:>5.1}s runs {text}",
+                    started.elapsed().as_secs_f32()
+                );
+                seen = text;
+            }
+        }
+        if let Ok(now) = quota_call(system, &at)
+            && let Some(g) = now.group(group)
+            && g.windows != last
+        {
+            last = g.windows.clone();
+            println!(
+                "CONVERSE {:>5.1}s {}",
+                started.elapsed().as_secs_f32(),
+                json!(last)
+            );
+        }
+    }
+    keep_renewed(shared, &*server, &id, &given);
+}
+
+/// A private server given one account's sign-in: what it answers over a minute and a half.
+fn probe(shared: &Shared, email: &str) {
+    let id = shared
+        .state
+        .lock()
+        .unwrap()
+        .by_email(email)
+        .unwrap()
+        .id
+        .clone();
+    let (_, given) = credential(shared, &id).unwrap();
+    let started = Instant::now();
+    let mut server = shared.system.isolate(Some(&given)).unwrap();
+    let at = server.endpoint();
+    println!("PROBE started in {:?}", started.elapsed());
+    server.put(&given).unwrap();
+    let has = shared.system.call(&at, "HasAuthToken", &json!({}), SHORT);
+    println!("PROBE HasAuthToken {:?}", has);
+    for _ in 0..30 {
+        let who = email_of(&*shared.system, &at);
+        let auth = shared
+            .system
+            .call(&at, "GetAuthStatus", &json!({}), SHORT)
+            .map(|v| v.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()));
+        println!(
+            "PROBE {:>5.1}s who {who:?} auth {auth:?}",
+            started.elapsed().as_secs_f32()
+        );
+        if who.as_deref() == Ok(email) {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    }
+    let saved = server.saved().ok().flatten();
+    println!(
+        "PROBE saved access {:?} expiry {:?} same refresh {}",
+        saved
+            .as_ref()
+            .and_then(|s| s.pointer("/token/access_token")?.as_str().map(str::len)),
+        saved
+            .as_ref()
+            .and_then(|s| s.pointer("/token/expiry")?.as_str().map(str::to_string)),
+        saved.as_ref().and_then(login::refresh_token) == login::refresh_token(&given)
+    );
+}
+
+/// Ticks until nothing runs, nothing is pending and no sign-in waits, or `secs` pass.
+fn settle(runtime: &mut Runtime, secs: u64) {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    std::thread::sleep(Duration::from_millis(200));
+    loop {
+        runtime.tick(now(), || {
+            habit::learn(&habit::Activity::default(), habit::day_of(now()).0)
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let idle = [&runtime.look, &runtime.work, &runtime.login]
+            .iter()
+            .all(|slot| slot.as_ref().is_none_or(JoinHandle::is_finished));
+        if idle && runtime.pending.is_none() && runtime.work.is_none() && runtime.login.is_none() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            println!("SETTLE still busy after {secs}s");
+            return;
+        }
+    }
+}
