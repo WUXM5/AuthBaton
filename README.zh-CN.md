@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-macOS 菜单栏应用，集中管理多个 Codex（ChatGPT）和 Claude Code 订阅账号：登录、续期、查额度、切换默认账号。你继续使用官方客户端，AuthBaton 只负责账号和凭据。账号快见底时，AuthBaton 可以用掉一次重置，或者把接力棒交给另一个账号，让工作接着进行。
+macOS 菜单栏应用，集中管理多个 Codex（ChatGPT）、Claude Code 和 Antigravity 桌面版订阅账号：登录、续期、查额度、切换默认账号。你继续使用官方客户端，AuthBaton 只负责账号和凭据。账号快见底时，AuthBaton 可以用掉一次重置，或者把接力棒交给另一个账号，让工作接着进行。
 
 > [!NOTE]
 > AuthBaton 开发时叫 AuthManager。App 包的文件名（`AuthManager.app`）、数据目录、源码目录和各集成里的名字还沿用旧名。
@@ -20,6 +20,7 @@ macOS 菜单栏应用，集中管理多个 Codex（ChatGPT）和 Claude Code 订
 - **Claude**：不退出客户端换号（运行中的会话约 30 秒内生效）；5 小时窗口预热：用官方 CLI 发一条 Haiku 消息，让账号的 5 小时窗口在你开工前就开始计时。每个 Claude 账号默认打开：AuthBaton 按这台 Mac 上平时几点开始用来定时间，按接力顺序错开各个号；每个账号都可以改成固定整点或关掉。
 - **Claude 桌面**：Claude 桌面版每个账号、每个组织的本地 Code 会话列表保持一致，换号后侧栏不再是空的（对话原文本来就在 `~/.claude/projects` 共用）。不退出登录切换桌面账号（macOS）：Claude 退出，现在的登录原样存好、换上另一个，再打开 Claude。快照和留 30 天的回收站让每次改动都能撤回。移植自 [cc-same](https://github.com/songkeys/cc-same)（MIT）。后台同步默认关闭。桌面版 Code 标签要求重新登录时，Claude 页会提醒。Claude Code 和桌面版共用一个「Claude」页：额度和重置卡跟着账号走（经它在 AuthBaton 里的登录查），换号可以只换 Claude Code、只换桌面或一起换；只用一边时页面只放那一边。
 - **Claude 桌面 Code 无感换号（macOS，可选）**：面向同一 Team 组织里的账号。在 AuthBaton 切 Claude Code 账号后，Claude 桌面版 Code 标签在对话中途立即跟着切换，无需重启桌面。配套的系统插件仅通过本机 `0600` Unix socket 向 AuthBaton 借用当前同 Team 账号的短期 access token（不触碰 refresh token，不写盘，不改环境变量），在内存中就地替换请求头与 `metadata.user_id`，仍由 Claude 桌面内置引擎原生直连 Anthropic。遇到限流（429）时在同一次对话内自动切到同 Team 下一个账号立即重试。首次开启需输入一次管理员密码安装插件；Claude 首次引导里默认勾上，但你继续之前不会安装。装着的插件比 App 带的旧时，Claude 页、侧栏和菜单栏会提醒你更新（再输一次密码）。随时可在 Claude 页一键关闭或完整卸载。
+- **Antigravity 桌面版（macOS）**：保存桌面现在登录的账号，或在浏览器里登录新账号。换号几秒内生效，不用重启桌面。额度按模型组（Gemini；Claude 与 GPT）显示 5 小时和每周窗口，还有存着的重置卡。Antigravity 有自己的自动接力队列（在用的模型组到见底线时换号或用重置卡）和 5 小时窗口预热，都默认关闭。不支持 agy CLI；agy 在运行时 AuthBaton 不换号，因为它会把旧登录写回去。
 - **安全切换网络（macOS）**：切 Wi-Fi 会切断所有正在传输的模型回复，而 Claude Code 不会续写已经开始输出的回复。选好下一个网络（Wi-Fi 或你的 iPhone 热点），AuthBaton 只在 AI 客户端都没有回复在进行时才切：期间 Claude Code 插件暂停发新请求；Codex（CLI 和桌面）看会话记录里有没有开始了还没结束的一轮；Claude 桌面版和没装插件的 Claude Code 经 mihomo 控制接口或 `nettop` 观察。浏览器和其他程序不等。5 分钟等不到就放弃，网络不动。iPhone 热点经接力远程打开，不用碰手机。Wi-Fi 密码第一次切换时输入，连上后记住，直到它不能用为止。
 - **集成**：pi 扩展按账号取用 access token，并给 Codex 模型提供 Codex 自己的联网搜索（`web_run`）；Claude Code 配套插件上报额度，被额度打断的一轮在换号后自动续跑，切网期间新的模型请求会等新网络连上再发。
 - **个人云端（可选）**：部署到你自己 Cloudflare 账户的 Worker 集中续期，多台设备共用同一批账号，见 [`cloud/`](cloud/README.zh-CN.md)。
@@ -37,8 +38,9 @@ macOS 菜单栏应用，集中管理多个 Codex（ChatGPT）和 Claude Code 订
 - Claude 桌面 Code 无感换号（macOS，可选）：开启时请求一次管理员密码，把受管插件装进 `/Library/Application Support/ClaudeCode/plugins/authbaton-relay/` 并在 `/Library/Application Support/ClaudeCode/managed-settings.json` 登记（保留已有设置；卸载时还原或删除该文件）。仅在 Claude 桌面 Code 标签（`CLAUDE_CODE_ENTRYPOINT=claude-desktop`）中，插件向 `~/Library/Application Support/AuthManager/claude-desktop-relay.sock`（0600，只接受同一 macOS 用户）获取当前同 Team 账号的短期 access token 与 `account_uuid`，在内存中就地替换 `Authorization` 与 `metadata.user_id`，仍由 Claude 桌面内置引擎原生直连 `api.anthropic.com` 发送 `POST /v1/messages`（不碰 `count_tokens`）。refresh token 绝不离开 AuthBaton，令牌不写盘也不进环境变量。AuthBaton 没在运行、开关关着或组织不一致时，插件立即退回桌面默认登录。`claude-desktop/relay.log`（0600，满 256 KB 轮换）不含凭据、账号 ID 或组织 ID。
 - 切换网络：在切换框里输入的 Wi-Fi 密码从界面单向传给服务一次（不会再回到界面），加入成功前只在内存里，成功后存进 Vault，加入被拒就丢掉。加入用 `/usr/sbin/networksetup -setairportnetwork`，它只接受命令行参数形式的密码：它运行的几秒内，同一 macOS 用户下的进程能在进程列表里看到。iPhone 热点的密码由手机经 Sharing.framework 的私有接口 `SFRemoteHotspotSession`（热点组件）给出，不保存。只有你发起后才会改 Mac 的 Wi-Fi。切完的核对是一个不带认证的 `api.anthropic.com` 请求，不是模型请求。`network-log.jsonl`（0600）只记时间、网络名和结果。
 - 外部账号来源：配对串里的设备密钥和入口令牌存在 Vault 里，不进配置文件、数据库、IPC 和日志。查额度和换号用的是向中心领的短期 access token（从不领 refresh token），只放在服务内存里；换上外部账号时写入的是只有 access 的登录，和个人云端一样。加入自动接力的外部账号，预热、Code 无感换号和 pi 用的也是这份领来的 access token，和本机账号一样。中心续期后，之前领到的 access token 可能立刻失效（Claude 实测如此），所以 AuthBaton 看到中心列表里的版本变新，一分钟内就重领；收到 401 时请中心续期，每个账号每分钟最多一次。每次读到额度后，把读到的额度窗口和重置卡回报给中心。断开时删掉外部账号和密钥，设备由中心在它自己的网页上吊销。
+- Antigravity 桌面版：桌面版和 agy CLI 在登录钥匙串里共用一条登录（服务 `gemini`、账户 `antigravity`）。AuthBaton 用 `/usr/bin/security` 读写它，每个账号的那份存在 Vault 里；换号后只请桌面自己的语言服务接上新登录（`HasAuthToken`）。AuthBaton 从不自己拿 Antigravity 登录给 Google 发请求：查额度、重置卡、登录和预热都经桌面的语言服务，或者经同一个程序的私有副本（登录成某一个账号）发出。私有副本跑在沙箱里，不能运行 `/usr/bin/security`、`/usr/bin/open`，也不能写真实的 Antigravity 目录；它的目录在 `~/Library/Application Support/AuthManager/antigravity/runs/` 下，停下就删。Antigravity 的条款不允许借其他软件使用它的登录。AuthBaton 只在钥匙串和 Vault 之间搬登录、让官方程序去用，但 Google 仍可能限制账号，AuthBaton 不能保证不会。
 - 界面进程拿不到凭据（你输入的 Wi-Fi 密码除外）；Rust 服务是账号状态的唯一来源，IPC 响应使用字段白名单。
-- 除 Claude 预热（默认打开，每个账号都可以关掉）外，AuthBaton 不发起模型请求，也不用模型请求冒充认证检查。为了给预热定时间，服务在数据库里记着这台 Mac 上什么时候在用 Claude（10 分钟一格，最近 56 天），从额度变化和插件上报的轮次推算；这份记录不离开本机。
+- 除预热外，AuthBaton 不发起模型请求，也不用模型请求冒充认证检查。预热有两种：Claude 预热（默认打开，每个账号都可以关掉），以及 Antigravity 预热（默认关闭，在官方语言服务里发起一段很短的对话）。为了给预热定时间，服务在数据库里记着这台 Mac 上什么时候在用 Claude（10 分钟一格，最近 56 天），从额度变化和插件上报的轮次推算；这份记录不离开本机。
 - 更新：AuthBaton 每小时从本仓库最新的 GitHub Release 下载一次 `appcast.xml`，有新版本时再下载更新包；不发送账号数据或系统信息。只有 EdDSA 签名和 App 内置公钥对得上的更新才会安装。
 - 运行目录 `~/Library/Application Support/AuthManager/` 权限 0700，socket 和数据库 0600。桌面操作记录 `desktop-log.jsonl`（0600，超过 512 KB 轮换一次）只记时间、对 Codex 桌面做的操作、账号 ID 和固定原因，不含凭据。保护对象是误操作和凭据外泄，不能防御同一 macOS 用户下的恶意程序。
 
