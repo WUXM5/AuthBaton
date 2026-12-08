@@ -24,8 +24,12 @@ struct ClaudeDeskBar: View {
                 Text(status.codeRelay?.enabled == true ? "Claude Chat" : "桌面对话").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
                 Rectangle().fill(Palette.divider).frame(width: 1, height: 14)
                 if let current = status.current {
-                    Seal(current.display, style: .inUse, size: 18)
-                    Text(accountName: entry(current)?.name ?? current.display).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    HStack(spacing: 9) {
+                        Seal(current.display, style: .inUse, size: 18)
+                        Text(accountName: entry(current)?.name ?? current.display).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    }
+                    .contentShape(Rectangle())
+                    .entryMenu(entry(current), use, directory, open: present)
                     // The account's own menu (rename, renewal, remove), as on its card.
                     if let match = entry(current) { ClaudeEntryMenu(entry: match, use: use, directory: directory, open: present) }
                 } else {

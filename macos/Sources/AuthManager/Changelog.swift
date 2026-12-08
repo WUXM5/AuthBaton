@@ -21,6 +21,16 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.44.0", month: 12, day: 8, items: [
+            .init(title: "右击账号就能打开菜单",
+                  detail: "在账号的行或卡片上右击，弹出和「…」一样的菜单，不用再点「…」。"),
+            .init(title: "Antigravity 的自动接力只看 Gemini",
+                  detail: "见底、换号和预热都只看 Gemini 的额度。Claude 与 GPT 模型的额度收成一行，点开才显示，用完也不换号。"),
+            .init(title: "Antigravity 页换成和 Codex、Claude 同一套",
+                  detail: "在用卡、下一个号、队列和不参与的账号都和那两页一样；多了「提前换」和紧凑、展开两种显示，拖动改顺序后还能撤销。"),
+            .init(title: "账号详情里可以直接移出自动接力",
+                  detail: "Claude 账号详情的「自动接力」卡里换成了「参与自动接力」开关，关掉就从队列里移出。「下一个」的开关挪到了单独一张卡，两件事不再混在一起。"),
+        ]),
         ReleaseNote(version: "0.43.0", month: 12, day: 8, items: [
             .init(title: "支持 Antigravity 桌面版",
                   detail: "侧栏多了 Antigravity：存多个 Google 账号，一键换上，桌面不用退出；每个号按模型组显示 5 小时和周额度。"),

@@ -149,6 +149,7 @@ private struct ClaudeMain: View {
             AccountStrips(account: account, directory: directory, open: open).padding(.horizontal, 19)
         }
         .loopCard(radius: 19, raised: true)
+        .accountMenu(account, directory, open: open)
     }
 
     private var subtitle: String {
@@ -535,6 +536,7 @@ private struct ClaudeSide: View {
         let desk = use.desk ? entry.desk : nil
         if let strategy = directory.strategy, use.code || directory.claudeDesktop?.codeRelay?.enabled == true {
             let rule = directory.rule(for: account.id)
+            let joined = rule?.participate == true
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
                     Text("自动接力").font(.system(size: 13, weight: .semibold))
@@ -554,32 +556,41 @@ private struct ClaudeSide: View {
                         if let rank = directory.rank(of: account) { Pill("第 \(rank) 位", style: style) }
                         Pill("≤ \(rule.below)%", style: style)
                         Pill(rule.order.label, style: style).help(rule.order.explanation)
-                        Pill(rule.participate ? "参与" : "不参与")
                     }
                     if strategy.config.enabled.claude, let message = strategy.accountStates?.first(where: { $0.id == account.id })?.message {
                         Text(message).font(.system(size: 11)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
-                    }
-                } else {
-                    HStack(spacing: 6) {
-                        Text("这个账号还没加入接力。").font(.system(size: 11)).foregroundStyle(Palette.ink3)
-                        Button("加入接力") {
-                            service.clearAccountError()
-                            Task { await RelayRules.save(directory.relayConfig(account.id, participate: true), service) }
-                        }
-                        .buttonStyle(.pill(.link))
-                        .disabled(service.accountBusy || strategy.config.accounts.count >= RelayRules.limit)
                     }
                 }
                 if !strategy.config.enabled.claude {
                     Text("自动接力现在关着。").font(.system(size: 11)).foregroundStyle(Palette.ink3)
                 }
-                if let desk {
-                    Rectangle().fill(Palette.divider).frame(height: 1).padding(.vertical, 2)
-                    NextToggle(desk: desk)
+                Rectangle().fill(Palette.divider).frame(height: 1).padding(.vertical, 2)
+                // The card's own switch (12-08): this, not the desktop's 下一个 below, takes the account in and out of the relay.
+                HStack(spacing: 9) {
+                    Text("参与自动接力").font(.system(size: 12)).foregroundStyle(Palette.ink2)
+                    Spacer(minLength: 7)
+                    Toggle("参与自动接力", isOn: Binding(get: { joined }, set: { on in
+                        service.clearAccountError()
+                        Task { await RelayRules.save(directory.relayConfig(account.id, participate: on), service) }
+                    }))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    .disabled(service.accountBusy || strategy.busy || strategy.run != nil
+                              || (rule == nil && strategy.config.accounts.count >= RelayRules.limit))
                 }
+                .help("关掉就移出接力：见底时不会自动换走，也不会自动用重置卡")
             }
             .padding(.horizontal, 17).padding(.vertical, 15)
             .loopCard()
+            if let desk {
+                // Claude 桌面's 下一个 is the desktop's own round, not the relay: in a card of its own, under the
+                // desktop's name, so it is not taken for the relay's switch (12-08).
+                VStack(alignment: .leading, spacing: 9) {
+                    Text(directory.claudeDesktop?.codeRelay?.enabled == true ? "Claude Chat" : "Claude 桌面").font(.system(size: 13, weight: .semibold))
+                    NextToggle(desk: desk)
+                }
+                .padding(.horizontal, 17).padding(.vertical, 15)
+                .loopCard()
+            }
         } else if let desk {
             NextToggle(desk: desk)
                 .padding(.horizontal, 17).padding(.vertical, 13)

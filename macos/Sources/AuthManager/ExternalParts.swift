@@ -615,42 +615,30 @@ struct ExternalSkipNote: View {
 }
 
 // The "…" of an external row: what still makes sense here. Signing in, renewing and removing happen at its source.
-struct ExternalAccountMenu: View {
-    @EnvironmentObject private var service: ServiceController
+struct ExternalMenuItems: View {
+    let service: ServiceController
     let account: ManagedAccount
     let directory: AccountDirectory
     let open: (AccountSheet) -> Void
-    var filled = false
 
     var body: some View {
         let querying = service.quotaRequests.contains(account.id) || account.usage?.refreshing == true
         let external = account.external ?? AccountExternal()
-        Menu {
-            if account.provider == "claude", external.inRelay {
-                Button("账号详情") { AppNavigation.shared.claudeDetail = account.id }
-            }
-            Button(querying ? "正在查询额度…" : "查询额度") { Task { await service.checkQuota(id: account.id) } }
-                .disabled(querying || external.blocked)
-            if external.allowsSwitch {
-                let joined = directory.rule(for: account.id)?.participate == true
-                Button(joined ? "移出自动接力" : "加入自动接力") {
-                    if let config = directory.relayConfig(account.id, participate: !joined) { Task { await RelayRules.save(config, service) } }
-                }
-                .disabled(directory.strategy == nil)
-            }
-            Button("执行记录") { open(.history(account.id)) }
-            Divider()
-            Button("去来源网页 ↗") { ExternalLink.open(external.manageUrl ?? directory.source(of: account)?.manageUrl) }
-        } label: {
-            MoreDots(color: filled ? Palette.ink2 : Palette.ink3)
-                .frame(width: 26, height: 26)
-                .background(filled ? Palette.field : .clear, in: Circle())
-                .contentShape(Circle())
+        if account.provider == "claude", external.inRelay {
+            Button("账号详情") { AppNavigation.shared.claudeDetail = account.id }
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .disabled(service.accountBusy || directory.busy)
-        .help("查询额度、自动接力、执行记录；登录、续期和删号在 \(external.name) 网页")
-        .accessibilityLabel("\(account.displayName) 的更多操作")
+        Button(querying ? "正在查询额度…" : "查询额度") { Task { await service.checkQuota(id: account.id) } }
+            .disabled(querying || external.blocked)
+        if external.allowsSwitch {
+            let joined = directory.rule(for: account.id)?.participate == true
+            Button(joined ? "移出自动接力" : "加入自动接力") {
+                if let config = directory.relayConfig(account.id, participate: !joined) { Task { await RelayRules.save(config, service) } }
+            }
+            .disabled(directory.strategy == nil)
+        }
+        Button("执行记录") { open(.history(account.id)) }
+        Divider()
+        Button("去来源网页 ↗") { ExternalLink.open(external.manageUrl ?? directory.source(of: account)?.manageUrl) }
     }
 }
 

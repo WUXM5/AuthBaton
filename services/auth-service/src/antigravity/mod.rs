@@ -29,7 +29,7 @@ use crate::platform::{self, Platform, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -160,8 +160,6 @@ struct Live {
     seen: Option<[u8; 32]>,
     quota: HashMap<String, Quota>,
     errors: HashMap<String, String>,
-    /// When each group of each account last went down.
-    used: HashMap<String, BTreeMap<String, u64>>,
     due: HashMap<String, u64>,
     operation: Option<Operation>,
     board: HashMap<String, Auto>,
@@ -450,24 +448,14 @@ impl Runtime {
             _ => None,
         };
         let queue = queue_ids(&state, &live, now);
-        let next = current.as_deref().and_then(|id| {
-            let quota = live.quota.get(id)?;
-            let mut groups = relay::in_use(live.used.get(id)?, now);
-            if groups.is_empty() {
-                groups = quota.summary.groups.iter().map(|g| g.key.clone()).collect();
-            }
-            relay::target(id, &groups, &candidates(&state, &live, &queue), now)
-        });
+        let next = current
+            .as_deref()
+            .and_then(|id| relay::target(id, &candidates(&state, &live, &queue), now));
         let accounts: Vec<Value> = state
             .accounts
             .iter()
             .map(|a| {
                 let quota = live.quota.get(&a.id);
-                let used = live
-                    .used
-                    .get(&a.id)
-                    .map(|u| relay::in_use(u, now))
-                    .unwrap_or_default();
                 json!({
                     "id": a.id,
                     "email": a.email,
@@ -483,7 +471,6 @@ impl Runtime {
                         "groups": q.summary.groups,
                         "resets": q.summary.resets,
                     })),
-                    "in_use": used,
                     "quota_error": live.errors.get(&a.id),
                     "warmup": warm_view(a, quota, live.board.get(&a.id), now),
                 })
@@ -512,6 +499,8 @@ impl Runtime {
             "signed_out": look.is_some_and(|l| l.signed == Signed::Out),
             "unreadable": look.is_some_and(|l| l.signed == Signed::Unreadable),
             "current": current,
+            // The group the relay, the queue's order and warm-up go by; the others are only shown.
+            "main": relay::MAIN,
             "unknown_login": unknown,
             "accounts": accounts,
             "relay": {
@@ -824,25 +813,12 @@ fn fresh<'a>(live: &'a Live, id: &str, now: u64) -> Option<&'a Quota> {
         .filter(|q| now.saturating_sub(q.checked_at) <= relay::FRESH)
 }
 
-/// The group the person used most recently, on any account: the queue orders by it.
-fn focus(live: &Live) -> Option<String> {
-    live.used
-        .values()
-        .flat_map(|u| u.iter())
-        .max_by_key(|(_, at)| **at)
-        .map(|(g, _)| g.clone())
-}
-
 fn queue_ids(state: &State, live: &Live, now: u64) -> Vec<String> {
-    let focus = focus(live);
     let readings: HashMap<String, crate::auto_order::Reading> = live
         .quota
         .iter()
         .filter_map(|(id, q)| {
-            let group = match &focus {
-                Some(key) => q.summary.group(key),
-                None => q.summary.groups.first(),
-            }?;
+            let group = q.summary.group(relay::MAIN)?;
             Some((id.clone(), group.reading(q.checked_at)))
         })
         .collect();
@@ -884,17 +860,12 @@ fn relay_job(state: &mut State, live: &Live, look: &Look, now: u64) -> Option<Jo
         return None;
     }
     let quota = fresh(live, id, now)?;
-    let groups = relay::in_use(live.used.get(id)?, now);
-    if groups.is_empty() {
-        return None;
-    }
     let action = {
         let queue = queue_ids(state, live, now);
         let current = state.account(id).ok()?;
         relay::act(
             current,
             &quota.summary,
-            &groups,
             &candidates(state, live, &queue),
             now,
         )
@@ -913,12 +884,14 @@ fn relay_job(state: &mut State, live: &Live, look: &Look, now: u64) -> Option<Jo
     }
 }
 
-/// The groups that have a five-hour window that applies.
+/// The group to warm: Gemini, while its five-hour window applies. The other groups are not warmed.
 fn five_groups(summary: &Summary) -> Vec<String> {
     summary
         .groups
         .iter()
-        .filter(|g| g.window(summary::Span::Five).is_some_and(|w| !w.disabled))
+        .filter(|g| {
+            g.key == relay::MAIN && g.window(summary::Span::Five).is_some_and(|w| !w.disabled)
+        })
         .map(|g| g.key.clone())
         .collect()
 }
@@ -1364,41 +1337,26 @@ fn failed(shared: &Shared, id: &str, error: &'static str, now: u64) {
     }
 }
 
-/// Keeps a reading: what went down is in use, the burn feeds the automatic order, a recovered
-/// account's episode ends.
+/// Keeps a reading: Gemini's burn feeds the automatic order, a recovered account's episode ends.
 fn store(shared: &Shared, id: &str, summary: Summary, now: u64) {
     let mut state = shared.state.lock().unwrap();
     let mut guard = shared.live.lock().unwrap();
     let live = &mut *guard;
-    if let Some(old) = live.quota.get(id) {
-        let used = live.used.entry(id.into()).or_default();
-        for group in relay::went_down(&old.summary, &summary, old.checked_at) {
-            used.insert(group, now);
-        }
-        let latest = used
-            .iter()
-            .max_by_key(|(_, at)| **at)
-            .map(|(g, _)| g.clone());
-        if let Some((before, after)) =
-            latest.and_then(|g| Some((old.summary.group(&g)?, summary.group(&g)?)))
-        {
-            state
-                .rates
-                .entry(id.into())
-                .or_default()
-                .record(&before.reading(old.checked_at), &after.reading(now));
-        }
+    if let Some(old) = live.quota.get(id)
+        && let (Some(before), Some(after)) =
+            (old.summary.group(relay::MAIN), summary.group(relay::MAIN))
+    {
+        state
+            .rates
+            .entry(id.into())
+            .or_default()
+            .record(&before.reading(old.checked_at), &after.reading(now));
     }
     let signed_in = live
         .look
         .as_ref()
         .is_some_and(|l| l.signed == Signed::Known(id.into()));
     let relay_on = state.relay.enabled;
-    let groups = live
-        .used
-        .get(id)
-        .map(|u| relay::in_use(u, now))
-        .unwrap_or_default();
     if let Ok(account) = state.account_mut(id) {
         account.needs_login = false;
         if account.latch.is_some() && relay::recovered(&summary, account.rule.below) {
@@ -1406,11 +1364,7 @@ fn store(shared: &Shared, id: &str, summary: Summary, now: u64) {
         }
         let near = relay_on
             && account.rule.participate
-            && relay::low(
-                &summary,
-                &groups,
-                account.rule.below.saturating_add(NEAR as u8),
-            );
+            && relay::low(&summary, account.rule.below.saturating_add(NEAR as u8));
         let wait = match (signed_in, near) {
             (true, true) => QUOTA_NEAR,
             (true, false) => QUOTA_CURRENT,

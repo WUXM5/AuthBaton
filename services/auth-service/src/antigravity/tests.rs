@@ -53,6 +53,21 @@ fn quota(
         "bankedResets": resets}})
 }
 
+/// Gemini beside the Claude and GPT group: what is left of each one's five hours and week, and when the five hours
+/// reset.
+fn two_groups(gemini: (f64, f64), others: (f64, f64), five_resets: &str) -> Value {
+    let group = |name: &str, models: &str, id: &str, (five, week): (f64, f64)| {
+        json!({"displayName": name, "description": format!("Models within this group: {models}"),
+            "buckets":[
+                {"bucketId":format!("{id}-weekly"),"window":"weekly","remainingFraction":week,"resetTime":"2026-12-12T23:47:37Z"},
+                {"bucketId":format!("{id}-5h"),"window":"5h","remainingFraction":five,"resetTime":five_resets}]})
+    };
+    json!({"response":{"groups":[
+        group("Gemini Models", "Gemini 4 Neon", "gemini", gemini),
+        group("Claude and GPT models", "Claude Opus 5.5", "3p", others)],
+        "bankedResets": []}})
+}
+
 impl Fake {
     fn call(&self, port: u16, method: &str, body: &Value) -> Result<Value> {
         self.calls
@@ -593,7 +608,7 @@ fn an_account_google_refuses_needs_signing_in_again_and_cannot_be_switched_to() 
 }
 
 #[test]
-fn the_relay_switches_away_from_a_group_in_use_that_reached_its_line() {
+fn the_relay_switches_away_when_gemini_reaches_its_line() {
     let mut lab = Lab::new();
     let (nova, orbit) = lab.two_accounts();
     lab.rule(&nova, true, Order::SwitchFirst, 5);
@@ -604,7 +619,7 @@ fn the_relay_switches_away_from_a_group_in_use_that_reached_its_line() {
     assert_eq!(
         lab.fake.signed_in().as_deref(),
         Some("nova@example.com"),
-        "not used yet: no switch"
+        "above its line: no switch"
     );
     // nova's Gemini goes down to the line.
     lab.set_quota(
@@ -625,6 +640,48 @@ fn the_relay_switches_away_from_a_group_in_use_that_reached_its_line() {
         .unwrap()
         .clone();
     assert_eq!(row["latch"], "switched");
+}
+
+#[test]
+fn the_other_groups_never_decide_a_switch() {
+    let mut lab = Lab::new();
+    let (nova, orbit) = lab.two_accounts();
+    lab.rule(&nova, true, Order::SwitchFirst, 5);
+    lab.rule(&orbit, true, Order::SwitchFirst, 5);
+    lab.relay(true);
+    // Claude and GPT used up on both, Gemini above its line: nothing to do, and orbit is still where nova would go.
+    let five = "2026-12-07T16:00:00Z";
+    lab.set_quota("nova@example.com", two_groups((0.8, 0.6), (0.0, 0.0), five));
+    lab.set_quota(
+        "orbit@example.com",
+        two_groups((0.9, 0.9), (0.0, 0.0), five),
+    );
+    lab.command("refresh", None, false).unwrap();
+    lab.settle(NOW + 1);
+    assert_eq!(
+        lab.fake.signed_in().as_deref(),
+        Some("nova@example.com"),
+        "Claude and GPT used up: no switch"
+    );
+    let snapshot = lab.snapshot(NOW + 1);
+    assert_eq!(snapshot["main"], "gemini");
+    assert_eq!(snapshot["relay"]["next"], orbit);
+    assert!(
+        snapshot["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["kind"] != "relay")
+    );
+    // Gemini at its line: the switch goes to orbit, whose Claude and GPT are still used up.
+    lab.set_quota(
+        "nova@example.com",
+        two_groups((0.03, 0.5), (1.0, 1.0), five),
+    );
+    lab.command("refresh", None, false).unwrap();
+    lab.settle(NOW + 60);
+    assert_eq!(lab.fake.signed_in().as_deref(), Some("orbit@example.com"));
+    assert_eq!(lab.snapshot(NOW + 60)["records"][0]["kind"], "relay");
 }
 
 #[test]
@@ -761,6 +818,45 @@ fn a_warm_up_by_the_hour_starts_an_idle_window_once_with_the_cheapest_model() {
     // The window runs now: nothing more until it ends.
     lab.settle(NOW + 400);
     assert_eq!(lab.fake.methods(None, "converse").len(), 1);
+}
+
+#[test]
+fn a_warm_up_starts_gemini_s_window_and_leaves_the_other_groups_alone() {
+    let mut lab = Lab::new();
+    let (nova, _) = lab.two_accounts();
+    // Both groups' five hours are idle.
+    lab.set_quota(
+        "nova@example.com",
+        two_groups((1.0, 0.6), (1.0, 0.6), "2026-12-07T19:00:00Z"),
+    );
+    lab.command("refresh", None, false).unwrap();
+    lab.settle(NOW + 1);
+    let hour = (0..24u8)
+        .find(|h| crate::warmup::slot(*h, NOW + 2).is_some_and(|s| NOW + 2 - s < 3600))
+        .unwrap();
+    lab.runtime
+        .command(
+            Command {
+                action: "warmup",
+                account: Some(&nova),
+                label: None,
+                enabled: Some(true),
+                auto: Some(false),
+                hour: Some(hour),
+                ids: None,
+                rule: None,
+                reset_id: None,
+                drag: false,
+                confirm: false,
+            },
+            NOW + 2,
+        )
+        .unwrap();
+    lab.settle(NOW + 2);
+    lab.settle(NOW + 400);
+    let sent = lab.fake.methods(None, "converse");
+    assert_eq!(sent.len(), 1, "one message, for Gemini");
+    assert_eq!(sent[0]["model"], "MODEL_PLACEHOLDER_M2");
 }
 
 #[test]

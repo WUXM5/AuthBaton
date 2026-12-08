@@ -516,9 +516,9 @@ enum Fixture {
                         ["at": now - 28 * 3600, "from": "Studio-5G", "to": "我的 iPhone", "result": "timeout", "message": "5 分钟没等到空闲，网络没动"]],
         ]
     }
-    // Antigravity 桌面 (v0.43), shaped like the Gemini neon 稿: nova in use with two groups, orbit next, vega's week
-    // at its line in Gemini with the five hours still counting (as 12-08's real test account) and spent in Claude/GPT
-    // (cards), sol on a weekly-only Gemini plan, lab refused by Google.
+    // Antigravity 桌面 (v0.43): nova in use with two groups, orbit next, vega's week at its line in Gemini with the
+    // five hours still counting (as 12-08's real test account) and spent in Claude/GPT (cards), sol on a weekly-only
+    // Gemini plan, lab refused by Google.
     static func antigravity(_ data: inout [String: Any], _ variant: String, now: Double) {
         func at(_ seconds: Double) -> Double { (now + seconds).rounded() }
         func window(_ id: String, _ span: String, _ remaining: Double, _ resets: Double?, disabled: Bool = false) -> [String: Any] {
@@ -537,17 +537,17 @@ enum Fixture {
             ["id": id, "label": label, "count": count, "expires_at": expires.map { at($0) } as Any, "claimable": ineligible == nil,
              "ineligible": ineligible as Any, "buckets": buckets]
         }
-        func account(_ id: String, _ email: String, current: Bool = false, groups: [[String: Any]]?, inUse: [String] = [], cards: [[String: Any]] = [],
+        func account(_ id: String, _ email: String, current: Bool = false, groups: [[String: Any]]?, cards: [[String: Any]] = [],
                      order: String = "switch_only", participate: Bool = true, needsLogin: Bool = false,
                      warmup: [String: Any] = ["mode": "off", "hour": 9]) -> [String: Any] {
             ["id": id, "email": email, "name": NSNull(), "label": email, "added_at": at(-9 * 86400), "current": current, "needs_login": needsLogin,
              "rule": ["participate": participate, "order": order, "below": 2], "latch": NSNull(),
              "quota": groups.map { ["checked_at": at(-120), "groups": $0, "resets": cards] } as Any,
-             "in_use": inUse, "quota_error": NSNull(), "warmup": warmup]
+             "quota_error": NSNull(), "warmup": warmup]
         }
         var accounts: [[String: Any]] = [
             account("ag-nova", "nova@example.com", current: variant != "agunknown",
-                    groups: [gemini(five: 74, week: 62, fiveIn: 3.1 * 3600), thirdParty(five: 38, week: 26)], inUse: ["gemini", "3p"],
+                    groups: [gemini(five: 74, week: 62, fiveIn: 3.1 * 3600), thirdParty(five: 38, week: 26)],
                     cards: [card("weekly", "Weekly reset", 1, 26 * 60, buckets: ["gemini-weekly", "3p-weekly"]),
                             card("group", "Model group reset", 2, 4.4 * 86400, buckets: ["3p-weekly"])],
                     order: "reset_first",
@@ -575,7 +575,7 @@ enum Fixture {
         }
         data["antigravity"] = [
             "looked": true, "installed": true, "desktop_running": variant != "agoff", "agy_running": variant == "agagy",
-            "signed_out": false, "unreadable": false, "current": current,
+            "signed_out": false, "unreadable": false, "current": current, "main": "gemini",
             "unknown_login": variant == "agunknown" ? "dev@example.com" : NSNull() as Any,
             "accounts": accounts,
             "relay": ["enabled": true, "auto_order": true, "hold_until": NSNull(),
@@ -583,7 +583,7 @@ enum Fixture {
                       "next": variant == "agunknown" ? NSNull() as Any : "ag-orbit"],
             "operation": operation,
             "records": [["at": at(-40 * 60), "kind": "switch", "account": "ag-nova", "ok": true, "message": "已换上 nova@example.com"],
-                        ["at": at(-3 * 3600), "kind": "relay", "account": "ag-vega", "ok": true, "message": "Claude 与 GPT 模型周额度到见底线，换到 nova@example.com"],
+                        ["at": at(-3 * 3600), "kind": "relay", "account": "ag-vega", "ok": true, "message": "见底，换到 nova@example.com"],
                         ["at": at(-26 * 3600), "kind": "warmup", "account": "ag-nova", "ok": true, "message": "已预热 Gemini 模型"]],
             "busy": false, "notice": NSNull(),
         ]
@@ -1331,6 +1331,18 @@ extension NSWindow {
         settle()
     }
 
+    // A right-click: a view's context menu opens from the right mouse-down, and runs the same tracking loop a "…" menu does.
+    static func rightClick(_ window: NSWindow, _ point: NSPoint) {
+        func event(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        NSApp.postEvent(event(.rightMouseUp), atStart: false)
+        window.sendEvent(event(.rightMouseDown))
+        if let up = NSApp.nextEvent(matching: .rightMouseUp, until: Date(), inMode: .default, dequeue: true) { window.sendEvent(up) }
+        settle()
+    }
+
     @discardableResult static func press(_ wanted: String, _ match: Match = .contains, nth: Int = 0) -> Bool {
         // Wait until the target exists and has stopped moving: sheets, alerts and save bars animate in.
         var found = hits(wanted, match)
@@ -1525,6 +1537,25 @@ extension NSWindow {
             check.expect(false, "找到「\(name)」的更多操作菜单")
         }
     }
+    // A right-click on an account's name (the leftmost of its names: its row), with `choice` picked from the menu.
+    func context(_ name: String, choose choice: String?) {
+        Driver.menuChoice = choice
+        Driver.lastMenu = []
+        if let hit = Driver.hits(name).min(by: { $0.rect.minX < $1.rect.minX }) {
+            Driver.rightClick(hit.window, hit.center)
+            Driver.settle()
+        } else {
+            check.expect(false, "找到「\(name)」")
+        }
+        Driver.menuChoice = nil
+    }
+    // The switch level with a label, right of it.
+    func toggle(beside anchors: [Driver.Hit]) -> NSSwitch? {
+        Driver.views(NSSwitch.self).first { view in
+            let rect = view.convert(view.bounds, to: nil)
+            return anchors.contains { $0.window == view.window && abs(rect.midY - $0.rect.midY) < 14 && rect.minX > $0.rect.maxX }
+        }
+    }
     // SNAP=1 keeps a picture of every window at this point, for reading what OCR could not.
     func snap(_ name: String) {
         guard ProcessInfo.processInfo.environment["SNAP"] != nil else { return }
@@ -1560,7 +1591,7 @@ extension NSWindow {
         UserDefaults.standard.removeObject(forKey: "dismissedExpiryReminders")
         for key in [ClaudeUse.key, ClaudeUse.scopeKey, ClaudeUse.driftKey, CodexUse.key, CodexUse.hotKey, Onboarding.codexKey, Onboarding.claudeKey,
                     ClaudeRelayDeck.expandedKey, ClaudeDrawer.openKey, CodexRelayDeck.expandedKey, CodexDrawer.openKey, ExternalGroup.openKey,
-                    ChatOnlyPill.quietKey] {
+                    ChatOnlyPill.quietKey, "antigravity.deckExpanded", "antigravity.drawerOpen", AgOtherGroups.openKey] {
             UserDefaults.standard.removeObject(forKey: key)
         }
         // 无感换号's one-time sheet would open over any Claude page with two accounts; sections that test it clear this.
@@ -3449,7 +3480,8 @@ extension NSWindow {
         Fixture.load("warmauto", into: state)
         select(.claude, "c-a")
         check.visible("自动 · 07:30", "自动模式的按钮写今天的起点")
-        check.visible("12:30 午休", "下拉下面一行写服务给的说明")
+        // OCR reads 午休 as 年休 once the page has a scroll bar (12-08); 开工 reads the same either way.
+        check.visible("10:30 开工", "下拉下面一行写服务给的说明")
         state.calls.removeAll()
         Driver.menuChoice = "08:00"
         Driver.lastMenu = []
@@ -3516,51 +3548,54 @@ extension NSWindow {
         select(.accounts)
         UserDefaults.standard.set("0.37.3", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.43.0", "记的版本更旧：开着的窗口弹出更新说明")
+        check.visible("已更新到 0.44.0", "记的版本更旧：开着的窗口弹出更新说明")
         // OCR reads 级 as 級 now and then.
         check.visible("从 0.37.3", "副标题写从哪版升级")
-        check.visible("支持 Antigravity 桌面版", "列出这一版的条目")
+        check.visible("右击账号就能打开菜单", "列出这一版的条目")
         // OCR drops the 的 in 跳过的 now and then.
-        check.visible("13 个版本（0.42.1、0.42.0", "中间的版本收成一行")
+        check.visible("14 个版本（0.43.0、0.42.1", "中间的版本收成一行")
         check.expect(!Driver.visible("0.41.4 · 12月4日", wait: 0.3), "跳过的版本默认收着")
-        Driver.press("展开")
-        check.visible("0.42.0 · 12月5日", "展开后列出跳过的版本")
+        // 0.44.0's notes say 展开 too; the button's line starts with it.
+        Driver.press("展开", .prefix)
+        check.visible("0.43.0 · 12月8日", "展开后列出跳过的版本")
+        // Under the open list OCR loses the white 知道了 on its button (the card is right: SNAP shows it whole).
+        Driver.press("收起", .prefix)
         check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3" && model.pending != nil, "弹出时还不算看过")
         // The window closed with it still up: not seen, and back the next time the window is opened.
         model.windowGone()
         check.expect(model.shown == nil && model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3",
                      "没关掉就关了窗口：不算看过")
         model.windowAppeared()
-        check.visible("已更新到 0.43.0", "下次打开窗口再弹")
+        check.visible("已更新到 0.44.0", "下次打开窗口再弹")
         Driver.press("知道了")
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil, "「知道了」关掉")
-        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.43.0" && model.pending == nil, "关掉才记为看过")
+        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.0" && model.pending == nil, "关掉才记为看过")
         model.launch()
         check.expect(model.pending == nil && model.shown == nil, "同一版本再打开不弹")
-        UserDefaults.standard.set("0.42.1", forKey: ChangelogModel.seenKey)
+        UserDefaults.standard.set("0.43.0", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("从 0.42.1", "从上一版升级")
+        check.visible("从 0.43.0", "从上一版升级")
         check.expect(!Driver.visible("之前跳过", wait: 0.3), "没有跳过的版本时不写那一行")
         Driver.escape(main)
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.43.0", "Esc 关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.0", "Esc 关掉，记为看过")
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.43.0", "再升一次又弹")
+        check.visible("已更新到 0.44.0", "再升一次又弹")
         Driver.click(main, NSPoint(x: main.contentView!.bounds.width - 60, y: 60))
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.43.0", "点外面关掉，记为看过")
-        UserDefaults.standard.set("0.43.0", forKey: ChangelogModel.seenKey)
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.0", "点外面关掉，记为看过")
+        UserDefaults.standard.set("0.99.0", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.43.0",
+        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.99.0",
                      "降级不弹，也不改记下的版本")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: false)
-        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.43.0",
+        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.0",
                      "全新安装只记下版本、不弹")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: true)
-        check.visible("已更新到 0.43.0", "老用户第一次装上带更新说明的版本：当成升级弹出")
+        check.visible("已更新到 0.44.0", "老用户第一次装上带更新说明的版本：当成升级弹出")
         check.expect(!Driver.visible("从 0.", wait: 0.3), "副标题不写从哪版升级")
         Driver.press("知道了")
         // An update relaunching AuthBaton on its own: the window coming up with it does not count.
@@ -3606,12 +3641,12 @@ extension NSWindow {
         model.launch()
         var opened = 0
         var panel = open(MenuBarPanel(openWindow: { opened += 1 }), size: NSSize(width: 306, height: 700))
-        check.visible("已更新到 0.43.0", "面板里写已更新到哪版")
+        check.visible("已更新到 0.44.0", "面板里写已更新到哪版")
         Driver.press("看看变了什么")
         check.expect(opened == 1 && model.shown == .update(from: "0.37.3"), "点了打开主窗口并弹出更新说明")
         check.expect(model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3", "弹框还没关时不算看过")
         model.close()
-        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.43.0", "关掉弹框记为看过")
+        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.0", "关掉弹框记为看过")
         check.expect(!Driver.visible("看看变了什么", wait: 0.5), "面板里的提示消失")
         panel.orderOut(nil)
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
@@ -3629,12 +3664,12 @@ extension NSWindow {
     section(62, "侧栏左下角版本号（12-01 Gemini 稿）：淡灰写当前版本，点了打开全部更新记录，逐版写版本和日期；「关闭」关掉") {
         select(.accounts)
         // OCR reads the small v0 as VO.
-        check.visible(".43.0", "侧栏左下角写当前版本")
-        Driver.press(".43.0")
-        check.visible("0.43.0 · 12月8日", "打开全部更新记录，每一版写版本和日期")
-        check.visible("0.42.0 · 12月5日", "上一版也在")
+        check.visible(".44.0", "侧栏左下角写当前版本")
+        Driver.press(".44.0")
+        check.visible("0.44.0 · 12月8日", "打开全部更新记录，每一版写版本和日期")
+        check.visible("0.43.0 · 12月8日", "上一版也在")
         Driver.press("关闭", .exact)
-        check.expect(!Driver.visible("0.43.0 · 12月8日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
+        check.expect(!Driver.visible("0.44.0 · 12月8日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
     }
     section(63, "无感换号插件要更新（12-02）：开着无感换号、装的插件比 App 带的旧时，Claude 页顶上一条醒目提示带「更新插件」，点了发 code_relay_install confirm:true；算一件要处理的事，菜单栏点名、指向 Claude 页；插件是新的就不提") {
         Fixture.load("coderelayupdate", into: state)
@@ -3708,7 +3743,7 @@ extension NSWindow {
         Driver.settle()
         check.expect(AppNavigation.shared.claudeDetail == nil, "点它的名字不开详情")
     }
-    section(66, "Antigravity 桌面（12-07 Gemini neon 稿）：在用卡按模型组分栏，周额度用完的组写 5 小时不适用，缺组的号写明；队列行「换上」先确认再发带 confirm 的 switch，agy 在跑时点不了；见底的号「用重置卡」选卡后发 claim；自动接力开关先确认") {
+    section(66, "Antigravity 桌面（12-08 改用 Codex / Claude 那套卡片和队列）：在用卡的大数字是 Gemini 的 5 小时和 7 天，Claude 与 GPT 默认折叠成一行，点开才有数；登录失效的号留在队列里；队列行「换上」先确认再发带 confirm 的 switch，agy 在跑时点不了；Gemini 见底的号「用 1 张重置卡」选卡后发 claim；自动接力开关先确认") {
         main.setContentSize(NSSize(width: 1020, height: 1500))
         defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
         // A row's button: level with the account's name in the queue (the leftmost of its names), right of it.
@@ -3721,12 +3756,16 @@ extension NSWindow {
         }
         Fixture.load("antigravity", into: state)
         select(.antigravity)
-        check.visible("Gemini 模型", "在用卡按模型组分栏：Gemini 模型")
-        check.visible("Claude 与 GPT 模型", "在用卡按模型组分栏：Claude 与 GPT 模型")
-        check.visible("5 小时不适用", "周额度用完的组写 5 小时不适用")
-        check.expect(Driver.count("5 小时不适用") == 1, "周额度只是到见底线、5 小时还在计时的组不写 5 小时不适用")
-        check.visible("没有 Claude/GPT 额度", "缺组的号写明没有这组")
-        check.visible("需要重新登录", "登录失效的号在不参与抽屉里")
+        // OCR misreads the small caption beside the figure; the figure and the window's name are enough.
+        check.expect(Driver.visible("74") && Driver.visible("5小时"), "在用卡的大数字是 Gemini 的 5 小时（74%）和 7 天")
+        check.visible("Claude 与 GPT 模型", "Claude 与 GPT 在卡片里只留一行")
+        check.expect(!Driver.visible("38%", wait: 0.3) && !Driver.visible("26%", wait: 0.3), "默认折叠：不显示 Claude 与 GPT 的额度")
+        check.expect(Driver.visible("自动接力队列") && Driver.visible("5个参与"), "队列是 Codex / Claude 那一套：标题、参与数")
+        check.expect(Driver.visible("需重新登录") && !Driver.visible("不参与自动接力", wait: 0.3), "登录失效的号留在队列里写「需重新登录」，没有不参与的号就没有抽屉")
+        Driver.press("Claude 与 GPT 模型")
+        check.expect(Driver.visible("38%") && Driver.visible("26%") && UserDefaults.standard.bool(forKey: AgOtherGroups.openKey), "点开后显示它的 5 小时和 7 天，并记住")
+        Driver.press("Claude 与 GPT 模型")
+        check.expect(!Driver.visible("38%", wait: 0.3), "再点收起")
         state.calls.removeAll()
         check.expect(pressQueue("orbit@example.com", "换上"), "orbit 那一行有「换上」")
         check.visible("确认换上", "换号先确认")
@@ -3736,22 +3775,22 @@ extension NSWindow {
         check.expect(switched.contains("\"antigravity_action\":\"switch\"") && switched.contains("\"ag-orbit\"") && switched.contains("\"confirm\":true"),
                      "确认后发 switch，带账号和 confirm")
         state.calls.removeAll()
-        check.expect(pressQueue("vega@example.com", "用重置卡"), "见底的 vega 给「用重置卡」")
+        check.expect(pressQueue("vega@example.com", "用 1 张重置卡"), "Gemini 见底的 vega 给「用 1 张重置卡」")
         check.visible("选一张重置卡", "用卡先选卡")
         check.visible("暂不可用：只有套餐管理员能用", "不能用的卡写原因")
-        Driver.press("用 1 张重置卡", .exact)
+        check.expect(check.lastCall("accounts.antigravity") == nil, "选卡前什么都不发")
+        if let sheet = main.attachedSheet, let button = Driver.hits("用 1 张重置卡", .exact).first(where: { $0.window == sheet }) {
+            Driver.click(button.window, button.center)
+        } else {
+            check.expect(false, "选卡框里有「用 1 张重置卡」")
+        }
         let claimed = check.lastCall("accounts.antigravity") ?? ""
         check.expect(claimed.contains("\"claim\"") && claimed.contains("\"ag-vega\"") && claimed.contains("\"reset_id\":\"weekly\"") && claimed.contains("\"confirm\":true"),
                      "默认选最早到期的那种卡，发 claim")
         state.calls.removeAll()
-        // OCR reads this small 自 as 目 now and then; the label is the line with 动接力 that is neither the title nor the drawer's.
-        let labels = Driver.hits("动接力").filter { !$0.text.contains("队列") && !$0.text.contains("参与") }
-        let relaySwitch = Driver.views(NSSwitch.self).first { view in
-            let rect = view.convert(view.bounds, to: nil)
-            return labels.contains { $0.window == view.window && abs(rect.midY - $0.rect.midY) < 14 && rect.minX > $0.rect.minX && rect.minX - $0.rect.minX < 120 }
-        }
-        if let toggle = relaySwitch {
-            Driver.click(toggle)
+        // OCR reads this small 自 as 目 now and then; the label is the line with 动接力 that is neither the title nor a count.
+        if let relay = toggle(beside: Driver.hits("动接力").filter { !$0.text.contains("队列") && !$0.text.contains("参与") }) {
+            Driver.click(relay)
             check.visible("关闭 Antigravity 自动接力？", "关自动接力先确认")
             Driver.press("关闭", .exact)
             let relay = check.lastCall("accounts.antigravity") ?? ""
@@ -3766,6 +3805,75 @@ extension NSWindow {
         state.calls.removeAll()
         _ = pressQueue("orbit@example.com", "换上")
         check.expect(!Driver.visible("确认换上", wait: 0.5), "agy 在跑时「换上」点不了")
+    }
+    section(67, "右键菜单（12-08）：在账号的行或卡片上右击，弹出它「…」里的那几项；Codex、Claude、Antigravity 都一样，选了就照做") {
+        main.setContentSize(NSSize(width: 1020, height: 1300))
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
+        select(.codex)
+        more("lab team", choose: nil)
+        let dots = Driver.lastMenu.map(\.title)
+        context("lab team", choose: nil)
+        check.expect(!dots.isEmpty && Driver.lastMenu.map(\.title) == dots, "Codex 队列行：右键菜单和「…」是同样几项")
+        if dots.isEmpty || Driver.lastMenu.map(\.title) != dots { print("    「…」：\(dots)\n    右键：\(Driver.lastMenu.map(\.title))") }
+        context("lab team", choose: "重命名…")
+        check.expect(Driver.visible("当名称"), "右键选「重命名…」打开重命名框")
+        Driver.press("取消", .exact)
+        print("  → Claude")
+        Fixture.load("inuse", into: state)
+        select(.claude)
+        context("beta-2", choose: nil)
+        let claude = Driver.lastMenu.map(\.title)
+        check.expect(["账号详情", "查询额度", "移出自动接力", "重新登录…", "重命名…", "执行记录"].allSatisfy(claude.contains) && claude.contains { $0.contains("移除") },
+                     "Claude 队列行：右键列出账号详情、查询额度、移出自动接力、重新登录、重命名、执行记录、移除")
+        state.calls.removeAll()
+        context("beta-2", choose: "移出自动接力")
+        for _ in 0..<10 where check.lastCall("accounts.strategy") == nil { Driver.settle(0.2) }
+        let left = sentRules(check.lastCall("accounts.strategy")).first { $0["id"] as? String == "c-b2" }
+        check.expect(left?["participate"] as? Bool == false, "右键选「移出自动接力」发送 beta-2 不参与的规则")
+        print("  → Antigravity")
+        Fixture.load("antigravity", into: state)
+        select(.antigravity)
+        context("orbit@example.com", choose: nil)
+        let antigravity = Driver.lastMenu.map(\.title)
+        check.expect(["查询额度", "移出自动接力", "重新登录…", "重命名…", "执行记录"].allSatisfy(antigravity.contains) && antigravity.contains { $0.contains("移除") },
+                     "Antigravity 队列行：右键列出查询额度、移出自动接力、重新登录、重命名、执行记录、移除")
+        state.calls.removeAll()
+        context("orbit@example.com", choose: "移出自动接力")
+        for _ in 0..<10 where check.lastCall("accounts.antigravity") == nil { Driver.settle(0.2) }
+        let rule = check.lastCall("accounts.antigravity") ?? ""
+        check.expect(rule.contains("\"antigravity_action\":\"rule\"") && rule.contains("\"ag-orbit\"") && rule.contains("\"participate\":false"),
+                     "右键选「移出自动接力」发 rule，orbit 不参与")
+    }
+    section(68, "Claude 账号详情（12-08）：自动接力卡里是「参与自动接力」开关，关掉就发不参与的规则；Claude Chat 的「下一个」在另一张卡里，只动桌面的轮换") {
+        main.setContentSize(NSSize(width: 1020, height: 1300))
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
+        Fixture.load("inuse", into: state)
+        select(.claude)
+        AppNavigation.shared.claudeDetail = "c-b4"
+        Driver.settle(0.6)
+        check.expect(Driver.visible("ClaudeChat") && !Driver.hits("动接力").filter({ $0.text.contains("参与") }).isEmpty,
+                     "详情页：自动接力卡有「参与自动接力」，「下一个」在 Claude Chat 卡里")
+        state.calls.removeAll()
+        if let relay = toggle(beside: Driver.hits("动接力").filter { $0.text.contains("参与") }) {
+            check.expect(relay.state == .on, "参与接力的号，开关是开的")
+            Driver.click(relay)
+            for _ in 0..<10 where check.lastCall("accounts.strategy") == nil { Driver.settle(0.2) }
+            let left = sentRules(check.lastCall("accounts.strategy")).first { $0["id"] as? String == "c-b4" }
+            check.expect(left?["participate"] as? Bool == false, "关掉「参与自动接力」发送 beta-4 不参与的规则")
+            check.expect(check.lastCall("accounts.claude_desktop") == nil, "不动桌面的「下一个」")
+        } else {
+            check.expect(false, "找到「参与自动接力」开关")
+        }
+        state.calls.removeAll()
+        if let next = toggle(beside: Driver.hits("下一个")) {
+            Driver.click(next)
+            for _ in 0..<10 where check.lastCall("accounts.claude_desktop") == nil { Driver.settle(0.2) }
+            let call = check.lastCall("accounts.claude_desktop") ?? ""
+            check.expect(call.contains("\"desktop_action\":\"disable\"") && call.contains("\"h-b4\""), "关掉「下一个」只发桌面的 disable")
+            check.expect(check.lastCall("accounts.strategy") == nil, "不改自动接力的规则")
+        } else {
+            check.expect(false, "找到「下一个」开关")
+        }
     }
     main.orderOut(nil)
     UserDefaults.standard.removeObject(forKey: "dismissedExpiryReminders")
@@ -3906,8 +4014,11 @@ extension NSWindow {
             // HINT=<account id> draws that queue row's reason bubble; WING=1 lifts the card beside 在用.
             RelayHint.shared.id = ProcessInfo.processInfo.environment["HINT"]
             RelayWing.shared.previewOpen = ProcessInfo.processInfo.environment["WING"] != nil
-            // EXPANDED=1 draws the Codex queue as cards.
+            // EXPANDED=1 draws the Codex and Antigravity queues as cards; OTHERS=1 unfolds Antigravity's other model groups.
             UserDefaults.standard.set(ProcessInfo.processInfo.environment["EXPANDED"] != nil, forKey: CodexRelayDeck.expandedKey)
+            UserDefaults.standard.set(ProcessInfo.processInfo.environment["EXPANDED"] != nil, forKey: "antigravity.deckExpanded")
+            UserDefaults.standard.set(ProcessInfo.processInfo.environment["OTHERS"] != nil, forKey: AgOtherGroups.openKey)
+            UserDefaults.standard.removeObject(forKey: "antigravity.drawerOpen")
             // CHANGELOG=0.37.3 is an update from that version, =first an existing user's first notes, =all every version.
             switch ProcessInfo.processInfo.environment["CHANGELOG"] {
             case nil: UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
@@ -3922,6 +4033,8 @@ extension NSWindow {
             if !(args.count > 3 && args[3] == "menubar") {
                 AppNavigation.shared.show(page(args.count > 3 ? args[3] : "accounts"), select: args.count > 4 ? args[4] : nil)
             }
+            // DETAIL=<entry id> opens that Claude account's detail page.
+            if let detail = ProcessInfo.processInfo.environment["DETAIL"] { AppNavigation.shared.claudeDetail = detail }
             // DUMP_SIZE=1020x1500 shows a long page whole; 1600x900 a wide window.
             let size = (ProcessInfo.processInfo.environment["DUMP_SIZE"] ?? "1020x765").split(separator: "x").compactMap { Double($0) }
             let menubar = args.count > 3 && args[3] == "menubar"

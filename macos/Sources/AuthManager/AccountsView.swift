@@ -384,6 +384,7 @@ private struct BenchRow: View {
         .background(hovering ? Palette.hover : .clear)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
+        .accountMenu(account, directory, open: open)
     }
 
     // Under the name: what is wrong if anything, otherwise the reset cards.

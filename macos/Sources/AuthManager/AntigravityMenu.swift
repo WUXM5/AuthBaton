@@ -10,7 +10,8 @@ struct AgMenuRing: View {
 
     var body: some View {
         let current = status.currentAccount
-        let group = current?.watched.min { ($0.least ?? 101) < ($1.least ?? 101) }
+        // Gemini's windows: the ones the relay goes by.
+        let group = current.flatMap { status.gemini($0) }
         let windows = (group?.live ?? []).sorted { $0.span == "five" && $1.span != "five" }
         let compact = size < 60
         Button {
@@ -85,7 +86,7 @@ struct AgMenuSwitchList: View {
     private func key(_ account: AntigravityAccount) -> String { "antigravity-\(account.id)" }
 
     private func row(_ account: AntigravityAccount, next: Bool) -> some View {
-        AgMenuRow(account: account, open: expanded == key(account), next: next) {
+        AgMenuRow(account: account, lowest: status.lowest(account), open: expanded == key(account), next: next) {
             service.clearAccountError()
             expanded = expanded == key(account) ? nil : key(account)
         }
@@ -136,6 +137,8 @@ struct AgMenuSwitchList: View {
 
 private struct AgMenuRow: View {
     let account: AntigravityAccount
+    // What is left of Gemini.
+    let lowest: Int?
     let open: Bool
     let next: Bool
     let action: () -> Void
@@ -149,8 +152,8 @@ private struct AgMenuRow: View {
                 if next { PointerMark().fill(Palette.brand).frame(width: 6, height: 7.5).help("在用的号见底后换到这个号") }
                 if account.needsLogin { Circle().fill(Palette.attentionDot).frame(width: 5, height: 5) }
                 Spacer(minLength: 3.5)
-                if let lowest = account.lowest {
-                    AgBar(remaining: Double(lowest), amber: lowest <= account.rule.below, height: 3.5).frame(width: 44)
+                if let lowest {
+                    QuotaBar(remaining: lowest, height: 3.5).frame(width: 44)
                     Text("\(lowest)%").font(.system(size: 11)).foregroundStyle(Palette.ink2).monospacedDigit()
                         .lineLimit(1).frame(width: 34, alignment: .trailing)
                 } else {
@@ -164,6 +167,6 @@ private struct AgMenuRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .accessibilityLabel("换上 \(account.label)" + (account.lowest.map { "，剩余 \($0)%" } ?? ""))
+        .accessibilityLabel("换上 \(account.label)" + (lowest.map { "，剩余 \($0)%" } ?? ""))
     }
 }

@@ -273,6 +273,9 @@ enum CodexStrategyOrder: String, Codable, CaseIterable, Identifiable, Sendable {
 struct CodexStrategyConfig: Decodable, Equatable, Sendable {
     var enabled = RelaySwitches()
     var accounts: [Rule] = []
+    // Whose rules these are when not Codex and Claude's shared ones: "antigravity", which keeps its own and takes
+    // changes its own way (AntigravityStatus.directory). The service never sends this.
+    var tool: String? = nil
     struct Rule: Decodable, Identifiable, Equatable, Sendable {
         let id: String
         // New accounts never spend credits until the user picks an order that resets.

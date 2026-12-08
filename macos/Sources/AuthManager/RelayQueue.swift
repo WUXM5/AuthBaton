@@ -16,6 +16,15 @@ enum RelayRules {
     @MainActor static func save(_ config: CodexStrategyConfig?, _ service: ServiceController, provider: String? = nil, drag: Bool? = nil,
                                 holdUntil: Int? = nil) async {
         guard let config else { return }
+        // Antigravity keeps its own rules and takes a changed rule or a new order one at a time; an undone drag ends
+        // the hold the drag began.
+        if config.tool == "antigravity" {
+            guard let changes = service.directory?.antigravity?.changes(to: config) else { return }
+            for change in changes.rules { await service.antigravity("rule", account: change.id, rule: change.rule) }
+            if let order = changes.order { await service.antigravity("order", ids: order, drag: drag) }
+            if holdUntil == 0 { await service.antigravity("resume") }
+            return
+        }
         await service.accountOperation("accounts.strategy", params: LoginParams(
             provider: provider, confirm: true, strategy: config.input, drag: drag, hold_until: holdUntil))
     }
@@ -23,6 +32,10 @@ enum RelayRules {
     // Turning a tool's auto order on or off, resuming it now, or reading Claude's one-time notice: no confirmation.
     @MainActor static func order(_ action: String, _ provider: String, _ service: ServiceController) async {
         service.clearAccountError()
+        if provider == "antigravity" {
+            if action == "resume" { await service.antigravity("resume") } else { await service.antigravity("auto_order", enabled: action == "on") }
+            return
+        }
         await service.accountOperation("accounts.auto_order", params: LoginParams(provider: provider, order_action: action))
     }
 
@@ -56,7 +69,12 @@ enum RelayRules {
 
 extension AccountDirectory {
     // Whether this tool's relay is on; each page has its own switch.
-    func relayOn(_ provider: String) -> Bool { strategy?.config.enabled.on(provider) == true }
+    func relayOn(_ provider: String) -> Bool {
+        provider == "antigravity" ? antigravity?.relay.enabled == true : strategy?.config.enabled.on(provider) == true
+    }
+
+    // The directory that holds a tool's rules: Antigravity keeps its own.
+    func rules(of provider: String) -> AccountDirectory? { provider == "antigravity" ? antigravity?.directory : self }
 
     // One tool's rules in relay order; each one's place is its 第 N 位.
     func relayRules(_ provider: String) -> [CodexStrategyConfig.Rule] {
@@ -65,7 +83,9 @@ extension AccountDirectory {
 
     // One tool's queue as the service ranks it; nil from a service without auto order.
     func queue(_ provider: String) -> QueueStatus? {
-        provider == "claude" ? strategy?.queue?.claude : provider == "codex" ? strategy?.queue?.codex : nil
+        // Antigravity says whether its order is automatic and held; its queue already comes ranked.
+        if provider == "antigravity" { return antigravity.map { QueueStatus(on: $0.relay.autoOrder, holdUntil: $0.relay.holdUntil, accounts: []) } }
+        return provider == "claude" ? strategy?.queue?.claude : provider == "codex" ? strategy?.queue?.codex : nil
     }
 
     // The queue follows the week resets now: this tool's relay and its auto order on, and the person's order not held.
@@ -113,6 +133,7 @@ extension AccountDirectory {
     // relay_target decides it, the same rule the switch uses; nothing is worked out here.
     func relayNext(_ provider: String) -> String? {
         guard relayOn(provider) else { return nil }
+        if provider == "antigravity" { return antigravity?.relay.next }
         return provider == "claude" ? strategy?.nextClaude : strategy?.nextCodex
     }
 
@@ -175,7 +196,7 @@ final class RelayUndo: ObservableObject {
     }
 
     func undo(_ service: ServiceController) {
-        guard let item, let config = service.directory?.relayConfig(item.provider, order: item.order) else { return }
+        guard let item, let config = service.directory?.rules(of: item.provider)?.relayConfig(item.provider, order: item.order) else { return }
         self.item = nil
         expiry?.cancel()
         Task { await RelayRules.save(config, service, provider: item.provider, holdUntil: Int(item.holdUntil ?? 0)) }
@@ -317,6 +338,7 @@ struct RelayOrderPanel: View {
             }
             Text(provider == "codex"
                  ? "快重置且用不完的号排前面；只在 Codex 没有任务在跑时换回，不暂停任何对话。关掉时按固定顺序、见底才换。"
+                 : provider == "antigravity" ? "快重置且用不完的号排前面，见底时先换到它。手动改顺序后保持 10 小时。"
                  : "快重置且用不完的号排前面；5 小时回满后自动换回第 1 位。手动改顺序后保持 10 小时。")
                 .font(.system(size: 11)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
         }
@@ -447,7 +469,7 @@ struct ResetCountChip: View {
 }
 
 // Pressing dims the chip; one that cannot be used keeps its look, where .plain would grey it out.
-private struct ChipPress: ButtonStyle {
+struct ChipPress: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.opacity(configuration.isPressed ? 0.72 : 1)
     }
@@ -711,7 +733,8 @@ struct RelayNextCard: View {
             .padding(.horizontal, 15).padding(.top, back == nil ? 13 : 10).padding(.bottom, back == nil ? 12 : 8)
             Spacer(minLength: 0)
             HStack(spacing: 8) {
-                Pill((account.creditCount ?? 0) > 0 ? "\(account.creditCount ?? 0) 张重置卡" : "没有重置卡", small: true)
+                let cards = directory.ag(account)?.cardCount ?? account.creditCount ?? 0
+                Pill(cards > 0 ? "\(cards) 张重置卡" : "没有重置卡", small: true)
                 Spacer(minLength: 6)
                 Button(action: switchNow) {
                     HStack(spacing: 5) {

@@ -204,10 +204,13 @@ struct DueFigure: View {
 struct ExtraQuotaRow: View {
     let window: AccountQuota
     var notch: Int? = nil
+    // Rows under one another line their bars up.
+    var labelWidth: CGFloat? = nil
 
     var body: some View {
         HStack(spacing: 7) {
             Text(window.scope ?? window.shortLabel).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                .frame(width: labelWidth, alignment: .leading)
             QuotaBar(remaining: window.remaining, below: notch, height: 4)
             Text("\(window.remaining)%").font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit()
                 .lineLimit(1).frame(minWidth: 30, alignment: .trailing)
@@ -269,6 +272,70 @@ struct ChancesTicket: View {
 
 // MARK: 更多操作
 
+// An account's own actions: what the … on its card or row opens, and a right-click anywhere on it (12-08).
+struct AccountMenuItems: View {
+    let service: ServiceController
+    let account: ManagedAccount
+    let directory: AccountDirectory
+    let open: (AccountSheet) -> Void
+
+    // While these hold, the account's menus do not open.
+    static func locked(_ service: ServiceController, _ account: ManagedAccount, _ directory: AccountDirectory) -> Bool {
+        if account.external != nil { return service.accountBusy || directory.busy }
+        // A move to the centre or back holds the account until it finishes.
+        return service.accountBusy || directory.busy || directory.recoveryNeeded || account.transferRunning
+    }
+
+    var body: some View {
+        if account.external != nil {
+            // An external source's account: signing in, renewing and removing happen at its source.
+            ExternalMenuItems(service: service, account: account, directory: directory, open: open)
+        } else if account.provider == "antigravity" {
+            AgMenuItems(service: service, account: account, directory: directory, open: open)
+        } else {
+            own
+        }
+    }
+
+    @ViewBuilder private var own: some View {
+        let checkDisabled = service.accountBusy || (directory.checksBlocked ?? true) || account.checkStatus != nil
+        let querying = service.quotaRequests.contains(account.id) || account.usage?.refreshing == true
+        // Two sets: an account this Mac renews, and one the authentication centre renews.
+        let cloud = account.cloudRenewed
+        Button(querying ? "正在查询额度…" : "查询额度") { Task { await service.checkQuota(id: account.id) } }
+            .disabled(querying)
+        if cloud {
+            Button("云端状态检查") { Task { await service.cloudAction("refresh") } }.disabled(directory.cloud?.busy == true)
+            Button("认证检查") { Task { await service.cloudAction("check", id: account.id, confirm: true) } }.disabled(directory.cloud?.busy == true)
+        } else {
+            Button("本地检查") { check(online: false) }.disabled(checkDisabled)
+            Button("认证检查") { check(online: true) }.disabled(checkDisabled || account.state == "unsaved")
+        }
+        Divider()
+        if cloud {
+            Button("更新云端登录…") { open(.login(provider: account.provider, accountID: account.id)) }
+            Button("转回本机续期…") { open(.toLocal(account.id)) }
+        } else {
+            Button("重新登录…") { open(.login(provider: account.provider, accountID: account.id)) }
+            Button("转到云端续期…") { open(.toCloud(account.id)) }
+        }
+        Button("重命名…") { open(.rename(account.id)) }
+        Button("执行记录") { open(.history(account.id)) }
+        Divider()
+        if cloud {
+            Button("从认证中心移除…", role: .destructive) { open(.cloudRemove(account.id)) }
+                .disabled(account.removeBlocker(directory) != nil)
+        } else {
+            Button("从 AuthBaton 移除…", role: .destructive) { open(.remove(account.id)) }
+                .disabled(account.removeBlocker(directory) != nil)
+        }
+    }
+
+    private func check(online: Bool) {
+        Task { await service.accountOperation("accounts.check", params: LoginParams(id: account.id, online: online)) }
+    }
+}
+
 struct AccountMenu: View {
     @EnvironmentObject private var service: ServiceController
     let account: ManagedAccount
@@ -277,47 +344,8 @@ struct AccountMenu: View {
     var filled = false
 
     var body: some View {
-        // An external source's account: signing in, renewing and removing happen at its source.
-        if account.external != nil {
-            ExternalAccountMenu(account: account, directory: directory, open: open, filled: filled)
-        } else {
-            menu
-        }
-    }
-
-    private var menu: some View {
-        let checkDisabled = service.accountBusy || (directory.checksBlocked ?? true) || account.checkStatus != nil
-        let querying = service.quotaRequests.contains(account.id) || account.usage?.refreshing == true
-        // Two sets: an account this Mac renews, and one the authentication centre renews.
-        let cloud = account.cloudRenewed
-        return Menu {
-            Button(querying ? "正在查询额度…" : "查询额度") { Task { await service.checkQuota(id: account.id) } }
-                .disabled(querying)
-            if cloud {
-                Button("云端状态检查") { Task { await service.cloudAction("refresh") } }.disabled(directory.cloud?.busy == true)
-                Button("认证检查") { Task { await service.cloudAction("check", id: account.id, confirm: true) } }.disabled(directory.cloud?.busy == true)
-            } else {
-                Button("本地检查") { check(online: false) }.disabled(checkDisabled)
-                Button("认证检查") { check(online: true) }.disabled(checkDisabled || account.state == "unsaved")
-            }
-            Divider()
-            if cloud {
-                Button("更新云端登录…") { open(.login(provider: account.provider, accountID: account.id)) }
-                Button("转回本机续期…") { open(.toLocal(account.id)) }
-            } else {
-                Button("重新登录…") { open(.login(provider: account.provider, accountID: account.id)) }
-                Button("转到云端续期…") { open(.toCloud(account.id)) }
-            }
-            Button("重命名…") { open(.rename(account.id)) }
-            Button("执行记录") { open(.history(account.id)) }
-            Divider()
-            if cloud {
-                Button("从认证中心移除…", role: .destructive) { open(.cloudRemove(account.id)) }
-                    .disabled(account.removeBlocker(directory) != nil)
-            } else {
-                Button("从 AuthBaton 移除…", role: .destructive) { open(.remove(account.id)) }
-                    .disabled(account.removeBlocker(directory) != nil)
-            }
+        Menu {
+            AccountMenuItems(service: service, account: account, directory: directory, open: open)
         } label: {
             MoreDots(color: filled ? Palette.ink2 : Palette.ink3)
                 .frame(width: 26, height: 26)
@@ -328,14 +356,37 @@ struct AccountMenu: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        // A move to the centre or back holds the account until it finishes.
-        .disabled(service.accountBusy || directory.busy || directory.recoveryNeeded || account.transferRunning)
-        .help(cloud ? "查询额度、检查、更新云端登录、转回本机、重命名、执行记录、移除" : "查询额度、检查、重新登录、转到云端、重命名、执行记录、移除")
+        .disabled(AccountMenuItems.locked(service, account, directory))
+        .help(help)
         .accessibilityLabel("\(account.displayName) 的更多操作")
     }
 
-    private func check(online: Bool) {
-        Task { await service.accountOperation("accounts.check", params: LoginParams(id: account.id, online: online)) }
+    private var help: String {
+        if let external = account.external { return "查询额度、自动接力、执行记录；登录、续期和删号在 \(external.name) 网页" }
+        if account.provider == "antigravity" { return "查询额度、自动接力、预热、重新登录、重命名、执行记录、移除" }
+        return account.cloudRenewed ? "查询额度、检查、更新云端登录、转回本机、重命名、执行记录、移除" : "查询额度、检查、重新登录、转到云端、重命名、执行记录、移除"
+    }
+}
+
+private struct AccountContextMenu: ViewModifier {
+    @EnvironmentObject private var service: ServiceController
+    let account: ManagedAccount
+    let directory: AccountDirectory
+    let open: (AccountSheet) -> Void
+
+    func body(content: Content) -> some View {
+        content.contextMenu {
+            if !AccountMenuItems.locked(service, account, directory) {
+                AccountMenuItems(service: service, account: account, directory: directory, open: open)
+            }
+        }
+    }
+}
+
+extension View {
+    // A right-click anywhere on an account's card or row opens what its … holds.
+    func accountMenu(_ account: ManagedAccount, _ directory: AccountDirectory, open: @escaping (AccountSheet) -> Void) -> some View {
+        modifier(AccountContextMenu(account: account, directory: directory, open: open))
     }
 }
 
@@ -352,6 +403,14 @@ struct AccountActions: View {
     var prominent = false
 
     var body: some View {
+        if account.provider == "antigravity" {
+            AgActions(account: account, directory: directory, open: open, showSwitch: showSwitch, prominent: prominent)
+        } else {
+            actions
+        }
+    }
+
+    private var actions: some View {
         HStack(spacing: 5) {
             if account.transferRunning {
                 // The account waits for its move; the footer says so instead of offering anything.
