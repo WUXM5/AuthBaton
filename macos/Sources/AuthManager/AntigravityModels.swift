@@ -127,7 +127,6 @@ extension AntigravityAccount.Group {
     var five: AntigravityAccount.Window? { windows.first { $0.span == "five" } }
     var week: AntigravityAccount.Window? { windows.first { $0.span == "week" } }
     var live: [AntigravityAccount.Window] { windows.filter { !$0.disabled } }
-    var least: Double? { live.map(\.remaining).min() }
 
     // Google names the groups in English; the two seen so far get Chinese names, short ones where room is tight.
     var title: String { known?.title ?? name }
@@ -142,12 +141,14 @@ extension AntigravityAccount.Group {
 }
 
 extension AntigravityAccount.Window {
-    var percent: Int { Int(remaining.rounded()) }
+    // Whole percent left, rounded down as the shared cards round. Anything still left reads as 1, never 0: the shared
+    // cards take a week at 0 for used up and leave the 5 小时 window out, and Google still serves a week at 0.4%.
+    var percent: Int { remaining <= 0 ? 0 : max(1, Int(remaining.rounded(.down))) }
 
     // The window as the shared cards and rows read one: 5 小时 and 7 天, as Claude's are named.
     func quota(kind: String? = nil) -> AccountQuota? {
         guard span == "five" || span == "week" else { return nil }
-        return AccountQuota(label: span == "five" ? "5 小时窗口" : "7 天窗口", usedPercent: 100 - remaining, resetsAt: resetsAt, resetsAtIso: nil,
+        return AccountQuota(label: span == "five" ? "5 小时窗口" : "7 天窗口", usedPercent: Double(100 - percent), resetsAt: resetsAt, resetsAtIso: nil,
                             scope: nil, kind: kind, expires: nil)
     }
 }
@@ -179,7 +180,7 @@ extension AntigravityStatus {
     func others(_ account: AntigravityAccount) -> [AntigravityAccount.Group] { account.groups.filter { $0.key != main } }
 
     // What is left of Gemini, least first of its windows: the number the sidebar, the menu bar and a switch show.
-    func lowest(_ account: AntigravityAccount) -> Int? { gemini(account)?.least.map { Int($0.rounded()) } }
+    func lowest(_ account: AntigravityAccount) -> Int? { gemini(account)?.live.map(\.percent).min() }
     var lowest: Int? { currentAccount.flatMap(lowest) }
 
     // Only Gemini's five hours are warmed.
