@@ -9,7 +9,7 @@ struct Health {
 }
 
 extension ManagedAccount {
-    var providerName: String { provider == "codex" ? "Codex" : provider == "claude" ? "Claude Code" : "pi" }
+    var providerName: String { provider == "codex" ? "Codex" : provider == "claude" ? "Claude Code" : provider == "antigravity" ? "Antigravity" : "pi" }
 
     // Accounts are grouped by provider, so a leading "Codex · " in the stored label is noise.
     var displayName: String {
@@ -380,7 +380,9 @@ extension AccountDirectory {
     // The service holds a desktop switch until a check or poll in progress finishes, so that work
     // does not disable it; a plain switch needs the service idle.
     func switchDisabled(for account: ManagedAccount) -> Bool {
-        recoveryNeeded || (busy && switchRoute(for: account) != .desktop)
+        // Antigravity: nothing switches while agy runs or another of its jobs does.
+        if account.provider == "antigravity" { return antigravity?.canSwitch != true }
+        return recoveryNeeded || (busy && switchRoute(for: account) != .desktop)
     }
 
     // This Mac's own accounts of a provider in relay order; external rows have a group of their own.

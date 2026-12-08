@@ -10,6 +10,8 @@ import UniformTypeIdentifiers
 struct CodexStage: View {
     let directory: AccountDirectory
     let selection: String?
+    // Whose page this is: Antigravity's is laid out the same way (12-08).
+    var provider = "codex"
     let open: (AccountSheet) -> Void
 
     var body: some View {
@@ -18,11 +20,11 @@ struct CodexStage: View {
             let wing = self.wing
             // One card: the account in use, and the wing it closes on the right.
             HStack(alignment: .top, spacing: -1) {
-                if let current = directory.current("codex") {
+                if let current = directory.current(provider) {
                     CodexCard(account: current, directory: directory, selected: selection == current.id, open: open, joined: wing != nil)
                         .frame(maxWidth: .infinity)
                 } else {
-                    Text("还没有在用的 Codex 账号").font(.system(size: 12)).foregroundStyle(Palette.ink3)
+                    Text("还没有在用的 \(GlyphTile.name(provider)) 账号").font(.system(size: 12)).foregroundStyle(Palette.ink3)
                         .frame(maxWidth: .infinity, minHeight: 96).loopCard(radius: 19)
                 }
                 if let wing { wingView(wing).frame(width: RelayNextCard.width) }
@@ -33,21 +35,22 @@ struct CodexStage: View {
     }
 
     // The account the rules would switch to now. Where no switch can happen (Codex 桌面 not connected, only the CLI)
-    // the page's band says why; the card only says that the queue has nobody left.
+    // the page's band says why; the card only says that the queue has nobody left. Only Codex switches through a
+    // desktop connection.
     private var wing: RelayWingKind? {
-        guard let current = directory.current("codex"), let rule = directory.rule(for: current.id),
-              directory.relayOn("codex"), rule.participate, rule.order.switches else { return nil }
-        let rules = directory.relayRules("codex")
-        let order = directory.relayOrder("codex")
+        guard let current = directory.current(provider), let rule = directory.rule(for: current.id),
+              directory.relayOn(provider), rule.participate, rule.order.switches else { return nil }
+        let rules = directory.relayRules(provider)
+        let order = directory.relayOrder(provider)
         // A switch back the queue waits to make (12-01): the wing turns to the account it goes back to.
-        if let back = directory.switchBack("codex"), let account = directory.accounts.first(where: { $0.id == back.target }) {
+        if let back = directory.switchBack(provider), let account = directory.accounts.first(where: { $0.id == back.target }) {
             return .next(account, rank: (order.firstIndex(of: back.target) ?? 0) + 1, back: back)
         }
-        if let id = directory.relayNext("codex"), let account = directory.accounts.first(where: { $0.id == id }) {
+        if let id = directory.relayNext(provider), let account = directory.accounts.first(where: { $0.id == id }) {
             return .next(account, rank: (order.firstIndex(of: id) ?? 0) + 1)
         }
-        return directory.desktop.map({ $0.enabled && $0.connected }) == true && rules.contains(where: { $0.participate && $0.id != current.id })
-            ? .empty : nil
+        let reachable = provider != "codex" || directory.desktop.map({ $0.enabled && $0.connected }) == true
+        return reachable && rules.contains(where: { $0.participate && $0.id != current.id }) ? .empty : nil
     }
 
     @ViewBuilder private func wingView(_ wing: RelayWingKind) -> some View {
@@ -55,13 +58,13 @@ struct CodexStage: View {
         case .next(let account, let rank, let back):
             RelayNextCard(account: account, rank: rank, directory: directory, back: back, radius: 19) { open(.switchTo(account.id)) }
         case .empty:
-            RelayNoneCard(directory: directory, provider: "codex", spare: spare, radius: 19) { open(.switchTo($0.id)) }
+            RelayNoneCard(directory: directory, provider: provider, spare: spare, radius: 19) { open(.switchTo($0.id)) }
         }
     }
 
     private var spare: ManagedAccount? {
         directory.accounts.filter { account in
-            account.provider == "codex" && !account.native && directory.rule(for: account.id)?.participate != true
+            account.provider == provider && !account.native && directory.rule(for: account.id)?.participate != true
                 && directory.primaryAction(for: account) == .switchTo && (account.lowestPrimary ?? 0) > 0
         }
         .max { ($0.lowestPrimary ?? 0) < ($1.lowestPrimary ?? 0) }
@@ -74,7 +77,8 @@ struct CodexRelayDeck: View {
     static let expandedKey = "codex.deckExpanded"
     @EnvironmentObject private var service: ServiceController
     @ObservedObject private var nav = AppNavigation.shared
-    @AppStorage(CodexRelayDeck.expandedKey) private var expanded = false
+    // 紧凑 / 展开 is kept for each tool's page.
+    @AppStorage private var expanded: Bool
     @State private var draft: [String]?
     @State private var dragging: String?
     @State private var openRow: String?
@@ -82,15 +86,24 @@ struct CodexRelayDeck: View {
     // Preview renders only: a row's rule line drawn open.
     @MainActor static var previewEditing: String?
     let directory: AccountDirectory
+    let provider: String
     // Only the CLI: no switch can happen, so the page says what the rules still do.
-    var note: String? = nil
+    let note: String?
     let open: (AccountSheet) -> Void
 
-    private var saved: [String] { directory.relayRules("codex").map(\.id) }
+    init(directory: AccountDirectory, provider: String = "codex", note: String? = nil, open: @escaping (AccountSheet) -> Void) {
+        self.directory = directory
+        self.provider = provider
+        self.note = note
+        self.open = open
+        _expanded = AppStorage(wrappedValue: false, "\(provider).deckExpanded")
+    }
+
+    private var saved: [String] { directory.relayRules(provider).map(\.id) }
     // The order the relay goes through now: the service's while the queue follows the week resets (12-01).
-    private var shown: [String] { directory.relayOrder("codex") }
+    private var shown: [String] { directory.relayOrder(provider) }
     private var order: [String] { draft ?? shown }
-    private var next: String? { directory.relayNext("codex") }
+    private var next: String? { directory.relayNext(provider) }
     private var queue: [ManagedAccount] {
         order.compactMap { id in directory.rule(for: id)?.participate == true ? directory.accounts.first { $0.id == id } : nil }
     }
@@ -100,8 +113,8 @@ struct CodexRelayDeck: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            RelayQueueHeader(directory: directory, provider: "codex", count: queue.count, expanded: queue.isEmpty ? nil : $expanded, present: open)
-            RelayOrderNotes(directory: directory, provider: "codex")
+            RelayQueueHeader(directory: directory, provider: provider, count: queue.count, expanded: queue.isEmpty ? nil : $expanded, present: open)
+            RelayOrderNotes(directory: directory, provider: provider)
             if queue.isEmpty {
                 Text("还没有账号参与自动接力").font(.system(size: 12)).foregroundStyle(Palette.ink2)
                     .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -139,7 +152,7 @@ struct CodexRelayDeck: View {
         let rank = order.firstIndex(of: account.id).map { $0 + 1 }
         let rule = directory.rule(for: account.id)
         let editingRow = Binding(get: { editing == account.id }, set: { editing = $0 ? account.id : nil })
-        let placed = directory.place(account.id, "codex")
+        let placed = directory.place(account.id, provider)
         Group {
             if openRow == account.id {
                 CodexCard(account: account, directory: directory, selected: false, open: open,
@@ -148,7 +161,7 @@ struct CodexRelayDeck: View {
                 CodexRelayRow(account: account, place: rank.map { "第 \($0) 位" } ?? "–", next: account.id == next, movable: movable,
                               rule: rule, editing: editingRow, directory: directory, open: open,
                               expand: account.native ? nil : { withAnimation(.easeOut(duration: 0.18)) { openRow = account.id } },
-                              order: placed, wideRank: directory.autoOrdering("codex"))
+                              order: placed, wideRank: directory.autoOrdering(provider))
             }
         }
         .opacity(dragging == account.id ? 0.4 : 1)
@@ -170,13 +183,13 @@ struct CodexRelayDeck: View {
     // Let go: the order on screen takes effect at once and holds for 10 hours while auto order is on, with three seconds
     // to put both back. A drag onto the order saved before still holds it: the service is told it was a drag.
     private func commit(_ id: String) {
-        guard let draft, draft != shown, let config = directory.relayConfig("codex", order: draft) else { self.draft = nil; return }
+        guard let draft, draft != shown, let config = directory.relayConfig(provider, order: draft) else { self.draft = nil; return }
         let name = directory.accounts.first { $0.id == id }?.displayName ?? "账号"
-        RelayUndo.shared.offer("\(name) 已移到第 \((draft.firstIndex(of: id) ?? 0) + 1) 位", provider: "codex", order: saved,
-                               holdUntil: directory.queue("codex")?.holdUntil)
+        RelayUndo.shared.offer("\(name) 已移到第 \((draft.firstIndex(of: id) ?? 0) + 1) 位", provider: provider, order: saved,
+                               holdUntil: directory.queue(provider)?.holdUntil)
         service.clearAccountError()
         Task {
-            await RelayRules.save(config, service, provider: "codex", drag: true)
+            await RelayRules.save(config, service, provider: provider, drag: true)
             if service.accountError != nil { self.draft = nil }
         }
     }
@@ -233,6 +246,7 @@ struct CodexRelayRow: View {
         }
         .relayLinked(next ? account.id : nil)
         .contentShape(Rectangle())
+        .accountMenu(account, directory, open: open)
     }
 
     private var anchorLine: some View {
@@ -356,7 +370,9 @@ struct CodexRowActions: View {
         HStack(spacing: 6) {
             // Cards about to expire are amber here as on the card; the full ticket is a click away (展开), and the
             // count itself spends one.
-            if let chances = account.chances(dismissed: reminders.dismissed), chances.total > 0 {
+            if account.provider == "antigravity" {
+                AgCardCount(account: account, directory: directory, open: open)
+            } else if let chances = account.chances(dismissed: reminders.dismissed), chances.total > 0 {
                 ResetCountChip(account: account, directory: directory, count: chances.total, style: chances.soon ? .attention : .neutral,
                                help: chances.help, open: open)
             }
@@ -370,7 +386,7 @@ struct CodexRowActions: View {
                 Button(account.recoverTitle) { open(.recover(account.id)) }.buttonStyle(.pill(.primary)).disabled(locked)
             case .relogin:
                 Button("重新登录") { open(.login(provider: account.provider, accountID: account.id)) }.buttonStyle(.pill(.primary)).disabled(locked)
-            case .switchTo where low && account.nextReset != nil:
+            case .switchTo where low && (account.nextReset != nil || directory.agRefill(account)):
                 AccountActions(account: account, directory: directory, open: open, showSwitch: false, prominent: true)
             case .switchTo:
                 Button("换上") { open(.switchTo(account.id)) }
@@ -390,10 +406,18 @@ struct CodexRowActions: View {
 struct CodexDrawer: View {
     static let openKey = "codex.drawerOpen"
     @EnvironmentObject private var service: ServiceController
-    @AppStorage(CodexDrawer.openKey) private var opened = true
+    // Open or folded is kept for each tool's page.
+    @AppStorage private var opened: Bool
     let accounts: [ManagedAccount]
     let directory: AccountDirectory
     let open: (AccountSheet) -> Void
+
+    init(accounts: [ManagedAccount], directory: AccountDirectory, provider: String = "codex", open: @escaping (AccountSheet) -> Void) {
+        self.accounts = accounts
+        self.directory = directory
+        self.open = open
+        _opened = AppStorage(wrappedValue: true, "\(provider).drawerOpen")
+    }
 
     var body: some View {
         let rules = directory.strategy?.config.accounts.count ?? 0
@@ -442,6 +466,8 @@ struct CodexDrawer: View {
         .background(Palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(account.cloud?.fresh == true ? Palette.dashStrong : Palette.ring,
                                                                                        style: StrokeStyle(lineWidth: 1, dash: account.cloud?.fresh == true ? [5, 4] : [])))
+        .contentShape(Rectangle())
+        .accountMenu(account, directory, open: open)
     }
 
     private func line(_ account: ManagedAccount, rules: Int, wide: Bool) -> some View {

@@ -1,69 +1,36 @@
 //! The Antigravity relay's decisions, pure. The rules are Claude's: each account's line and one of
 //! reset first / switch first / reset only / switch only (v0.15.1), one reset per low episode and a
 //! switch ends the episode, a card about to expire is used (v0.22.1). Antigravity's quota comes in
-//! model groups (Gemini; Claude and GPT), so a group counts the way Fable does (v0.26, v0.41.4):
-//! only while it is being used, which here means the account's readings of that group went down
-//! within `LATELY`. A group nobody uses never moves the queue.
+//! model groups (Gemini; Claude and GPT). The relay goes by Gemini alone, the plan's own models
+//! (12-08): the other groups are shown and never make an account low, pick a target or move the
+//! queue.
 use super::store::{Account, Latch, Rule};
 use super::summary::Summary;
 use crate::auto_order::{self, Input, Pace, Rates};
 use crate::automation::{Action, decide};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
-/// A group is in use when it went down this recently.
-pub const LATELY: u64 = 2 * 3600;
+/// The group the relay goes by.
+pub const MAIN: &str = "gemini";
 /// A card this close to its expiry is used while it can still give something back.
 pub const EXPIRY_LEAD: u64 = 30 * 60;
 /// Only a reading this recent picks a target.
 pub const FRESH: u64 = 15 * 60;
 
-/// The groups an account used within `LATELY`.
-pub fn in_use(used: &BTreeMap<String, u64>, now: u64) -> Vec<String> {
-    used.iter()
-        .filter(|(_, at)| now.saturating_sub(**at) <= LATELY)
-        .map(|(group, _)| group.clone())
-        .collect()
+/// Low: a Gemini window that applies is at or below the line.
+pub fn low(summary: &Summary, below: u8) -> bool {
+    summary
+        .group(MAIN)
+        .and_then(|g| g.least())
+        .is_some_and(|least| least <= f64::from(below))
 }
 
-/// Groups whose windows went down from `before` to `after` (a reset in between does not count).
-pub fn went_down(before: &Summary, after: &Summary, before_at: u64) -> Vec<String> {
-    after
-        .groups
-        .iter()
-        .filter(|g| {
-            before.group(&g.key).is_some_and(|old| {
-                g.windows.iter().any(|w| {
-                    old.windows.iter().any(|o| {
-                        o.id == w.id
-                            && o.resets_at.is_none_or(|t| t > before_at)
-                            && w.remaining + 0.001 < o.remaining
-                    })
-                })
-            })
-        })
-        .map(|g| g.key.clone())
-        .collect()
-}
-
-/// Low: a window that applies, of a group in `groups`, is at or below the line.
-pub fn low(summary: &Summary, groups: &[String], below: u8) -> bool {
-    groups.iter().any(|key| {
-        summary
-            .group(key)
-            .and_then(|g| g.least())
-            .is_some_and(|least| least <= f64::from(below))
-    })
-}
-
-/// Usable for `groups`: every one of them is there and above the line.
-pub fn usable(summary: &Summary, groups: &[String], below: u8) -> bool {
-    !groups.is_empty()
-        && groups.iter().all(|key| {
-            summary
-                .group(key)
-                .and_then(|g| g.least())
-                .is_some_and(|least| least > f64::from(below))
-        })
+/// Usable: Gemini is there and above the line.
+pub fn usable(summary: &Summary, below: u8) -> bool {
+    summary
+        .group(MAIN)
+        .and_then(|g| g.least())
+        .is_some_and(|least| least > f64::from(below))
 }
 
 /// An account the queue could switch to.
@@ -76,41 +43,21 @@ pub struct Candidate<'a> {
     pub checked_at: Option<u64>,
 }
 
-/// What the queue does about the signed-in account, whose `groups` are in use.
-pub fn act(
-    current: &Account,
-    summary: &Summary,
-    groups: &[String],
-    queue: &[Candidate<'_>],
-    now: u64,
-) -> Action {
-    if !current.rule.participate || !low(summary, groups, current.rule.below) {
+/// What the queue does about the signed-in account.
+pub fn act(current: &Account, summary: &Summary, queue: &[Candidate<'_>], now: u64) -> Action {
+    if !current.rule.participate || !low(summary, current.rule.below) {
         return Action::None;
     }
     let reset = current
         .latch
         .is_none()
-        .then(|| {
-            summary
-                .claimable()
-                .filter(|card| groups.iter().any(|g| summary.reset_helps(card, g)))
-                .map(|card| card.id.clone())
-        })
+        .then(|| summary.claimable_for(MAIN).map(|card| card.id.clone()))
         .flatten();
-    decide(
-        current.rule.order,
-        reset,
-        target(&current.id, groups, queue, now),
-    )
+    decide(current.rule.order, reset, target(&current.id, queue, now))
 }
 
-/// The first account in the queue that can take over every group in use.
-pub fn target(
-    current: &str,
-    groups: &[String],
-    queue: &[Candidate<'_>],
-    now: u64,
-) -> Option<String> {
+/// The first account in the queue whose Gemini is above its line.
+pub fn target(current: &str, queue: &[Candidate<'_>], now: u64) -> Option<String> {
     queue
         .iter()
         .find(|c| {
@@ -119,15 +66,14 @@ pub fn target(
                 && c.ready
                 && c.checked_at
                     .is_some_and(|at| now.saturating_sub(at) <= FRESH)
-                && c.summary.is_some_and(|s| usable(s, groups, c.rule.below))
+                && c.summary.is_some_and(|s| usable(s, c.rule.below))
         })
         .map(|c| c.id.to_string())
 }
 
-/// The episode is over once nothing that applies is at or below the line any more.
+/// The episode is over once Gemini is above the line again.
 pub fn recovered(summary: &Summary, below: u8) -> bool {
-    let all: Vec<String> = summary.groups.iter().map(|g| g.key.clone()).collect();
-    !low(summary, &all, below)
+    !low(summary, below)
 }
 
 /// A card on this account to use now because it expires within `EXPIRY_LEAD`.
@@ -155,7 +101,7 @@ pub fn expiring(account: &Account, summary: &Summary, now: u64) -> Option<String
 }
 
 /// The queue: the person's order, or, with the automatic order on and no hold, by slack the way
-/// Claude's is (`crate::auto_order`), from the group each account uses most recently.
+/// Claude's is (`crate::auto_order`), from each account's Gemini readings.
 pub fn queue(
     accounts: &[Account],
     readings: &HashMap<String, auto_order::Reading>,
@@ -262,30 +208,24 @@ mod tests {
     }
 
     #[test]
-    fn only_groups_in_use_make_an_account_low() {
+    fn only_gemini_makes_an_account_low() {
+        // Claude and GPT spent: the account is neither low nor unusable for it.
         let s = summary(vec![
             group("gemini", Some(80.0), 60.0),
             group("3p", None, 0.0),
         ]);
-        let gemini = vec!["gemini".to_string()];
-        let both = vec!["gemini".to_string(), "3p".to_string()];
-        assert!(!low(&s, &gemini, 2));
-        assert!(low(&s, &both, 2));
-        assert!(!low(&s, &[], 2));
-        let mut used = BTreeMap::new();
-        used.insert("gemini".to_string(), 10_000);
-        used.insert("3p".to_string(), 10_000 - LATELY - 1);
-        assert_eq!(in_use(&used, 10_000), gemini);
-    }
-
-    #[test]
-    fn a_group_going_down_is_use_and_a_reset_between_is_not() {
-        let before = summary(vec![group("gemini", Some(80.0), 60.0)]);
-        let after = summary(vec![group("gemini", Some(79.0), 60.0)]);
-        assert_eq!(went_down(&before, &after, 100), ["gemini"]);
-        assert!(went_down(&after, &before, 100).is_empty());
-        // The old reading's window had already reset when read: nothing to compare.
-        assert!(went_down(&before, &after, 9_000_001).is_empty());
+        assert!(!low(&s, 2));
+        assert!(usable(&s, 2));
+        let spent = summary(vec![
+            group("gemini", Some(80.0), 2.0),
+            group("3p", Some(90.0), 90.0),
+        ]);
+        assert!(low(&spent, 2));
+        assert!(!usable(&spent, 2));
+        // A plan without Gemini is never low and never a target.
+        let other = summary(vec![group("3p", Some(90.0), 90.0)]);
+        assert!(!low(&other, 2));
+        assert!(!usable(&other, 2));
     }
 
     #[test]
@@ -294,7 +234,6 @@ mod tests {
         let mut s = summary(vec![group("gemini", Some(3.0), 50.0)]);
         s.resets.push(card("card", &[], None));
         let other = summary(vec![group("gemini", Some(90.0), 80.0)]);
-        let groups = vec!["gemini".to_string()];
         let queue = [Candidate {
             id: "b",
             rule: account("b", Order::ResetFirst, 5).rule,
@@ -303,34 +242,45 @@ mod tests {
             checked_at: Some(990),
         }];
         assert_eq!(
-            act(&current, &s, &groups, &queue, 1000),
+            act(&current, &s, &queue, 1000),
             Action::Reset("card".into())
         );
         current.rule.order = Order::SwitchFirst;
-        assert_eq!(
-            act(&current, &s, &groups, &queue, 1000),
-            Action::Switch("b".into())
-        );
+        assert_eq!(act(&current, &s, &queue, 1000), Action::Switch("b".into()));
         current.rule.order = Order::ResetFirst;
         current.latch = Some(Latch::Reset);
-        assert_eq!(
-            act(&current, &s, &groups, &queue, 1000),
-            Action::Switch("b".into())
-        );
+        assert_eq!(act(&current, &s, &queue, 1000), Action::Switch("b".into()));
         current.rule.order = Order::ResetOnly;
-        assert_eq!(act(&current, &s, &groups, &queue, 1000), Action::None);
+        assert_eq!(act(&current, &s, &queue, 1000), Action::None);
         current.rule.participate = false;
         current.rule.order = Order::SwitchOnly;
-        assert_eq!(act(&current, &s, &groups, &queue, 1000), Action::None);
+        assert_eq!(act(&current, &s, &queue, 1000), Action::None);
     }
 
     #[test]
-    fn a_target_must_cover_every_group_in_use_with_a_fresh_reading() {
-        let groups = vec!["gemini".to_string(), "3p".to_string()];
-        let gemini_only = summary(vec![group("gemini", Some(90.0), 90.0)]);
-        let both = summary(vec![
+    fn the_card_for_a_low_gemini_is_one_that_covers_gemini() {
+        let current = account("a", Order::ResetFirst, 5);
+        let mut s = summary(vec![
+            group("gemini", Some(3.0), 50.0),
+            group("3p", Some(10.0), 10.0),
+        ]);
+        // Expires first, but only fills Claude and GPT.
+        s.resets.push(card("third", &["3p-weekly"], Some(2000)));
+        assert_eq!(act(&current, &s, &[], 1000), Action::None);
+        s.resets.push(card("all", &[], Some(9000)));
+        assert_eq!(act(&current, &s, &[], 1000), Action::Reset("all".into()));
+    }
+
+    #[test]
+    fn a_target_needs_gemini_above_its_line_and_a_fresh_reading() {
+        let low_gemini = summary(vec![
+            group("gemini", Some(90.0), 4.0),
+            group("3p", Some(90.0), 90.0),
+        ]);
+        // Claude and GPT spent does not keep an account from taking over.
+        let good = summary(vec![
             group("gemini", Some(90.0), 90.0),
-            group("3p", Some(50.0), 40.0),
+            group("3p", None, 0.0),
         ]);
         let rule = account("x", Order::SwitchOnly, 5).rule;
         let queue = [
@@ -338,33 +288,33 @@ mod tests {
                 id: "b",
                 rule,
                 ready: true,
-                summary: Some(&gemini_only),
+                summary: Some(&low_gemini),
                 checked_at: Some(1000),
             },
             Candidate {
                 id: "c",
                 rule,
                 ready: false,
-                summary: Some(&both),
+                summary: Some(&good),
                 checked_at: Some(1000),
             },
             Candidate {
                 id: "d",
                 rule,
                 ready: true,
-                summary: Some(&both),
+                summary: Some(&good),
                 checked_at: Some(1000 - FRESH - 1),
             },
             Candidate {
                 id: "e",
                 rule,
                 ready: true,
-                summary: Some(&both),
+                summary: Some(&good),
                 checked_at: Some(1000),
             },
         ];
-        assert_eq!(target("a", &groups, &queue, 1000).as_deref(), Some("e"));
-        assert_eq!(target("e", &groups, &queue, 1000), None);
+        assert_eq!(target("a", &queue, 1000).as_deref(), Some("e"));
+        assert_eq!(target("e", &queue, 1000), None);
     }
 
     #[test]
@@ -384,13 +334,16 @@ mod tests {
     }
 
     #[test]
-    fn the_episode_ends_when_everything_is_above_the_line() {
+    fn the_episode_ends_when_gemini_is_above_the_line() {
         assert!(!recovered(
             &summary(vec![group("gemini", Some(1.0), 50.0)]),
             2
         ));
         assert!(recovered(
-            &summary(vec![group("gemini", Some(10.0), 50.0)]),
+            &summary(vec![
+                group("gemini", Some(10.0), 50.0),
+                group("3p", None, 0.0)
+            ]),
             2
         ));
         let _ = summary::parse;

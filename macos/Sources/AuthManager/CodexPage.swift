@@ -307,10 +307,17 @@ struct CodexCard: View {
                     }
                     AccountMenu(account: account, directory: directory, open: open)
                 }
-                QuotaFigures(account: account, notch: directory.notch(for: account), size: 36, inlineCaption: true) {
-                    ChancesTicket(account: account)
+                // An Antigravity account's numbers are Gemini's; like a Claude card, a week at its line shows when it is back.
+                QuotaFigures(account: account, notch: directory.notch(for: account), size: 36, inlineCaption: true,
+                             refillWhenLow: account.provider == "antigravity") {
+                    if account.provider == "antigravity" {
+                        AgCardChips(account: account, directory: directory, open: open)
+                    } else {
+                        ChancesTicket(account: account)
+                    }
                 }
                 .padding(.top, 14)
+                if account.provider == "antigravity" { AgOtherGroups(account: account, directory: directory) }
                 if !account.extraWindows.isEmpty {
                     Text("独立额度：" + account.extraWindows.map { "\($0.scope ?? $0.label) 剩余 \($0.remaining)%" }.joined(separator: "，"))
                         .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
@@ -365,5 +372,6 @@ struct CodexCard: View {
                 shape.strokeBorder(Palette.dashStrong, style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
             }
         }
+        .accountMenu(account, directory, open: open)
     }
 }

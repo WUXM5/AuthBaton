@@ -92,11 +92,11 @@ impl Summary {
     pub fn group(&self, key: &str) -> Option<&Group> {
         self.groups.iter().find(|g| g.key == key)
     }
-    /// A claimable reset, the one that expires first.
-    pub fn claimable(&self) -> Option<&Banked> {
+    /// A claimable reset that gives something back in `group`, the one that expires first.
+    pub fn claimable_for(&self, group: &str) -> Option<&Banked> {
         self.resets
             .iter()
-            .filter(|r| r.claimable && r.count > 0)
+            .filter(|r| r.claimable && r.count > 0 && self.reset_helps(r, group))
             .min_by_key(|r| r.expires_at.unwrap_or(u64::MAX))
     }
     /// Whether a reset would give back anything in `group`: one of its windows it covers is used.
@@ -278,7 +278,9 @@ mod tests {
         let third = s.group("3p").unwrap();
         assert!(third.window(Span::Five).unwrap().disabled);
         assert_eq!(third.least(), Some(0.0));
-        assert_eq!(s.claimable().unwrap().id, "r-soon");
+        // r-soon covers everything; r-later only Claude and GPT, so it is never Gemini's card.
+        assert_eq!(s.claimable_for("gemini").unwrap().id, "r-soon");
+        assert_eq!(s.claimable_for("3p").unwrap().id, "r-soon");
         assert_eq!(s.resets[1].count, 2);
         assert_eq!(
             s.resets[2].ineligible.as_deref(),
@@ -317,7 +319,7 @@ mod tests {
         let reading = g.reading(100);
         assert!(reading.five.is_none());
         assert_eq!(reading.week.unwrap().remaining, 67.53);
-        assert!(s.claimable().is_none());
+        assert!(s.claimable_for("gemini").is_none());
         assert!(parse(&json!("x")).is_err());
     }
 }

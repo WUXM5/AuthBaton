@@ -169,12 +169,12 @@ struct AgSwitchSheet: View {
 
     var body: some View {
         let from = status.currentAccount
-        let lows = status.lowGroups(account)
+        let low = status.lowest(account).map { $0 <= account.rule.below } ?? false
         SheetScaffold(title: "换上 \(account.label)？") {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
                     side(from?.label ?? (status.unknownLogin.map { $0.isEmpty ? "没存的登录" : $0 } ?? "没有登录"),
-                         from.map { a in a.lowest.map { "当前在用 · 最低 \($0)%" } ?? "当前在用" } ?? "当前在用", trailing: false)
+                         from.flatMap { status.lowest($0) }.map { "当前在用 · Gemini 剩 \($0)%" } ?? "当前在用", trailing: false)
                     Icon(.chevronRight, size: 13, color: Palette.solid, weight: 2.2)
                     side(account.label, summary(account), trailing: true)
                 }
@@ -188,8 +188,8 @@ struct AgSwitchSheet: View {
                     CheckItem(kind: .system, text: status.desktopRunning
                               ? "Antigravity 桌面开着，几秒内就换上，不用退出或重开。"
                               : "桌面没开：登录先写好，下次打开桌面就用这个号。")
-                    if !lows.isEmpty {
-                        CheckItem(kind: .you, text: "它的\(names(lows))已到见底线，换上后很快又会见底。")
+                    if low {
+                        CheckItem(kind: .you, text: "它的 Gemini 额度已到见底线，换上后很快又会见底。")
                     }
                     if status.agyRunning {
                         CheckItem(kind: .you, text: "agy 正在运行，现在换号会被它写回旧登录。先关掉终端里的 agy。")
@@ -217,11 +217,7 @@ struct AgSwitchSheet: View {
     }
 
     private func summary(_ account: AntigravityAccount) -> String {
-        account.lowest.map { "最低 \($0)%" } ?? "还没查到额度"
-    }
-
-    private func names(_ keys: [String]) -> String {
-        keys.compactMap { key in account.groups.first { $0.key == key }?.title }.joined(separator: "、")
+        status.lowest(account).map { "Gemini 剩 \($0)%" } ?? "还没查到额度"
     }
 }
 
@@ -309,13 +305,14 @@ struct AgRelaySheet: View {
     let close: () -> Void
 
     var body: some View {
-        let resets = status.queued.contains { $0.rule.order.resets }
+        let resets = status.accounts.contains { $0.rule.participate && $0.rule.order.resets }
         SheetScaffold(title: on ? "开启 Antigravity 自动接力？" : "关闭 Antigravity 自动接力？") {
             VStack(alignment: .leading, spacing: 8) {
                 if on {
-                    CheckItem(kind: .system, text: "在用的号近 2 小时用过的模型组到见底线时，按它的规则\(resets ? "用重置卡或换号" : "换号")。")
-                    CheckItem(kind: .system, text: "只换到额度刚读过、每个在用的组都高于自己见底线的账号；换号前先把桌面的登录存回原账号。")
+                    CheckItem(kind: .system, text: "在用的号 Gemini 额度到见底线时，按它的规则\(resets ? "用重置卡或换号" : "换号")。")
+                    CheckItem(kind: .system, text: "只换到刚查过额度、Gemini 高于自己见底线的账号；换号前先把桌面的登录存回原账号。")
                     if resets { CheckItem(kind: .system, text: "一轮见底最多用 1 张卡；30 分钟内到期、还能补回额度的卡会先用掉。") }
+                    CheckItem(kind: .info, text: "Claude 与 GPT 模型的额度只显示，用完也不换号。")
                     CheckItem(kind: .info, text: "agy 在跑时不换号；需要重新登录或不参与的账号不会被换上。")
                 } else {
                     CheckItem(kind: .info, text: "关掉后见底不会自动换号或用重置卡。手动换号、预热照常。")
@@ -368,7 +365,7 @@ struct AgRenameSheet: View {
     }
 
     var body: some View {
-        SheetScaffold(title: "改名", lead: "留空就用登录邮箱 \(account.email)。") {
+        SheetScaffold(title: "重命名", lead: "留空就用登录邮箱 \(account.email)。") {
             LoopField(placeholder: account.email, text: $name)
         } actions: {
             Button("取消", action: close).buttonStyle(.pill(.secondary, height: 27)).keyboardShortcut(.cancelAction)

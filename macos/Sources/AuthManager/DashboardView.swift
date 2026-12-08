@@ -186,7 +186,7 @@ private struct Sidebar: View {
                     item(.antigravity, "Antigravity", glyph: .antigravity) {
                         HStack(spacing: 6) {
                             if trouble { Circle().fill(Palette.attentionDot).frame(width: 6, height: 6) }
-                            if let lowest = antigravity.currentAccount?.lowest { trailingText("\(lowest)%") }
+                            if let lowest = antigravity.lowest { trailingText("\(lowest)%") }
                         }
                     }
                     .accessibilityLabel(antigravity.agyRunning ? "Antigravity，agy 正在运行，暂时不能换号"

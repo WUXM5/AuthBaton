@@ -1006,6 +1006,7 @@ struct ClaudeEntryCard: View {
                 RoundedRectangle(cornerRadius: 17, style: .continuous).strokeBorder(Palette.attention, lineWidth: 1.5)
             }
         }
+        .entryMenu(entry, use, directory, open: open)
     }
 
     private func identity<Tag: View>(rule: CodexStrategyConfig.Rule?, codeRelayOn: Bool, @ViewBuilder tag: () -> Tag) -> some View {
@@ -1452,10 +1453,98 @@ struct ClaudeSwitchControl: View {
     }
 }
 
-// The card's … menu: the account's own actions, then the desktop's.
+// An entry's own actions, then the desktop's: what the … on its card opens, and a right-click anywhere on its card
+// or row (12-08).
+struct ClaudeEntryMenuItems: View {
+    let service: ServiceController
+    let entry: ClaudeEntry
+    let use: ClaudeUse
+    let directory: AccountDirectory
+    let open: (ClaudeSheet) -> Void
+
+    // While these hold, the entry's menus do not open.
+    static func locked(_ service: ServiceController, _ entry: ClaudeEntry, _ directory: AccountDirectory) -> Bool {
+        if let cli = entry.cli, cli.external != nil { return AccountMenuItems.locked(service, cli, directory) }
+        return service.accountBusy || directory.busy || directory.recoveryNeeded || directory.claudeDesktop?.busy == true
+            || entry.cli?.transferRunning == true
+    }
+
+    var body: some View {
+        if let cli = entry.cli, cli.external != nil {
+            AccountMenuItems(service: service, account: cli, directory: directory, open: { open(.account($0)) })
+        } else {
+            own
+        }
+    }
+
+    @ViewBuilder private var own: some View {
+        let count = directory.claudeDesktop?.known.count ?? 0
+        Button("账号详情") { AppNavigation.shared.claudeDetail = entry.id }
+        if let cli = entry.cli {
+            let querying = service.quotaRequests.contains(cli.id) || cli.usage?.refreshing == true
+            Button(querying ? "正在查询额度…" : "查询额度") { Task { await service.checkQuota(id: cli.id) } }.disabled(querying)
+            if cli.cloudRenewed {
+                Button("云端状态检查") { Task { await service.cloudAction("refresh") } }.disabled(directory.cloud?.busy == true)
+            }
+            let joined = directory.rule(for: cli.id)?.participate == true
+            Button(joined ? "移出自动接力" : "加入自动接力") {
+                if let config = directory.relayConfig(cli.id, participate: !joined) { Task { await RelayRules.save(config, service) } }
+            }
+            .disabled(directory.strategy == nil)
+        }
+        if use.desk, let desk = entry.desk {
+            Divider()
+            Button(desk.participates ? "不参与「下一个」" : "参与「下一个」") {
+                Task { await service.claudeDesktop(desk.participates ? "disable" : "enable", account: desk.handle) }
+            }
+            if count > 1 {
+                Menu("移到第几位") {
+                    ForEach(1...count, id: \.self) { number in
+                        Button("第 \(number) 位") { Task { await service.claudeDesktop("move", account: desk.handle, number: number) } }
+                            .disabled(number == desk.number)
+                    }
+                }
+            }
+        }
+        Divider()
+        if let cli = entry.cli {
+            // For an account the centre renews, logging in again updates the centre's login.
+            if cli.cloudRenewed {
+                Button("更新云端登录…") { open(.account(.login(provider: "claude", accountID: cli.id))) }
+                Button("转回本机续期…") { open(.account(.toLocal(cli.id))) }
+            } else {
+                Button("重新登录…") { open(.account(.login(provider: "claude", accountID: cli.id))) }
+                Button("转到云端续期…") { open(.account(.toCloud(cli.id))) }
+            }
+            Button("重命名…") { open(.account(.rename(cli.id))) }
+            Button("执行记录") { open(.account(.history(cli.id))) }
+        } else if let desk = entry.desk {
+            // Claude 桌面's own sign-in files never leave this Mac.
+            Button {} label: {
+                Text("转到云端续期…")
+                Text("仅在 Claude 桌面登录，无法交由云端续期")
+            }
+            .disabled(true)
+            Button("重命名…") { open(.desktop(.rename(desk.handle))) }
+        }
+        Divider()
+        if let cli = entry.cli {
+            if cli.cloudRenewed {
+                Button("从认证中心移除…", role: .destructive) { open(.account(.cloudRemove(cli.id))) }
+                    .disabled(cli.removeBlocker(directory) != nil)
+            } else {
+                Button("从 AuthBaton 移除…", role: .destructive) { open(.account(.remove(cli.id))) }
+                    .disabled(cli.removeBlocker(directory) != nil)
+            }
+        }
+        if use.desk, let desk = entry.desk {
+            Button("移除桌面登录…", role: .destructive) { open(.desktop(.remove(desk.handle))) }.disabled(desk.inUse)
+        }
+    }
+}
+
 struct ClaudeEntryMenu: View {
     @EnvironmentObject private var service: ServiceController
-    @ObservedObject private var nav = AppNavigation.shared
     let entry: ClaudeEntry
     let use: ClaudeUse
     let directory: AccountDirectory
@@ -1463,83 +1552,40 @@ struct ClaudeEntryMenu: View {
 
     var body: some View {
         if let cli = entry.cli, cli.external != nil {
-            ExternalAccountMenu(account: cli, directory: directory, open: { open(.account($0)) })
+            AccountMenu(account: cli, directory: directory, open: { open(.account($0)) })
         } else {
-            menu
+            Menu {
+                ClaudeEntryMenuItems(service: service, entry: entry, use: use, directory: directory, open: open)
+            } label: {
+                MoreDots(color: Palette.ink3).frame(width: 26, height: 26).contentShape(Circle())
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .disabled(ClaudeEntryMenuItems.locked(service, entry, directory))
+            .accessibilityLabel("\(entry.name) 的更多操作")
         }
     }
+}
 
-    private var menu: some View {
-        let status = directory.claudeDesktop
-        let count = status?.known.count ?? 0
-        return Menu {
-            Button("账号详情") { nav.claudeDetail = entry.id }
-            if let cli = entry.cli {
-                let querying = service.quotaRequests.contains(cli.id) || cli.usage?.refreshing == true
-                Button(querying ? "正在查询额度…" : "查询额度") { Task { await service.checkQuota(id: cli.id) } }.disabled(querying)
-                if cli.cloudRenewed {
-                    Button("云端状态检查") { Task { await service.cloudAction("refresh") } }.disabled(directory.cloud?.busy == true)
-                }
-                let joined = directory.rule(for: cli.id)?.participate == true
-                Button(joined ? "移出自动接力" : "加入自动接力") {
-                    if let config = directory.relayConfig(cli.id, participate: !joined) { Task { await RelayRules.save(config, service) } }
-                }
-                .disabled(directory.strategy == nil)
+private struct ClaudeEntryContextMenu: ViewModifier {
+    @EnvironmentObject private var service: ServiceController
+    let entry: ClaudeEntry?
+    let use: ClaudeUse
+    let directory: AccountDirectory
+    let open: (ClaudeSheet) -> Void
+
+    func body(content: Content) -> some View {
+        content.contextMenu {
+            if let entry, !ClaudeEntryMenuItems.locked(service, entry, directory) {
+                ClaudeEntryMenuItems(service: service, entry: entry, use: use, directory: directory, open: open)
             }
-            if use.desk, let desk = entry.desk {
-                Divider()
-                Button(desk.participates ? "不参与「下一个」" : "参与「下一个」") {
-                    Task { await service.claudeDesktop(desk.participates ? "disable" : "enable", account: desk.handle) }
-                }
-                if count > 1 {
-                    Menu("移到第几位") {
-                        ForEach(1...count, id: \.self) { number in
-                            Button("第 \(number) 位") { Task { await service.claudeDesktop("move", account: desk.handle, number: number) } }
-                                .disabled(number == desk.number)
-                        }
-                    }
-                }
-            }
-            Divider()
-            if let cli = entry.cli {
-                // For an account the centre renews, logging in again updates the centre's login.
-                if cli.cloudRenewed {
-                    Button("更新云端登录…") { open(.account(.login(provider: "claude", accountID: cli.id))) }
-                    Button("转回本机续期…") { open(.account(.toLocal(cli.id))) }
-                } else {
-                    Button("重新登录…") { open(.account(.login(provider: "claude", accountID: cli.id))) }
-                    Button("转到云端续期…") { open(.account(.toCloud(cli.id))) }
-                }
-                Button("重命名…") { open(.account(.rename(cli.id))) }
-                Button("执行记录") { open(.account(.history(cli.id))) }
-            } else if let desk = entry.desk {
-                // Claude 桌面's own sign-in files never leave this Mac.
-                Button {} label: {
-                    Text("转到云端续期…")
-                    Text("仅在 Claude 桌面登录，无法交由云端续期")
-                }
-                .disabled(true)
-                Button("重命名…") { open(.desktop(.rename(desk.handle))) }
-            }
-            Divider()
-            if let cli = entry.cli {
-                if cli.cloudRenewed {
-                    Button("从认证中心移除…", role: .destructive) { open(.account(.cloudRemove(cli.id))) }
-                        .disabled(cli.removeBlocker(directory) != nil)
-                } else {
-                    Button("从 AuthBaton 移除…", role: .destructive) { open(.account(.remove(cli.id))) }
-                        .disabled(cli.removeBlocker(directory) != nil)
-                }
-            }
-            if use.desk, let desk = entry.desk {
-                Button("移除桌面登录…", role: .destructive) { open(.desktop(.remove(desk.handle))) }.disabled(desk.inUse)
-            }
-        } label: {
-            MoreDots(color: Palette.ink3).frame(width: 26, height: 26).contentShape(Circle())
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .disabled(service.accountBusy || directory.busy || directory.recoveryNeeded || status?.busy == true || entry.cli?.transferRunning == true)
-        .accessibilityLabel("\(entry.name) 的更多操作")
+    }
+}
+
+extension View {
+    // A right-click anywhere on an entry's card or row opens what its … holds.
+    func entryMenu(_ entry: ClaudeEntry?, _ use: ClaudeUse, _ directory: AccountDirectory, open: @escaping (ClaudeSheet) -> Void) -> some View {
+        modifier(ClaudeEntryContextMenu(entry: entry, use: use, directory: directory, open: open))
     }
 }
 

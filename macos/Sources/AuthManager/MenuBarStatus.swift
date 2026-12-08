@@ -110,7 +110,7 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
         let lowest = directory.flatMap { directory in
             provider == "claude"
                 ? directory.claudeLowest(ClaudeUse.resolve(UserDefaults.standard.string(forKey: ClaudeUse.key) ?? "auto", directory))
-                : provider == "antigravity" ? directory.antigravity?.currentAccount?.lowest
+                : provider == "antigravity" ? directory.antigravity?.lowest
                 : directory.current("codex")?.lowestPrimary
         }
         let urgent = (directory?.attentionCount ?? 0) > 0

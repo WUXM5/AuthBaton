@@ -11,6 +11,8 @@ struct AntigravityStatus: Decodable, Equatable, Sendable {
     let signedOut: Bool
     let unreadable: Bool
     let current: String?
+    // The model group the relay, the queue's order and warm-up go by (Gemini); the others are only shown (12-08).
+    let main: String
     // The desktop is signed in to an account AuthBaton has not saved; its email, or "" when unknown.
     let unknownLogin: String?
     let accounts: [AntigravityAccount]
@@ -61,8 +63,6 @@ struct AntigravityAccount: Decodable, Equatable, Sendable, Identifiable {
     let rule: Rule
     let latch: String?
     let quota: Quota?
-    // Model groups this account used in the last 2 hours: only they count for 见底.
-    let inUse: [String]
     let quotaError: String?
     let warmup: Warmup
 
@@ -129,7 +129,7 @@ extension AntigravityAccount.Group {
     var live: [AntigravityAccount.Window] { windows.filter { !$0.disabled } }
     var least: Double? { live.map(\.remaining).min() }
 
-    // Google names the groups in English; the two seen so far get Chinese names, short ones for the queue.
+    // Google names the groups in English; the two seen so far get Chinese names, short ones where room is tight.
     var title: String { known?.title ?? name }
     var short: String { known?.short ?? name }
 
@@ -143,28 +143,22 @@ extension AntigravityAccount.Group {
 
 extension AntigravityAccount.Window {
     var percent: Int { Int(remaining.rounded()) }
-    var spanLabel: String { span == "five" ? "5 小时" : span == "week" ? "周额度" : "额度" }
+
+    // The window as the shared cards and rows read one: 5 小时 and 7 天, as Claude's are named.
+    func quota(kind: String? = nil) -> AccountQuota? {
+        guard span == "five" || span == "week" else { return nil }
+        return AccountQuota(label: span == "five" ? "5 小时窗口" : "7 天窗口", usedPercent: 100 - remaining, resetsAt: resetsAt, resetsAtIso: nil,
+                            scope: nil, kind: kind, expires: nil)
+    }
 }
 
 extension AntigravityAccount {
     var groups: [Group] { quota?.groups ?? [] }
 
-    // The groups that count for 见底: those used lately, or all of them when none was.
-    var watched: [Group] {
-        let used = groups.filter { inUse.contains($0.key) }
-        return used.isEmpty ? groups : used
-    }
-
-    // The number the sidebar and the menu bar show.
-    var lowest: Int? { watched.compactMap(\.least).min().map { Int($0.rounded()) } }
-
-    func low(_ group: Group) -> Bool { group.live.contains { $0.remaining <= Double(rule.below) } }
-
     var cards: [Card] { quota?.resets ?? [] }
     var cardCount: Int { cards.reduce(0) { $0 + $1.count } }
     var usableCards: [Card] { cards.filter { $0.claimable && $0.count > 0 } }
     var soonestExpiry: Double? { usableCards.compactMap(\.expiresAt).min() }
-    var canWarm: Bool { groups.contains { $0.five != nil } }
 
     // 每天 9 点 / 自动 / 关, for the warm-up chip.
     var warmupTitle: String {
@@ -180,47 +174,83 @@ extension AntigravityStatus {
     func account(_ id: String?) -> AntigravityAccount? { id.flatMap { id in accounts.first { $0.id == id } } }
     var currentAccount: AntigravityAccount? { account(current) }
 
-    // The relay's queue; an account that has to sign in again sits in the drawer instead.
-    var queued: [AntigravityAccount] { relay.queue.compactMap { account($0) }.filter { !$0.needsLogin } }
-    var apart: [AntigravityAccount] { accounts.filter { !$0.rule.participate || $0.needsLogin } }
-    func rank(_ id: String) -> Int? { queued.firstIndex { $0.id == id }.map { $0 + 1 } }
+    // Gemini's group on an account, and the ones beside it.
+    func gemini(_ account: AntigravityAccount) -> AntigravityAccount.Group? { account.groups.first { $0.key == main } }
+    func others(_ account: AntigravityAccount) -> [AntigravityAccount.Group] { account.groups.filter { $0.key != main } }
+
+    // What is left of Gemini, least first of its windows: the number the sidebar, the menu bar and a switch show.
+    func lowest(_ account: AntigravityAccount) -> Int? { gemini(account)?.least.map { Int($0.rounded()) } }
+    var lowest: Int? { currentAccount.flatMap(lowest) }
+
+    // Only Gemini's five hours are warmed.
+    func canWarm(_ account: AntigravityAccount) -> Bool { gemini(account)?.five != nil }
 
     // Nothing switches while agy runs, while another Antigravity job runs, or while the desktop's sign-in is unread.
     var canSwitch: Bool { !agyRunning && operation?.running != true }
     var running: Bool { operation?.running == true }
 
-    // The groups the account in use needs from whoever takes over.
-    var needed: [String] { currentAccount?.watched.map(\.key) ?? [] }
-
-    // The groups that matter for this account: its own in use, or for another, the ones the account in use needs.
-    private func concern(_ account: AntigravityAccount) -> [String] {
-        account.current || needed.isEmpty ? account.watched.map(\.key) : needed
-    }
-
-    // Of those, the ones at the account's line: 已见底.
-    func lowGroups(_ account: AntigravityAccount) -> [String] {
-        concern(account).filter { key in account.groups.first { $0.key == key }.map(account.low) ?? false }
-    }
-
-    // The ones its plan does not have (once read): the relay skips it, as it cannot take over every group in use.
-    func missing(_ account: AntigravityAccount) -> [AntigravityAccount.Group] {
-        guard !account.current, account.quota != nil, let current = currentAccount else { return [] }
-        return current.watched.filter { group in !account.groups.contains { $0.key == group.key } }
-    }
-
     var checkedAt: Double? { accounts.compactMap { $0.quota?.checkedAt }.max() }
     var loginsToRedo: [AntigravityAccount] { accounts.filter(\.needsLogin) }
 
-    // Which card fills which window, in words: "Gemini 周额度", "所有额度".
+    // Which card fills which window, in words: "Gemini 7 天", "所有额度".
     func fills(_ card: AntigravityAccount.Card, of account: AntigravityAccount) -> [String] {
         guard !card.buckets.isEmpty else { return ["所有额度"] }
         var names: [String] = []
         for bucket in card.buckets {
             guard let group = account.groups.first(where: { $0.windows.contains { $0.id == bucket } }),
                   let window = group.windows.first(where: { $0.id == bucket }) else { continue }
-            let name = "\(group.short) \(window.spanLabel)"
+            let name = "\(group.short) \(window.span == "five" ? "5 小时" : window.span == "week" ? "7 天" : "额度")"
             if !names.contains(name) { names.append(name) }
         }
         return names.isEmpty ? card.buckets : names
+    }
+}
+
+// MARK: As the Codex and Claude pages read an account
+
+extension AntigravityStatus {
+    // An account as the shared cards and rows read one: Gemini's five hours and week are its quota (a window Google
+    // pauses, the five hours while the week is spent, is left out); the other groups are not in it. Nothing the
+    // service decides is worked out here.
+    func managed(_ account: AntigravityAccount) -> ManagedAccount {
+        let windows = (gemini(account)?.live ?? []).sorted { $0.span == "five" && $1.span != "five" }.compactMap { $0.quota() }
+        let refreshing = operation.map { $0.running && $0.kind == "refresh" && ($0.account == nil || $0.account == account.id) } ?? false
+        let usage = account.quota.map {
+            QuotaStatus(state: "ready", message: "", windows: windows, checkedAt: $0.checkedAt, attemptedAt: nil, nextUpdate: 0,
+                        refreshing: refreshing, resetCredits: nil, claudeResets: nil)
+        }
+        return ManagedAccount(
+            id: account.id, provider: "antigravity", label: account.label, identity: account.email, plan: nil, expiresAt: nil,
+            refreshExpiresAt: nil, native: account.current, automatic: false,
+            // A sign-in Google no longer takes asks for a new one; a reading that failed is tried again on its own.
+            state: account.needsLogin ? "reauth" : account.quotaError != nil ? "retry" : "healthy",
+            message: account.needsLogin ? "Google 不再接受这个账号的登录，重新登录前不能换上，也不参与接力。" : account.quotaError ?? "",
+            staged: nil, lastLocal: nil, lastOnline: nil, lastRefresh: nil, nextCheck: 0, quota: windows, usage: usage, reset: nil,
+            renewalMode: nil, loginNotice: nil, checkStatus: nil, checkOnline: nil, warmup: nil)
+    }
+
+    // This snapshot as the relay's shared views read a tool (CodexStage, CodexRelayDeck, CodexDrawer): its accounts,
+    // and their rules in the order the relay goes through them now, then the accounts that sit out. Its switch, its
+    // order and its next account stay in `antigravity`, where AccountDirectory's relay readings look for them.
+    var directory: AccountDirectory {
+        let order = relay.queue + accounts.map(\.id).filter { !relay.queue.contains($0) }
+        let rules = order.compactMap { account($0) }.map {
+            CodexStrategyConfig.Rule(id: $0.id, order: $0.rule.order, participate: $0.rule.participate, below: $0.rule.below)
+        }
+        let strategy = CodexStrategyStatus(config: CodexStrategyConfig(accounts: rules, tool: "antigravity"), phase: nil, busy: running,
+                                           message: "", lastAt: nil, run: nil)
+        return AccountDirectory(accounts: accounts.map(managed), busy: running, checksBlocked: nil, recoveryNeeded: false, notice: nil,
+                                maintenanceRunning: true, desktop: nil, strategy: strategy, antigravity: self)
+    }
+
+    // The rules a change left, sent the way the service takes them: each account's rule that differs, then the order.
+    // Every account is in `config`, as `directory` lists them.
+    func changes(to config: CodexStrategyConfig) -> (rules: [(id: String, rule: AntigravityAccount.Rule)], order: [String]?) {
+        let rules = config.accounts.compactMap { rule -> (id: String, rule: AntigravityAccount.Rule)? in
+            let next = AntigravityAccount.Rule(participate: rule.participate, order: rule.order, below: rule.below)
+            return account(rule.id)?.rule == next ? nil : (rule.id, next)
+        }
+        let order = config.accounts.map(\.id)
+        return (rules, order == directory.strategy?.config.accounts.map(\.id) ? nil : order)
     }
 }

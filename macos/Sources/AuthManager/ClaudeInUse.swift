@@ -363,6 +363,7 @@ struct ClaudeRelayDeck: View {
             if let anchor = anchor(entry) {
                 ClaudeAnchorRow(entry: entry, place: rank.map { "第 \($0) 位" } ?? "–", slot: anchor, next: id == next, movable: movable,
                                 rule: rule, editing: open, directory: directory, order: placed, wideRank: wide)
+                    .entryMenu(entry, use, directory, open: present)
             } else if openRow == id {
                 ClaudeEntryCard(entry: entry, use: use, directory: directory, open: present, switchTo: { switchTo(entry, $0) },
                                 next: id == next, collapse: { withAnimation(.easeOut(duration: 0.18)) { openRow = nil } })
@@ -604,6 +605,7 @@ struct ClaudeRelayRow: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
             .strokeBorder(spent ? Palette.attentionDash.opacity(0.55) : tag != nil || next ? Palette.brand.opacity(0.35) : Palette.ring, lineWidth: 1))
         .relayLinked(next ? cli?.id : nil)
+        .entryMenu(entry, use, directory, open: present)
     }
 
     private func line(wide: Bool, warm: Bool = false) -> some View {
@@ -1032,6 +1034,7 @@ struct ClaudeDeskRotation: View {
                     Group {
                         if entry.inDesk {
                             ClaudeAnchorRow(entry: entry, place: entry.desk?.number.map { "#\($0)" } ?? "–", slot: "桌面在用", next: false, movable: movable)
+                                .entryMenu(entry, use, directory, open: present)
                         } else {
                             ClaudeRelayRow(entry: entry, kind: .rotation(movable: movable), use: use, directory: directory,
                                            tag: status?.picks?.next == handle ? "下一个" : nil, present: present,
