@@ -4105,7 +4105,7 @@ struct PreviewUsageBackend: UsageBackend {
         func summary(_ cost: Double) -> [String: Any] {
             ["totalRequests": Int(cost * 6.43), "totalCost": String(format: "%.6f", cost), "totalInputTokens": Int(cost * 9_000),
              "totalOutputTokens": Int(cost * 31_000), "totalCacheCreationTokens": Int(cost * 60_000), "totalCacheReadTokens": Int(cost * 2_500_000),
-             "realTotalTokens": Int(cost * 2_600_000), "cacheHitRate": 0.96, "successRate": 100]
+             "realTotalTokens": Int(cost * 2_600_000), "cacheHitRate": 2_450_000.0 / 2_560_000, "successRate": 100]
         }
         func total(_ app: String, from: Int, count: Int) -> Double {
             (from..<(from + count)).map { Self.cost(app, daysAgo: $0) }.reduce(0, +) * share
