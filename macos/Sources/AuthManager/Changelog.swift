@@ -21,6 +21,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.45.0", month: 12, day: 9, items: [
+            .init(title: "侧栏多了「用量」",
+                  detail: "看 Claude Code、Codex、Antigravity 每天用了多少、按 API 价折成多少钱，能按账号、模型分开看，也能点开每一次请求。侧栏右边是今天的花费。"),
+            .init(title: "用量从这一版开始分账号",
+                  detail: "以前的 Claude 和 Antigravity 用量分不出是哪个号，记在「未知账号」里；Codex 的会话自带账号，以前的也能分开。"),
+            .init(title: "价格表自己更新",
+                  detail: "常用模型的价格每 6 小时更新一次；没有价格的模型，在价格表里补上后，以前的用量也会重算。"),
+        ]),
         ReleaseNote(version: "0.44.1", month: 12, day: 8, items: [
             .init(title: "Gemini 周额度快用完时，照样显示 5 小时",
                   detail: "Antigravity 账号的 Gemini 周额度剩不到 1% 时，以前会被当成用完，卡片上只写什么时候回满；现在 5 小时额度照常显示，周额度写剩 1%。"),

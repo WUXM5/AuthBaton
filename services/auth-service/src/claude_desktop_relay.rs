@@ -185,6 +185,11 @@ impl SharedState {
 
     /// Returns ordered same-Team candidates excluding `exclude` (non-cooldown first).
     fn candidates(&self, exclude: &[String]) -> Vec<RelayAccount> {
+        self.ordered(exclude).into_iter().cloned().collect()
+    }
+
+    /// [`Self::candidates`] without copying anyone's token.
+    fn ordered(&self, exclude: &[String]) -> Vec<&RelayAccount> {
         if !self.is_relay_active() {
             return Vec::new();
         }
@@ -209,16 +214,16 @@ impl SharedState {
                 all.push(f);
             }
         }
-        let mut ready: Vec<RelayAccount> = Vec::new();
-        let mut cooled: Vec<RelayAccount> = Vec::new();
+        let mut ready: Vec<&RelayAccount> = Vec::new();
+        let mut cooled: Vec<&RelayAccount> = Vec::new();
         for acct in all {
             if exclude.iter().any(|id| id == &acct.id) {
                 continue;
             }
             if self.cooldowns.get(&acct.id).is_some_and(|until| now < *until) {
-                cooled.push(acct.clone());
+                cooled.push(acct);
             } else {
-                ready.push(acct.clone());
+                ready.push(acct);
             }
         }
         ready.extend(cooled);
@@ -353,6 +358,13 @@ impl Runtime {
             last_install_check: Some(Instant::now()),
             auto_enable_ready: false,
         }
+    }
+
+    /// The account a Code-tab request would be leased now (usage attribution): the first
+    /// candidate, as `/v1/lease` without exclusions; None while seamless switching is off.
+    pub fn leased_id(&self) -> Option<String> {
+        let state = self.ctx.as_ref()?.state.read().ok()?;
+        state.ordered(&[]).first().map(|account| account.id.clone())
     }
 
     pub fn is_active_runtime(&self) -> bool {

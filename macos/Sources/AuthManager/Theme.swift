@@ -48,6 +48,9 @@ enum Palette {
     static let claudeTile = dynamic(0xFBF1EC, 0x3A2A23)
     static let antigravity = dynamic(0x2B7BE4, 0x76A9F5)
     static let antigravityTile = dynamic(0xEEF4FD, 0x1F2A3D)
+    // The usage heatmap's middle steps between soft and brand (one hue, light to dark; dark mode runs the other way).
+    static let heat2 = dynamic(0x8DCFE0, 0x23667A)
+    static let heat3 = dynamic(0x43AECA, 0x2F86A0)
 
     private static func dynamic(_ light: UInt32, _ dark: UInt32, alpha: (CGFloat, CGFloat) = (1, 1)) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
@@ -384,6 +387,7 @@ struct Pill: View {
 struct RefreshPill: View {
     let checkedAt: Double?
     let busy: Bool
+    var help = "额度每 5 分钟自动查询；点一下立即刷新"
     let action: () -> Void
 
     var body: some View {
@@ -394,7 +398,7 @@ struct RefreshPill: View {
             }
         }
         .buttonStyle(.pill(.secondary, height: 27))
-        .help("额度每 5 分钟自动查询；点一下立即刷新")
+        .help(help)
         .disabled(busy)
     }
 }
@@ -411,6 +415,8 @@ struct PillSegments<Value: Hashable>: View {
     let selection: Value
     let select: (Value) -> Void
     var fill = false
+    // The small form, for a choice inside a card's header (用量 的 花费 / Tokens / 请求).
+    var compact = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -421,11 +427,11 @@ struct PillSegments<Value: Hashable>: View {
                         if let glyph = segment.glyph { Icon(glyph, size: 13) }
                         Text(segment.title)
                     }
-                    .font(.system(size: 12, weight: on ? .semibold : .regular))
+                    .font(.system(size: compact ? 11 : 12, weight: on ? .semibold : .regular))
                     .foregroundStyle(on ? Palette.ink : Palette.ink2)
-                    .padding(.horizontal, 15)
+                    .padding(.horizontal, compact ? 9 : 15)
                     .frame(maxWidth: fill ? .infinity : nil)
-                    .frame(height: 24)
+                    .frame(height: compact ? 20 : 24)
                     .background {
                         if on { Capsule().fill(Palette.card).shadow(color: .black.opacity(0.12), radius: 1, y: 1) }
                     }
@@ -435,7 +441,7 @@ struct PillSegments<Value: Hashable>: View {
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .padding(3)
+        .padding(compact ? 2 : 3)
         .background(Palette.rail, in: Capsule())
     }
 }

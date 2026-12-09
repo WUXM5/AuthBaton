@@ -28,6 +28,7 @@ mod platform;
 mod quota;
 mod resets;
 mod status;
+mod usage;
 mod warmup;
 
 use serde::Deserialize;
@@ -457,6 +458,17 @@ fn response(
                     serde_json::from_value(request.params).map_err(|_| "授权请求无效")?;
                 login.submit_code(&params.attempt_id, &params.code)?;
                 json!({"attempt":login.state})
+            }
+            // Usage statistics: the page reads the usage database itself through the bundled
+            // usage-service; the service only imports. `usage.sync` asks for an import now.
+            "usage.status" => accounts
+                .as_ref()
+                .ok_or("账号存储服务不可用")?
+                .usage_snapshot(),
+            "usage.sync" => {
+                let manager = accounts.as_mut().ok_or("账号存储服务不可用")?;
+                manager.usage_sync_soon();
+                manager.usage_snapshot()
             }
             "shutdown" => {
                 *shutdown = true;

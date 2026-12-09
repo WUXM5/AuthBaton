@@ -116,6 +116,7 @@ pub struct Accounts {
     relay_pending_switch: Option<String>,
     network: crate::network_switch::Runtime,
     netwatch: crate::network_watch::Runtime,
+    usage: crate::usage::Runtime,
     #[cfg(test)]
     reset_transport: Option<crate::codex_api::Transport>,
     #[cfg(test)]
@@ -160,6 +161,7 @@ impl Accounts {
             manager.sources.codex_home.clone(),
         );
         manager.netwatch = crate::network_watch::Runtime::start();
+        manager.usage = crate::usage::Runtime::start(root, now());
         Ok(manager)
     }
     fn with_platform(
@@ -291,6 +293,7 @@ impl Accounts {
             relay_pending_switch: None,
             network: crate::network_switch::Runtime::off(),
             netwatch: crate::network_watch::Runtime::off(),
+            usage: crate::usage::Runtime::off(),
             #[cfg(test)]
             reset_transport: None,
             #[cfg(test)]
@@ -1682,6 +1685,7 @@ impl Accounts {
             crate::habit::learn(&self.db.activity, crate::habit::day_of(time).0)
         });
         self.tick_chrome_sync();
+        self.tick_usage(time);
         self.network.tick();
         for provider in self.netwatch.tick(now()) {
             self.network_back(provider);
@@ -2424,6 +2428,8 @@ mod order_accounts;
 mod pi_accounts;
 #[path = "reset_accounts.rs"]
 mod reset_accounts;
+#[path = "usage_accounts.rs"]
+mod usage_accounts;
 #[path = "warmup_accounts.rs"]
 mod warmup_accounts;
 const IDENTITY_CHANGED: &str = "原生登录身份已变化，请重新纳管当前登录";
