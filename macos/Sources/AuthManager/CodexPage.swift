@@ -296,6 +296,14 @@ struct CodexCard: View {
                         Text(account.subtitle.isEmpty ? " " : account.subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                     }
                     Spacer(minLength: 7)
+                    // Antigravity reads each account through a backend of its own, which takes a while (12-09).
+                    if account.usage?.refreshing == true || service.quotaRequests.contains(account.id) {
+                        HStack(spacing: 5) {
+                            ProgressView().controlSize(.mini)
+                            Text("正在查询…")
+                        }
+                        .font(.system(size: 11)).foregroundStyle(Palette.ink3).fixedSize()
+                    }
                     if let collapse {
                         Button(action: collapse) {
                             Icon(.chevronDown, size: 11, color: Palette.ink3, weight: 2).rotationEffect(.degrees(180))

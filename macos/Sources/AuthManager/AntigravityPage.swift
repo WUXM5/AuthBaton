@@ -100,6 +100,23 @@ struct AntigravityPage: View {
         if status.agyRunning {
             Banner(text: "agy 正在运行，暂时不能换号。关掉终端里的 agy 后再换，免得它把旧登录写回去。")
         }
+        if let operation = status.operation, operation.running, operation.kind == "switch" {
+            IssueStrip(busy: true, text: "正在把桌面换到 \(operation.account.flatMap { status.account($0)?.label } ?? "新账号")…", tone: .neutral)
+        }
+        // The desktop's backend takes the new sign-in at once, but its window reads the account only when it loads and
+        // every 10 minutes (12-09): say so for those 10 minutes after a switch the person made.
+        if let operation = status.operation, operation.kind == "switch", !operation.running, operation.ok == true, status.desktopRunning,
+           let id = operation.account, status.current == id, let account = status.account(id),
+           let at = status.records.first(where: { $0.kind == "switch" && $0.account == id && $0.ok })?.at {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                if context.date.timeIntervalSince1970 - at < 600 {
+                    IssueStrip(glyph: .info, text: "新对话已经用 \(account.label)；Antigravity 窗口里显示的账号最多 10 分钟后更新，想马上看在窗口里按 ⌘R。",
+                               tone: .neutral) {
+                        Button("知道了") { Task { await service.antigravity("dismiss") } }.buttonStyle(.pill(.secondary, height: 20))
+                    }
+                }
+            }
+        }
         if let email = status.unknownLogin {
             IssueStrip(glyph: .accounts, text: email.isEmpty ? "桌面正在用一个还没存到 AuthBaton 的登录。" : "桌面正在用 \(email)，还没存到 AuthBaton。",
                        tone: .active) {

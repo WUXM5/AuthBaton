@@ -27,6 +27,11 @@ extension AccountDirectory {
         guard let status = antigravity, let own = ag(account) else { return false }
         return status.refills(own)
     }
+
+    // The desktop is being switched to this account: it takes a few seconds (12-09).
+    func agSwitching(_ account: ManagedAccount) -> Bool {
+        account.provider == "antigravity" && antigravity?.operation.map { $0.running && $0.kind == "switch" && $0.account == account.id } == true
+    }
 }
 
 // MARK: 更多操作

@@ -393,7 +393,7 @@ struct RefreshPill: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Icon(.refresh, size: 12, color: Palette.ink2)
+                if busy { ProgressView().controlSize(.mini).frame(width: 12, height: 12) } else { Icon(.refresh, size: 12, color: Palette.ink2) }
                 Text(busy ? "刷新中" : checkedAt.map { When.text($0) } ?? "刷新")
             }
         }
