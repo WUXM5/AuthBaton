@@ -327,3 +327,180 @@ pub fn prepare(work: &Work, force_refresh: bool) -> Outcome {
     }
     outcome
 }
+
+/// Claude Code's setting that keeps a session going when its default login moves to another account.
+pub const ACCOUNT_DIALOG: &str = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG";
+
+/// Claude Code (2.1.333 on, where a server flag turns it on) ends the turn a session is running
+/// when the default login has moved to another account, and waits on "This session belongs to
+/// another account" until someone answers. Every switch is that move. So before AuthBaton moves the
+/// default login to another account, and when it starts with two Claude accounts or more, it turns
+/// that question off in Claude Code's user settings (the user's decision, 12-09): only
+/// `env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG = "1"`, only while the file has no value for it (one
+/// anybody wrote there stays), and every other byte of the file as it was. `Ok(true)`: written now.
+pub fn keep_sessions_on_switch(settings: &std::path::Path) -> Result<bool> {
+    // A linked settings file is written where the link leads, and stays a link.
+    let path = std::fs::canonicalize(settings).unwrap_or_else(|_| settings.to_path_buf());
+    let Some(folder) = path.parent().filter(|f| f.is_dir()) else {
+        // No Claude Code config folder on this Mac.
+        return Ok(false);
+    };
+    let before = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => b"{}\n".to_vec(),
+        Err(_) => return Err("无法读取 Claude Code 设置"),
+    };
+    let value: Value =
+        serde_json::from_slice(&before).map_err(|_| "Claude Code 设置不是有效的 JSON，未改动")?;
+    if value
+        .get("env")
+        .and_then(|env| env.get(ACCOUNT_DIALOG))
+        .is_some()
+    {
+        return Ok(false);
+    }
+    let after =
+        claude_desktop::jsonraw::with_member(&before, &["env", ACCOUNT_DIALOG], &json!("1"))
+            .ok_or("Claude Code 设置的写法和预期不同，未改动")?;
+    write_settings(&path, folder, &after)?;
+    Ok(true)
+}
+
+/// Replaces the file in one rename, keeping its mode (a new one is private).
+fn write_settings(path: &std::path::Path, folder: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mode = std::fs::metadata(path).map_or(0o600, |m| m.permissions().mode() & 0o777);
+    let temporary = folder.join(format!(
+        ".settings.json.authbaton-{}",
+        crate::platform::random_id()?
+    ));
+    let result = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&temporary)
+            .map_err(|_| "无法写入 Claude Code 设置")?;
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|_| "无法写入 Claude Code 设置")?;
+        // The umask may have narrowed the mode when the file was made.
+        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(mode))
+            .map_err(|_| "无法写入 Claude Code 设置")?;
+        std::fs::rename(&temporary, path).map_err(|_| "无法替换 Claude Code 设置")
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    fn folder() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "authmanager-settings-{}",
+            crate::platform::random_id().unwrap()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_setting_is_added_once_and_every_other_byte_stays() {
+        let dir = folder();
+        let path = dir.join("settings.json");
+        let before = "{\n  \"env\": {\n    \"A\": \"1\"\n  },\n  \"model\": \"opus\"\n}\n";
+        fs::write(&path, before).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(keep_sessions_on_switch(&path), Ok(true));
+        let after = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            after,
+            "{\n  \"env\": {\n    \"A\": \"1\",\n    \"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG\": \"1\"\n  },\n  \"model\": \"opus\"\n}\n"
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        // Already there: the next switch leaves the file alone.
+        assert_eq!(keep_sessions_on_switch(&path), Ok(false));
+        assert_eq!(fs::read_to_string(&path).unwrap(), after);
+        // No env yet, or no file at all.
+        fs::write(&path, r#"{"model":"opus"}"#).unwrap();
+        assert_eq!(keep_sessions_on_switch(&path), Ok(true));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            r#"{"model":"opus","env":{"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG":"1"}}"#
+        );
+        fs::remove_file(&path).unwrap();
+        assert_eq!(keep_sessions_on_switch(&path), Ok(true));
+        let made: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            made,
+            json!({"env": {"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1"}})
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_value_anybody_wrote_stays_and_odd_files_are_left_alone() {
+        let dir = folder();
+        let path = dir.join("settings.json");
+        for text in [
+            r#"{"env":{"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG":"0"}}"#,
+            r#"{"env":{"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG":""}}"#,
+        ] {
+            fs::write(&path, text).unwrap();
+            assert_eq!(keep_sessions_on_switch(&path), Ok(false), "{text}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+        for text in ["{\"env\": ", "[1]", r#"{"env":"x"}"#] {
+            fs::write(&path, text).unwrap();
+            assert!(keep_sessions_on_switch(&path).is_err(), "{text}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+        // No Claude Code config folder: nothing is made.
+        let missing = dir.join("none").join("settings.json");
+        assert_eq!(keep_sessions_on_switch(&missing), Ok(false));
+        assert!(!missing.parent().unwrap().exists());
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no temporary file is left behind"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_linked_settings_file_stays_a_link() {
+        let dir = folder();
+        let real = dir.join("dotfiles-settings.json");
+        let link = dir.join("settings.json");
+        fs::write(&real, "{}").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(keep_sessions_on_switch(&link), Ok(true));
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let value: Value = serde_json::from_str(&fs::read_to_string(&real).unwrap()).unwrap();
+        assert_eq!(
+            value,
+            json!({"env": {"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1"}})
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+}

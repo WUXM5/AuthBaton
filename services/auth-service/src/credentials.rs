@@ -162,6 +162,8 @@ pub struct NativeStore {
     pub service: String,
     pub account: String,
     pub mode: String,
+    /// Claude Code's user settings, `settings.json` in its config folder; none for Codex.
+    pub settings: Option<PathBuf>,
 }
 
 pub enum ClaudeRecoveryState {
@@ -204,6 +206,7 @@ impl NativeStore {
                 &format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))[..16]
             ),
             mode,
+            settings: None,
         })
     }
     pub fn claude(
@@ -273,6 +276,7 @@ impl NativeStore {
             service: format!("Claude Code-credentials{suffix}"),
             account,
             mode: "auto".into(),
+            settings: Some(directory_path.join("settings.json")),
         })
     }
     fn file(&self) -> PathBuf {
@@ -500,6 +504,9 @@ impl NativeStore {
             return Err("原生登录已变化，未覆盖本机凭据");
         }
         let same = expected.access_metadata().ok().map(|m| m.owner) == Some(metadata.owner);
+        if self.provider == "claude" && !same {
+            self.keep_sessions_on_switch();
+        }
         let (mut payload, keyring) = self.payload(platform)?;
         if self.provider == "claude" {
             if same {
@@ -615,6 +622,15 @@ impl NativeStore {
     fn write_key(&self, platform: &Platform, value: &Value) -> Result<()> {
         platform.native_write_key(&self.service, &self.account, value)
     }
+    /// Before the default Claude login moves to another account: see
+    /// `claude::keep_sessions_on_switch`. It never stops the switch.
+    pub fn keep_sessions_on_switch(&self) {
+        if let Some(settings) = &self.settings
+            && let Err(message) = crate::claude::keep_sessions_on_switch(settings)
+        {
+            eprintln!("Claude Code settings: {message}");
+        }
+    }
     pub fn apply(&self, platform: &Platform, expected: &Bundle, target: &Bundle) -> Result<()> {
         self.apply_guarded(platform, expected, target, &|| Ok(()))
     }
@@ -633,6 +649,12 @@ impl NativeStore {
         // Raw: the login switched away from may be a cloud account's access-only one.
         if self.read_bundle(platform)? != *expected {
             return Err("原生认证已变化，请重新检查后再切换");
+        }
+        let owner = |b: &Bundle| b.access_metadata().ok().map(|m| m.owner);
+        if self.provider == "claude"
+            && (owner(expected).is_none() || owner(expected) != owner(target))
+        {
+            self.keep_sessions_on_switch();
         }
         let (payload, keyring) = self.payload(platform)?;
         let output = if self.provider == "codex" {
