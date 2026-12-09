@@ -415,6 +415,10 @@ extension AccountDirectory {
         // its source and its own state allow (2.4); the service refuses the rest.
         if let external = account.external {
             guard canSwitch(to: account) else { return .current }
+            // Antigravity's keeps its whole sign-in here (12-09): its own state decides, once the sign-in has come.
+            if account.provider == "antigravity" {
+                return external.allowsSwitch && ag(account) != nil && account.state != "reauth" ? .switchTo : .wait
+            }
             return external.allowsSwitch && external.sourceState != "error" && account.state == "external" ? .switchTo : .wait
         }
         if account.staged == true { return .capture }
