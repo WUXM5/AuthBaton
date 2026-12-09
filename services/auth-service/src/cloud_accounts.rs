@@ -773,6 +773,33 @@ impl Accounts {
             }
         }
     }
+    /// Hands Antigravity the personal cloud as the last directory read saw it; it keeps its own
+    /// accounts in step there (`crate::antigravity::cloud`).
+    pub(super) fn antigravity_cloud(&mut self) {
+        let cfg = &self.cloud.config;
+        if !cfg.paired {
+            self.antigravity.set_cloud(None, now());
+            return;
+        }
+        let Some(checked) = cfg.checked_at else {
+            return;
+        };
+        if self.antigravity.cloud_checked() == Some(checked) {
+            return;
+        }
+        let rows = crate::antigravity::cloud::Link::rows(&cfg.accounts);
+        let (platform, config) = (self.platform.clone(), cfg.clone());
+        let api: crate::antigravity::cloud::Api =
+            std::sync::Arc::new(move |action, body| cloud::api(&platform, &config, action, body));
+        self.antigravity.set_cloud(
+            Some(crate::antigravity::cloud::Link {
+                api,
+                rows,
+                checked_at: checked,
+            }),
+            now(),
+        );
+    }
     /// Brings the rows in line with the cloud: what finished cloud operations decided, accounts
     /// gone from the directory, accounts other Macs moved up, and which row is in use. Runs only
     /// between cloud jobs, which carry their own copy of the configuration.

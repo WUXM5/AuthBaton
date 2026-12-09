@@ -65,6 +65,15 @@ struct AntigravityAccount: Decodable, Equatable, Sendable, Identifiable {
     let quota: Quota?
     let quotaError: String?
     let warmup: Warmup
+    // Kept in the personal cloud too; nil when only this Mac has it.
+    var cloud: Cloud? = nil
+
+    // The cloud only keeps the sign-in: every Mac's Antigravity renews its own copy.
+    struct Cloud: Decodable, Equatable, Sendable {
+        let id: String
+        // "this": sent up from this Mac; "other": came from another Mac.
+        let origin: String
+    }
 
     struct Rule: Codable, Equatable, Sendable {
         var participate: Bool
@@ -227,7 +236,12 @@ extension AntigravityStatus {
             state: account.needsLogin ? "reauth" : account.quotaError != nil ? "retry" : "healthy",
             message: account.needsLogin ? "Google 不再接受这个账号的登录，重新登录前不能换上，也不参与接力。" : account.quotaError ?? "",
             staged: nil, lastLocal: nil, lastOnline: nil, lastRefresh: nil, nextCheck: 0, quota: windows, usage: usage, reset: nil,
-            renewalMode: nil, loginNotice: nil, checkStatus: nil, checkOnline: nil, warmup: nil)
+            renewalMode: nil, loginNotice: nil, checkStatus: nil, checkOnline: nil, warmup: nil,
+            // "synced", not "cloud": nothing renews it there, and nothing the cards say about cloud renewal applies.
+            cloud: account.cloud.map {
+                AccountCloud(id: $0.id, maintainer: "synced", origin: $0.origin,
+                             fresh: $0.origin == "other" && !account.rule.participate && !account.current)
+            })
     }
 
     // This snapshot as the relay's shared views read a tool (CodexStage, CodexRelayDeck, CodexDrawer): its accounts,

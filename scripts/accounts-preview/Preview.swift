@@ -563,6 +563,13 @@ enum Fixture {
             account("ag-lab", "lab@example.com", groups: nil, needsLogin: true),
         ]
         if variant == "agempty" { accounts = [] }
+        if variant == "agcloud" {
+            // Kept in the personal cloud: orbit sent up from this Mac, vega from another, not in the relay yet.
+            accounts[1]["cloud"] = ["id": "c-orbit", "origin": "this"]
+            accounts[2]["cloud"] = ["id": "c-vega", "origin": "other"]
+            accounts[2]["rule"] = ["participate": false, "order": "reset_first", "below": 2]
+            pairCloud(&data, this: "lab Mac mini", other: "测试 MacBook Pro")
+        }
         let current: Any = variant == "agunknown" || variant == "agempty" ? NSNull() : "ag-nova"
         var operation: Any = NSNull()
         if variant == "aglogin" {
@@ -637,7 +644,7 @@ enum Fixture {
             "network": network(now, "busy"),
         ]
         switch scenario {
-        case "antigravity", "agagy", "agunknown", "agoff", "agempty", "aglogin", "agadded", "agfailed", "agfraction":
+        case "antigravity", "agagy", "agunknown", "agoff", "agempty", "aglogin", "agadded", "agfailed", "agfraction", "agcloud":
             antigravity(&data, scenario, now: now)
         case "external", "externalqueue", "externalinuse", "externalerror", "externalexpiring":
             inUse(&data, "inuse", now: now)
@@ -3892,6 +3899,49 @@ extension NSWindow {
             check.expect(false, "找到「下一个」开关")
         }
     }
+    section(70, "Antigravity 个人云端（12-09）：没同步的号右键有「同步到云端…」，确认框写明云端只保存、收不回，确认后发带 confirm 的 cloud_put；同步过的号「移除」换成「从认证中心移除…」，确认框写明别的 Mac 的那份还在，确认后发 cloud_remove") {
+        main.setContentSize(NSSize(width: 1020, height: 1500))
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
+        @MainActor func pressInSheet(_ title: String) {
+            if let sheet = main.attachedSheet, let button = Driver.hits(title, .exact).first(where: { $0.window == sheet }) {
+                Driver.click(button.window, button.center)
+            } else {
+                check.expect(false, "确认框里有「\(title)」")
+            }
+        }
+        Fixture.load("agcloud", into: state)
+        select(.antigravity)
+        context("sol@example.com", choose: nil)
+        let plain = Driver.lastMenu.map(\.title)
+        check.expect(plain.contains("同步到云端…") && plain.contains("从 AuthBaton 移除…") && !plain.contains("从认证中心移除…"),
+                     "没同步的号：右键有「同步到云端…」和「从 AuthBaton 移除…」")
+        context("orbit@example.com", choose: nil)
+        let synced = Driver.lastMenu.map(\.title)
+        check.expect(!synced.contains("同步到云端…") && synced.contains("从认证中心移除…") && !synced.contains("从 AuthBaton 移除…"),
+                     "同步过的号：没有「同步到云端…」，移除只有「从认证中心移除…」")
+        state.calls.removeAll()
+        context("sol@example.com", choose: "同步到云端…")
+        check.visible("云端只保存", "同步前写明云端只保存、不续期")
+        check.visible("收不回", "同步前写明加上它的 Mac 收不回")
+        check.expect(check.lastCall("accounts.antigravity") == nil, "确认前什么都不发")
+        pressInSheet("同步到云端")
+        for _ in 0..<10 where check.lastCall("accounts.antigravity") == nil { Driver.settle(0.2) }
+        let put = check.lastCall("accounts.antigravity") ?? ""
+        if put.isEmpty { print("    calls:", state.calls.suffix(5), "sheet:", main.attachedSheet != nil) }
+        check.expect(put.contains("\"antigravity_action\":\"cloud_put\"") && put.contains("\"ag-sol\"") && put.contains("\"confirm\":true"),
+                     "确认后发 cloud_put，带账号和 confirm")
+        for _ in 0..<3 where main.attachedSheet != nil { Driver.escape(main.attachedSheet!) }
+        state.calls.removeAll()
+        context("orbit@example.com", choose: "从认证中心移除…")
+        check.visible("照常能用", "移除前写明别的 Mac 的那份还在")
+        check.expect(check.lastCall("accounts.antigravity") == nil, "确认前什么都不发")
+        pressInSheet("从认证中心移除")
+        for _ in 0..<10 where check.lastCall("accounts.antigravity") == nil { Driver.settle(0.2) }
+        let removed = check.lastCall("accounts.antigravity") ?? ""
+        check.expect(removed.contains("\"antigravity_action\":\"cloud_remove\"") && removed.contains("\"ag-orbit\"") && removed.contains("\"confirm\":true"),
+                     "确认后发 cloud_remove，带账号和 confirm")
+        for _ in 0..<3 where main.attachedSheet != nil { Driver.escape(main.attachedSheet!) }
+    }
     section(69, "用量页（12-09）：范围「全部」不带起点、按月画；点账号行只看这个账号；按模型里没价格的「补价格」打开价格表，填了点完成才发 pricing_update") {
         main.setContentSize(NSSize(width: 1020, height: 1300))
         defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
@@ -4313,7 +4363,9 @@ struct PreviewUsageBackend: UsageBackend {
             let sheets: [(String, String, AgSheet)] = [("antigravity", "switch", .switchTo("ag-orbit")), ("antigravity", "card", .card("ag-vega")),
                                                        ("antigravity", "relay-on", .relay(true)), ("antigravity", "remove", .remove("ag-sol")),
                                                        ("antigravity", "records", .records), ("aglogin", "login-waiting", .add),
-                                                       ("agadded", "login-added", .add), ("agagy", "switch-agy", .switchTo("ag-orbit"))]
+                                                       ("agadded", "login-added", .add), ("agagy", "switch-agy", .switchTo("ag-orbit")),
+                                                       ("agcloud", "to-cloud", .toCloud("ag-sol")), ("agcloud", "cloud-remove", .cloudRemove("ag-orbit")),
+                                                       ("antigravity", "pair-first", .toCloud("ag-sol"))]
             for (scenario, name, item) in sheets {
                 Fixture.load(scenario, into: state)
                 for appearance in ["light", "dark"] {

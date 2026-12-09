@@ -17,10 +17,14 @@ struct CloudPage: View {
         let cloud = service.directory?.cloud
         let renewed = service.directory?.accounts.filter(\.cloudRenewed) ?? []
         let sources = service.directory?.external?.sources?.count ?? 0
-        PageScaffold(title: "个人云端", subtitle: Text(subtitle(cloud, renewed: renewed.count) + (sources > 0 ? " · \(sources) 个外部来源" : "")),
+        let synced = service.directory?.antigravity?.accounts.filter { $0.cloud != nil } ?? []
+        PageScaffold(title: "个人云端",
+                     subtitle: Text(subtitle(cloud, renewed: renewed.count) + (synced.isEmpty ? "" : " · \(synced.count) 个 Antigravity 账号")
+                         + (sources > 0 ? " · \(sources) 个外部来源" : "")),
                      spacing: 12, narrow: true) {
             if let message = cloud?.error ?? service.accountError { Banner(text: message) }
             if cloud?.paired == true, !renewed.isEmpty { RenewalSummary(accounts: renewed) { sheet = $0 } }
+            if cloud?.paired == true, !synced.isEmpty { AgCloudSummary(accounts: synced) }
             CloudConnectionView()
             if cloud?.paired == true, let cloud, !cloud.devices.isEmpty { DevicesCard(cloud: cloud) }
             // Another centre's accounts, read here with the access it lends (contract 3).
@@ -146,6 +150,41 @@ private struct RenewalSummary: View {
         .font(.system(size: 11)).foregroundStyle(Palette.ink2)
         .padding(.horizontal, 7).frame(height: 20)
         .background(Palette.chip, in: Capsule())
+    }
+}
+
+// The Antigravity accounts kept in the centre, as a list like the one above. Nothing renews them there: each Mac's
+// Antigravity renews its own copy, so there is no renewal to show.
+private struct AgCloudSummary: View {
+    let accounts: [AntigravityAccount]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("Antigravity 账号").font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 8)
+                Text("\(accounts.count) 个账号").font(.system(size: 11)).foregroundStyle(Palette.ink3)
+            }
+            NoteLine(glyph: .info, text: "云端只保存登录，各台 Mac 的 Antigravity 自己续期。")
+            VStack(spacing: 0) {
+                ForEach(Array(accounts.enumerated()), id: \.element.id) { index, account in
+                    HStack(spacing: 8) {
+                        Seal(account.label, style: .standby, size: 16)
+                        Text(accountName: account.label).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                        if account.label != account.email {
+                            Text(account.email).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        Text(account.cloud?.origin == "other" ? "从别的 Mac 来" : "从这台同步")
+                            .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                    }
+                    .frame(minHeight: 36)
+                    .overlay(alignment: .top) { if index > 0 { Rectangle().fill(Palette.divider).frame(height: 1) } }
+                }
+            }
+        }
+        .padding(16)
+        .loopCard(radius: 16)
     }
 }
 

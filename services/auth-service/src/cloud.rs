@@ -537,6 +537,7 @@ fn safe_error(code: &str) -> &'static str {
         "account_exporting" => "这个账号正在转回某台 Mac，暂不可用",
         "export_in_progress" => "有没结束的转回本机，请先完成或放弃后再试",
         "export_not_active" => EXPORT_NOT_ACTIVE,
+        "sync_only" => "Antigravity 账号在云端只保存登录，不支持这个操作",
         _ => "云端请求未完成，请检查网络、配置和账号状态",
     }
 }

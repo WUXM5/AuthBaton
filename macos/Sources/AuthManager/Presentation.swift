@@ -48,6 +48,8 @@ extension ManagedAccount {
 
     // Renewed by the authentication centre: this Mac only takes short-lived logins for it.
     var cloudRenewed: Bool { cloud?.maintainer == "cloud" }
+    // An Antigravity account kept in the personal cloud: every Mac renews its own copy, the cloud only keeps it.
+    var cloudSynced: Bool { cloud?.maintainer == "synced" }
     // A transfer to the centre or back is under way: the account's operations wait for it.
     var transferRunning: Bool { cloud?.transfer?.running == true }
     // A transfer that stopped with an error; the account stays with whoever renewed it before.

@@ -44,6 +44,22 @@ pub struct Account {
     /// This low episode already reset it, or switched away from it.
     #[serde(default)]
     pub latch: Option<Latch>,
+    /// Kept in the personal cloud too (`super::cloud`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<Cloud>,
+}
+
+/// An account kept in the personal cloud: which one there, the version this Mac holds, and the
+/// refresh token this Mac and the cloud last agreed on, hashed.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct Cloud {
+    pub id: String,
+    pub version: u64,
+    pub digest: String,
+    /// `this`: sent up from this Mac; `other`: came from another Mac.
+    pub origin: String,
+    /// When this Mac linked it; a directory read before then cannot show it gone.
+    pub since: u64,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
@@ -233,6 +249,7 @@ mod tests {
             warmup: Warmup::default(),
             needs_login: false,
             latch: None,
+            cloud: None,
         });
         for i in 0..RECORDS + 5 {
             state.record(i as u64, "switch", Some("a1"), true, "ok".into());

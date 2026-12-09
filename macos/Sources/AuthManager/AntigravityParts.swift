@@ -53,10 +53,18 @@ struct AgMenuItems: View {
             }
             Divider()
             Button("重新登录…") { open(.login(provider: account.provider, accountID: account.id)) }.disabled(!status.installed)
+            if own.cloud == nil {
+                Button("同步到云端…") { open(.toCloud(account.id)) }.disabled(own.needsLogin)
+            }
             Button("重命名…") { open(.rename(account.id)) }
             Button("执行记录") { open(.history(account.id)) }
             Divider()
-            Button("从 AuthBaton 移除…", role: .destructive) { open(.remove(account.id)) }.disabled(own.current)
+            // Kept in the cloud, it would come back from there: it goes from there, as Codex's and Claude's do.
+            if own.cloud != nil {
+                Button("从认证中心移除…", role: .destructive) { open(.cloudRemove(account.id)) }.disabled(own.current)
+            } else {
+                Button("从 AuthBaton 移除…", role: .destructive) { open(.remove(account.id)) }.disabled(own.current)
+            }
         }
     }
 }

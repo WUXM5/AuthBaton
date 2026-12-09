@@ -1,5 +1,7 @@
 // Personal credential authority. No model traffic, request bodies or tokens are logged.
-export type Provider = 'codex' | 'claude';
+// Antigravity accounts are only kept here: each Mac's Antigravity renews its own copy (Google does not rotate the refresh
+// token, so copies do not displace each other), and nothing here ever sends an Antigravity credential anywhere.
+export type Provider = 'codex' | 'claude' | 'antigravity';
 export type Bundle = { provider: Provider; credential: any; identity: any };
 export type Identity = { owner: string; display: string; plan: string; expires_at: number; refresh_expires_at: number | null };
 type Entry = { id: string; label: string; bundle: Bundle; identity: Identity; version: number; state: string; source: string; operation: string; digest: string; last_refresh: number | null; error: string | null; retry_at: number; automatic: boolean; replacement?: Entry; export?: Export; exported_by?: Exported; used?: Record<string, number> };
@@ -39,6 +41,14 @@ export function identity(bundle: Bundle): Identity {
     const user = text(auth?.chatgpt_user_id || auth?.user_id); const workspace = text(auth?.chatgpt_account_id);
     if (workspace !== c.tokens.account_id || (idAuth?.chatgpt_user_id || idAuth?.user_id) !== user || idAuth?.chatgpt_account_id !== workspace) throw new Fault('identity_mismatch');
     return { owner: `codex:${user}:${workspace}`, display: mask(id.email || ''), plan: idAuth.chatgpt_plan_type || '未知', expires_at: finite(a.exp), refresh_expires_at: null };
+  }
+  if (bundle.provider === 'antigravity') {
+    // Antigravity's own sign-in record: {token{access_token,refresh_token,expiry,…}, id_token_email, …}. Its email is the
+    // only identity it carries, and nothing here can check it with Google.
+    const c = bundle.credential; text(c?.token?.refresh_token, 32768);
+    const email = text(c.id_token_email, 320).trim().toLowerCase();
+    if (!email.includes('@') || /\s/.test(email)) throw new Fault('invalid_credential', 400);
+    return { owner: `antigravity:${email}`, display: mask(email), plan: 'Antigravity', expires_at: 0, refresh_expires_at: null };
   }
   if (bundle.provider !== 'claude') throw new Fault('invalid_provider', 400);
   const c = bundle.credential; text(c.accessToken, 32768); text(c.refreshToken, 32768);
@@ -115,11 +125,25 @@ export class Authority {
     if (device.role === 'lease') {
       // Importing, taking back, removing and changing accounts stay with the owner's own devices.
       if (action !== 'accounts' && action !== 'lease') throw new Fault('role_forbidden', 403);
-      if (action === 'accounts') return { accounts: s.accounts.map(safe) };
+      if (action === 'accounts') return { accounts: s.accounts.filter(a => a.bundle.provider !== 'antigravity').map(safe) };
     }
     if (action === 'accounts') return { accounts: s.accounts.map(a => ({ ...safe(a), used_by: usedBy(s, a, now) })), devices: s.devices.filter(d => !d.revoked).map(d => ({ id: d.id, label: d.label, last_seen: d.last_seen })) };
+    if (action === 'sync.put') {
+      // A device keeps an Antigravity account here, or a newer sign-in of one already kept (one row per email). The same
+      // refresh token again changes nothing: each Mac's renewals only change the access, which no other Mac needs.
+      const bundle = { provider: 'antigravity', credential: body.credential, identity: null } as Bundle; const id = identity(bundle);
+      const digest = await hash(bundle.credential.token.refresh_token);
+      let a = s.accounts.find(a => a.identity.owner === id.owner);
+      if (a && a.digest === digest) return { ...safe(a), changed: false };
+      if (!a && s.accounts.length >= 100) throw new Fault('account_limit');
+      if (a) { a.bundle = bundle; a.identity = id; a.digest = digest; a.version++; a.source = device.id; }
+      else { a = { id: crypto.randomUUID(), label: text(body.label, 100), bundle, identity: id, version: 1, state: 'ready', source: device.id, operation: '', digest, last_refresh: null, error: null, retry_at: 0, automatic: false }; s.accounts.push(a); }
+      (a.used ??= {})[device.id] = device.last_seen = now; await this.store.save(s); return { ...safe(a), changed: true };
+    }
     if (action === 'import') {
-      const operation = text(body.operation, 80); const bundle = body.bundle as Bundle; const id = identity(bundle);
+      const operation = text(body.operation, 80); const bundle = body.bundle as Bundle;
+      if (bundle?.provider === 'antigravity') throw new Fault('sync_only', 400);
+      const id = identity(bundle);
       const digest = await hash(JSON.stringify(bundle));
       const old = s.accounts.find(a => a.operation === operation && a.source === device.id);
       if (old) { if (old.digest !== digest) throw new Fault('import_changed'); return safe(old); }
@@ -148,6 +172,17 @@ export class Authority {
       s.accounts = s.accounts.filter(x => x !== a); await this.store.save(s); return { removed: true };
     }
     const a = s.accounts.find(a => a.id === body.id); if (!a) throw new Fault('account_missing', 404);
+    if (a.bundle.provider === 'antigravity') {
+      // Kept, given to the owner's devices, renamed or removed; never renewed, leased, checked or taken back.
+      if (action === 'sync.get') {
+        const used = a.used ??= {};
+        if (now - (used[device.id] ?? 0) >= 300) { used[device.id] = device.last_seen = now; await this.store.save(s); }
+        return { id: a.id, owner: a.identity.owner, label: a.label, version: a.version, credential: a.bundle.credential };
+      }
+      // A rename only: nothing may turn renewal on for it.
+      if (action === 'update') { if (body.label !== undefined) a.label = text(body.label, 100); await this.store.save(s); return safe(a); }
+      if (action !== 'remove') throw new Fault('sync_only');
+    } else if (action === 'sync.get') throw new Fault('sync_only');
     if (action === 'export.begin' || action === 'export.abort') {
       const operation = text(body.operation, 80);
       if (a.state === 'exporting' && (a.export!.device !== device.id || a.export!.operation !== operation)) throw new Fault('export_in_progress');
