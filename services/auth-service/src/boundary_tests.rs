@@ -82,6 +82,7 @@ impl Fixture {
         private_dir(&directory).unwrap();
         NativeStore {
             provider: "claude".into(),
+            settings: Some(directory.join("settings.json")),
             config: directory.join(".claude.json"),
             directory,
             service: "synthetic-native-only".into(),

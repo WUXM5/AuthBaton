@@ -430,6 +430,37 @@ fn claude_account_switch_uses_storage_without_probing_cli_version() {
     assert!(!fixture.root.join("fake-claude.invoked").exists());
 }
 #[test]
+fn a_claude_switch_turns_off_the_account_dialog_of_running_sessions() {
+    let fixture = Fixture::new();
+    let mut manager = fixture.manager();
+    let native = fixture.native();
+    let settings = native.settings.clone().unwrap();
+    let before = "{\n  \"model\": \"opus\"\n}\n";
+    fs::write(&settings, before).unwrap();
+    let original = claude("a", "SYNTHETIC_A");
+    let target = claude("b", "SYNTHETIC_B");
+    // The first sign-in moves no session to another account.
+    native.initialize(&fixture.platform, &original).unwrap();
+    assert_eq!(fs::read_to_string(&settings).unwrap(), before);
+    for (id, bundle) in [("a", &original), ("b", &target)] {
+        fixture.platform.vault_write(id, &bundle.encoded()).unwrap();
+    }
+    manager.native_override = Some(native.clone());
+    manager.db.accounts.push(account("a", &original, true));
+    manager.db.accounts.push(account("b", &target, false));
+    manager.activate("b", true).unwrap();
+    assert!(native.read(&fixture.platform).unwrap() == target);
+    assert_eq!(
+        fs::read_to_string(&settings).unwrap(),
+        "{\n  \"model\": \"opus\",\n  \"env\": {\n    \"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG\": \"1\"\n  }\n}\n"
+    );
+    // A settings file Claude Code could not read either does not stop the switch back.
+    fs::write(&settings, "{").unwrap();
+    manager.activate("a", true).unwrap();
+    assert!(native.read(&fixture.platform).unwrap() == original);
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "{");
+}
+#[test]
 fn secure_storage_override_controls_locks_and_fallback_but_not_identity_config() {
     let fixture = Fixture::new();
     let home = fixture.root.join("home");

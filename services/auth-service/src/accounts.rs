@@ -162,7 +162,23 @@ impl Accounts {
         );
         manager.netwatch = crate::network_watch::Runtime::start();
         manager.usage = crate::usage::Runtime::start(root, now());
+        manager.keep_claude_sessions();
         Ok(manager)
+    }
+    /// With two Claude accounts or more, Claude Code's default login gets switched under its
+    /// running sessions; setting this at startup reaches sessions opened before the next switch.
+    fn keep_claude_sessions(&self) {
+        if self
+            .db
+            .accounts
+            .iter()
+            .filter(|a| a.provider == "claude")
+            .count()
+            >= 2
+            && let Ok(native) = self.native("claude")
+        {
+            native.keep_sessions_on_switch();
+        }
     }
     fn with_platform(
         root: &Path,
