@@ -21,6 +21,10 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.47.3", month: 12, day: 9, items: [
+            .init(title: "换号后 Claude Code 的会话照常继续",
+                  detail: "新版 Claude Code 发现登录换成了另一个账号时，可能停下正在跑的回复，问这个会话属于谁。现在换号前，AuthBaton 会在 Claude Code 的设置里替你关掉这个提问。"),
+        ]),
         ReleaseNote(version: "0.47.2", month: 12, day: 9, items: [
             .init(title: "Antigravity 查额度、换号时显示进度",
                   detail: "查额度时刷新按钮和卡片转圈；换号时页头写正在换到哪个号，「换上」变成「正在换…」。"),
