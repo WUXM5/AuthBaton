@@ -115,7 +115,7 @@ private struct UsageHero: View {
             } note: { EmptyView() }
             cell(label: Text("缓存命中")) {
                 if summary.realTotalTokens > 0 {
-                    unit([String(Int((summary.cacheHitRate * 100).rounded())), "%"])
+                    unit([String(format: "%.1f", summary.cacheHitRate * 100), "%"])
                 } else {
                     unit(["—"])
                 }

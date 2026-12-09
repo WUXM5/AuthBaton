@@ -359,7 +359,7 @@ enum UsageFormat {
         value == value.rounded() ? fixed(value, 0) : fixed(value, 1)
     }
 
-    static func percent(_ fraction: Double) -> String { "\(Int((fraction * 100).rounded()))%" }
+    static func percent(_ fraction: Double) -> String { String(format: "%.1f%%", fraction * 100) }
 
     // A price per million: 4, 0.20, 0.125 (no trailing zeros past the cents).
     static func price(_ text: String) -> String {
