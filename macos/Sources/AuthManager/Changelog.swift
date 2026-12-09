@@ -21,6 +21,12 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.47.0", month: 12, day: 9, items: [
+            .init(title: "外部账号来源里的 Antigravity 号",
+                  detail: "显示在 Antigravity 页，默认「只看」，额度是来源读的。设成「可用重置卡」或「可换上本机」，这台 Mac 就拿到整份登录，能查额度、用卡；「可换上本机」还能换上、进接力。改回「只看」就删掉本机这份。"),
+            .init(title: "桌面正在用的 Antigravity 号也能移除",
+                  detail: "移除后桌面退出登录。从认证中心移除的号，别的 Mac 也会删掉自己的那份。"),
+        ]),
         ReleaseNote(version: "0.46.0", month: 12, day: 9, items: [
             .init(title: "Antigravity 账号也能同步到个人云端",
                   detail: "在账号的「…」里选「同步到云端」，配对的其他 Mac 会自动加上这个账号，不用再登录。云端只保存登录，每台 Mac 的 Antigravity 自己续期。"),
