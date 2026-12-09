@@ -926,7 +926,7 @@ function agCredential(refresh = 'SYNTHETIC-ag-refresh-1', access = 'SYNTHETIC-ag
 }
 async function leaseDevice(authority: Authority) {
   const proof = 'c'.repeat(64);
-  const pending = await authority.run('pair.begin', { proof, label: 'synthetic-harness', role: 'lease' }, null);
+  const pending = await authority.run('pair.begin', { proof, label: 'synthetic-lease', role: 'lease' }, null);
   await authority.run('admin.approve', { id: pending.id, code: pending.code }, null, true);
   const response = await authority.run('pair.poll', { id: pending.id }, await hash(proof));
   return await hash(response.device_token);
@@ -973,12 +973,12 @@ test('an Antigravity account is never renewed, leased, checked, imported or take
 
 test('a lease-only device neither sees nor gets Antigravity accounts', async () => {
   const authority = new Authority(new Memory(), new SyntheticIssuer());
-  const a = await pair(authority, 'a'); const harness = await leaseDevice(authority);
+  const a = await pair(authority, 'a'); const borrower = await leaseDevice(authority);
   const kept = await authority.run('sync.put', { label: 'nova', credential: agCredential() }, a.bearer);
-  assert.deepEqual((await authority.run('accounts', {}, harness)).accounts, []);
-  await assert.rejects(authority.run('sync.get', { id: kept.id }, harness), code('role_forbidden'));
-  await assert.rejects(authority.run('sync.put', { label: 'x', credential: agCredential('SYNTHETIC-ag-refresh-9') }, harness), code('role_forbidden'));
-  await assert.rejects(authority.run('lease', { id: kept.id }, harness), code('sync_only'));
+  assert.deepEqual((await authority.run('accounts', {}, borrower)).accounts, []);
+  await assert.rejects(authority.run('sync.get', { id: kept.id }, borrower), code('role_forbidden'));
+  await assert.rejects(authority.run('sync.put', { label: 'x', credential: agCredential('SYNTHETIC-ag-refresh-9') }, borrower), code('role_forbidden'));
+  await assert.rejects(authority.run('lease', { id: kept.id }, borrower), code('sync_only'));
 });
 
 test('an Antigravity account can be renamed and removed by the owner, and removal is final', async () => {
