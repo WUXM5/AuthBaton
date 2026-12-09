@@ -13,6 +13,9 @@
 //! `{"share":"<account id>","hold":secs}` one saved sign-in in three private servers at once (each
 //! renews it on its own), then checked every five minutes for `hold` seconds: what personal cloud
 //! sync relies on. It reads that account's Vault item from the service's real state and writes nothing.
+//! `{"signout":secs}` what 移除 does to the account the desktop is signed in with: the shared sign-in
+//! deleted and the desktop told (`sign_out`), what the desktop says for `secs`, then the sign-in it
+//! had written back, kept in memory only, and the desktop on it again.
 //! Nothing prints a credential.
 use super::*;
 use crate::status::now;
@@ -116,6 +119,8 @@ fn live_steps() {
             keep_renewed(&shared, &*server, &id, &given);
         } else if let Some(who) = step["probe"].as_str() {
             probe(&shared, who);
+        } else if let Some(secs) = step["signout"].as_u64() {
+            signout(&shared, secs);
         } else if let Some(id) = step["share"].as_str() {
             share(&shared, id, step["hold"].as_u64().unwrap_or(0));
         } else if step["cleanup"] == true {
@@ -131,6 +136,45 @@ fn live_steps() {
         }
     }
     runtime.stop();
+}
+
+/// The desktop signed out as 移除 does it, watched for `secs`, then given back the sign-in it had.
+fn signout(shared: &Shared, secs: u64) {
+    let system = &*shared.system;
+    let at = system.desktop().expect("the desktop runs");
+    assert!(
+        !system.agy_running(),
+        "agy runs: it would write its sign-in back"
+    );
+    let had = system
+        .read_login()
+        .unwrap()
+        .expect("the desktop is signed in");
+    let email = login::email(&login::decode(&had).unwrap()).unwrap();
+    println!("SIGNOUT before {:?}", email_of(system, &at));
+    println!("SIGNOUT sign_out {:?}", sign_out(shared));
+    let started = Instant::now();
+    let mut last = String::new();
+    while started.elapsed() < Duration::from_secs(secs) {
+        let has = system.call(&at, "HasAuthToken", &json!({}), SHORT);
+        let said = format!(
+            "has {has:?} user {:?} keychain {}",
+            email_of(system, &at),
+            if system.read_login().ok().flatten().is_some() {
+                "back"
+            } else {
+                "empty"
+            }
+        );
+        if said != last {
+            println!("SIGNOUT {:>5.1}s {said}", started.elapsed().as_secs_f32());
+            last = said;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    system.write_login(&had).unwrap();
+    let _ = system.call(&at, "HasAuthToken", &json!({}), SHORT);
+    println!("SIGNOUT restored {:?}", wait_for(system, &at, &email, TAKE));
 }
 
 /// One conversation (the warm-up prompt unless `prompt`) on `group` in a private server signed in

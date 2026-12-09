@@ -194,7 +194,8 @@ struct ExternalModePanel: View {
     var body: some View {
         let external = account.external ?? AccountExternal()
         let current = external.level
-        let locked = account.inUse(directory) && current == .swap
+        // Antigravity's may be lowered in use: the desktop moves on (12-09).
+        let locked = account.inUse(directory) && current == .swap && account.provider != "antigravity"
         let fallback = directory.source(of: account)?.defaultMode.flatMap(ExternalMode.init(rawValue:)) ?? .view
         VStack(alignment: .leading, spacing: 2) {
             Text("本机可用操作").font(.system(size: 11, weight: .medium)).foregroundStyle(Palette.ink3)
@@ -204,6 +205,11 @@ struct ExternalModePanel: View {
             }
             if let pending, let rule = directory.rule(for: account.id) {
                 confirm(pending, rule: rule)
+            }
+            if account.provider == "antigravity" {
+                Text("「可用重置卡」起会把这个号的整份登录存到这台 Mac；改回「只看」就删掉这份。")
+                    .font(.system(size: 11)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 8).padding(.top, 6)
             }
             if locked {
                 HStack(alignment: .top, spacing: 7) {
@@ -273,7 +279,7 @@ struct ExternalModePanel: View {
     // Lowering a row that has a rule asks first, here; anything else is sent at once.
     private func pick(_ mode: ExternalMode, current: ExternalMode) {
         guard mode != current else { pending = nil; return }
-        if mode.rank < current.rank, directory.rule(for: account.id) != nil {
+        if mode.rank < current.rank, asks {
             withAnimation(.easeOut(duration: 0.15)) { pending = mode }
             return
         }
@@ -288,23 +294,43 @@ struct ExternalModePanel: View {
         }
     }
 
+    // Lowering asks first when it moves something: a row the relay has a rule for, or an Antigravity account the desktop
+    // uses or the relay goes through.
+    private var asks: Bool {
+        guard account.provider == "antigravity" else { return directory.rule(for: account.id) != nil }
+        return account.external?.level == .swap && (account.inUse(directory) || directory.rule(for: account.id)?.participate == true)
+    }
+
     private func confirm(_ mode: ExternalMode, rule: CodexStrategyConfig.Rule) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let inUse = account.provider == "antigravity" && account.inUse(directory)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 7) {
                 Icon(.alert, size: 13, color: Palette.attention).padding(.top, 1)
-                Text("降为「\(mode.label)」会将此号移出自动接力队列，见底线与规则（≤\(rule.below)% · \(rule.order.label)）不会保留。")
+                Text(warning(mode, rule: rule, inUse: inUse))
                     .font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
                 Button("取消") { withAnimation(.easeOut(duration: 0.15)) { pending = nil } }.buttonStyle(.pill(.secondary))
-                Button("移出并降档") { send(mode, confirm: true) }.buttonStyle(.pill(.primary)).disabled(service.accountBusy)
+                Button(inUse ? "降档并换走" : "移出并降档") { send(mode, confirm: true) }.buttonStyle(.pill(.primary)).disabled(service.accountBusy)
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 9)
         .background(Palette.attentionWash, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Palette.attentionDash.opacity(0.4), lineWidth: 1))
         .padding(.top, 5)
+    }
+}
+
+extension ExternalModePanel {
+    fileprivate func warning(_ mode: ExternalMode, rule: CodexStrategyConfig.Rule, inUse: Bool) -> String {
+        let relay = "移出自动接力队列，见底线与规则（≤\(rule.below)% · \(rule.order.label)）不会保留"
+        guard account.provider == "antigravity" else { return "降为「\(mode.label)」会将此号\(relay)。" }
+        var parts: [String] = []
+        if inUse { parts.append("桌面会换到下一个能用的号，没有就退出登录") }
+        if rule.participate { parts.append("此号会" + relay) }
+        if mode == .view { parts.append("这台 Mac 存的这份登录会删掉") }
+        return (inUse ? "桌面正在用 \(account.displayName)。" : "") + "降为「\(mode.label)」后，" + parts.joined(separator: "；") + "。"
     }
 }
 
@@ -542,6 +568,10 @@ struct ExternalRow: View {
             }
         } else {
             switch external.level {
+            case .view where account.provider == "antigravity":
+                EmptyView()
+            case .reset where account.provider == "antigravity", .swap where directory.ag(account) == nil && account.provider == "antigravity":
+                agCards
             case .view:
                 if count > 0 {
                     VStack(alignment: .trailing, spacing: 2) {
@@ -565,7 +595,9 @@ struct ExternalRow: View {
                 }
             case .swap:
                 HStack(spacing: 6) {
-                    if count > 0 {
+                    if account.provider == "antigravity" {
+                        AgCardCount(account: account, directory: directory, open: open)
+                    } else if count > 0 {
                         Button { reset() } label: { Text("\(count) 张") }
                             .buttonStyle(.pill(.quiet))
                             .disabled(account.nextReset == nil || directory.resetBlocked(account, busy: service.accountBusy))
@@ -584,6 +616,19 @@ struct ExternalRow: View {
                         .disabled(locked || directory.primaryAction(for: account) != .switchTo || directory.switchDisabled(for: account))
                 }
             }
+        }
+    }
+
+    // Antigravity at 可用重置卡: its cards, once its sign-in is here.
+    @ViewBuilder private var agCards: some View {
+        if let own = directory.ag(account) {
+            if own.usableCards.isEmpty {
+                Text(own.cardCount > 0 ? "\(own.cardCount) 张，现在都不能用" : "没有重置卡").font(.system(size: 11)).foregroundStyle(Palette.ink3)
+            } else {
+                AgActions(account: account, directory: directory, open: open, showSwitch: false)
+            }
+        } else {
+            Text("正在领取登录…").font(.system(size: 11)).foregroundStyle(Palette.ink3)
         }
     }
 
@@ -624,12 +669,17 @@ struct ExternalMenuItems: View {
     var body: some View {
         let querying = service.quotaRequests.contains(account.id) || account.usage?.refreshing == true
         let external = account.external ?? AccountExternal()
+        // Antigravity's 只看 has no account here: the source reads it.
+        let ag = account.provider == "antigravity"
+        let held = !ag || directory.ag(account) != nil
         if account.provider == "claude", external.inRelay {
             Button("账号详情") { AppNavigation.shared.claudeDetail = account.id }
         }
-        Button(querying ? "正在查询额度…" : "查询额度") { Task { await service.checkQuota(id: account.id) } }
-            .disabled(querying || external.blocked)
-        if external.allowsSwitch {
+        Button(querying ? "正在查询额度…" : "查询额度") {
+            Task { if ag { await service.antigravity("refresh", account: account.id) } else { await service.checkQuota(id: account.id) } }
+        }
+        .disabled(querying || external.blocked || !held)
+        if external.allowsSwitch, held {
             let joined = directory.rule(for: account.id)?.participate == true
             Button(joined ? "移出自动接力" : "加入自动接力") {
                 if let config = directory.relayConfig(account.id, participate: !joined) { Task { await RelayRules.save(config, service) } }
@@ -726,6 +776,7 @@ struct ExternalSourceCard: View {
     private func connected(_ source: ExternalSource) -> some View {
         let codex = source.counts?["codex"] ?? 0
         let claude = source.counts?["claude"] ?? 0
+        let antigravity = source.counts?["antigravity"] ?? 0
         let mode = source.defaultMode.flatMap(ExternalMode.init(rawValue:)) ?? .view
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 0) {
@@ -751,8 +802,9 @@ struct ExternalSourceCard: View {
                 HStack(alignment: .top, spacing: 14) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("同步账号").font(.system(size: 11)).foregroundStyle(Palette.ink3)
-                        (Text("共 \(codex + claude) 个账号").font(.system(size: 13, weight: .semibold))
-                         + Text("  Codex \(codex) · Claude \(claude)").font(.system(size: 11)).foregroundStyle(Palette.ink3))
+                        (Text("共 \(codex + claude + antigravity) 个账号").font(.system(size: 13, weight: .semibold))
+                         + Text("  Codex \(codex) · Claude \(claude)" + (antigravity > 0 ? " · Antigravity \(antigravity)" : ""))
+                            .font(.system(size: 11)).foregroundStyle(Palette.ink3))
                             .monospacedDigit().lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -841,6 +893,9 @@ struct ExternalDisconnectSheet: View {
             VStack(alignment: .leading, spacing: 9) {
                 CheckItem(kind: .you, text: "\(name) 的外部账号会从 AuthBaton 消失，接力队列里的也一起移出。")
                 CheckItem(kind: .info, text: "本机给它们设的权限留 30 天，这期间重新连接会还原。")
+                if service.directory?.antigravity?.accounts.contains(where: { $0.external?.source == source.id }) == true {
+                    CheckItem(kind: .you, text: "从 \(name) 领来的 Antigravity 登录会从这台 Mac 删掉；桌面正用着就换到下一个号，没有就退出登录。")
+                }
                 CheckItem(kind: .system, text: "\(name) 那边的账号不受影响；这台 Mac 的配对在 \(name) 网页上吊销。")
             }
             if !inUse.isEmpty {

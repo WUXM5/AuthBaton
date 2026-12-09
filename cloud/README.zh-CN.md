@@ -6,7 +6,7 @@
 
 账号也能转回某一台设备：`/v1/export.begin` 把完整凭据交给这台设备并停止云端续期，`/v1/export.commit` 随后从 Worker 删除该账号，`/v1/export.abort`（或一小时内没有提交）让它回到云端续期。`/v1/accounts` 列出每个账号最近 30 天用过它的设备，`/v1/leave` 让设备自行断开配对。
 
-Antigravity 账号在这里只保存、不续期。`/v1/sync.put` 按邮箱一账号一份，存下设备上的整份 Antigravity 登录，refresh token 变了才算新版本；`/v1/sync.get` 把它交给你的另一台设备，由那台自己续期（Google 不轮换 refresh token，几份互不影响）。Worker 从不把 Antigravity 登录发往任何地方：它不能领取、检查、转回，也不能打开续期。`/v1/remove` 只删 Worker 里的那份；已经拿到这份登录的设备会一直留着，要收回只能在 Google 账号里撤销 Antigravity 的授权。
+Antigravity 账号在这里只保存、不续期。`/v1/sync.put` 按邮箱一账号一份，存下设备上的整份 Antigravity 登录，refresh token 变了才算新版本；`/v1/sync.get` 把它交给你的另一台设备，由那台自己续期（Google 不轮换 refresh token，几份互不影响）。Worker 从不把 Antigravity 登录发往任何地方：它不能领取、检查、转回，也不能打开续期。`/v1/remove` 删掉 Worker 里的那份；你配对的其他 Mac 上的 AuthBaton 读到列表里没有它，也会删掉自己的那份。别处已经拿到这份登录的，要收回只能在 Google 账号里撤销 Antigravity 的授权。
 
 设备配对时可以声明角色 `lease`（`/v1/pair.begin` 带 `"role": "lease"`），管理页在授权前显示这个角色。这样的设备只能列出账号、领取短期 access，不能导入、取回、移除或修改账号，也看不到、拿不到 Antigravity 账号，适合只用你的账号跑任务的机器。`/v1/lease` 可带 `min_validity_s`（最多 3600）：access 撑不到这么久时，在这次回复里续期；把 access 再交给进行中任务的设备，会在旧 access 失效前拿到新的。
 

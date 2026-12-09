@@ -59,6 +59,39 @@ pub fn email(credential: &Value) -> Option<String> {
     normalize(claims["email"].as_str()?)
 }
 
+/// A sign-in in Antigravity's own shape, from the tokens another holder of the same login gave
+/// (an external source): what the language server reads as one it wrote.
+pub fn record(access: &str, refresh: &str, expires_at: u64, email: &str) -> Value {
+    let now = crate::status::now();
+    serde_json::json!({
+        "token": {"access_token": access, "token_type": "Bearer", "refresh_token": refresh,
+                  "expiry": utc(expires_at), "expires_in": expires_at.saturating_sub(now)},
+        "auth_method": "consumer",
+        "id_token_email": email,
+    })
+}
+
+/// RFC 3339 in UTC, as Go's time package reads it.
+fn utc(seconds: u64) -> String {
+    let (days, rest) = (seconds / 86400, seconds % 86400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
 fn normalize(email: &str) -> Option<String> {
     let email = email.trim().to_ascii_lowercase();
     (email.len() <= 320 && email.contains('@') && !email.contains(char::is_whitespace))
@@ -74,6 +107,23 @@ mod tests {
         json!({"token":{"access_token":"ya29.synthetic","token_type":"Bearer","refresh_token":refresh,
             "expiry":"2026-12-07T20:00:12+08:00","expires_in":3599},"auth_method":"consumer",
             "id_token_email":email,"writer_id":"w"})
+    }
+
+    #[test]
+    fn a_record_from_given_tokens_reads_back_as_a_sign_in_of_its_email() {
+        assert_eq!(utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc(1_796_652_000), "2026-12-07T14:00:00Z");
+        assert_eq!(utc(951_782_400), "2000-02-29T00:00:00Z");
+        let made = record(
+            "ya29.synthetic",
+            "1//synthetic-x",
+            1_796_652_000,
+            "nova@example.com",
+        );
+        let back = decode(encode(&made).unwrap().as_bytes()).unwrap();
+        assert_eq!(refresh_token(&back), Some("1//synthetic-x"));
+        assert_eq!(email(&back).as_deref(), Some("nova@example.com"));
+        assert_eq!(back["token"]["expiry"], "2026-12-07T14:00:00Z");
     }
 
     #[test]

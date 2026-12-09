@@ -21,6 +21,41 @@ struct AntigravityStatus: Decodable, Equatable, Sendable {
     let records: [Record]
     let busy: Bool
     let notice: String?
+    // An external source's accounts no account here stands for: 只看, a sign-in not taken yet, or one this Mac has.
+    var external: [ExternalRow]? = nil
+
+    struct ExternalRow: Decodable, Equatable, Sendable, Identifiable {
+        let key: String
+        let source: String
+        var sourceLabel: String? = nil
+        let accountRef: String
+        var email: String? = nil
+        let label: String
+        // view, or reset / switch while its sign-in is not here yet.
+        let mode: String
+        let status: String
+        var manageUrl: String? = nil
+        let trouble: Bool
+        // The source's own latest reading of Gemini.
+        var quota: Reading? = nil
+        // This Mac has its own account of the same person: only that one is shown.
+        let merged: Bool
+        // Why the source did not give its sign-in.
+        var error: String? = nil
+        var id: String { key }
+
+        struct Reading: Decodable, Equatable, Sendable {
+            let observedAt: Double
+            let windows: [Window]
+
+            struct Window: Decodable, Equatable, Sendable {
+                var name: String? = nil
+                let remainingPercent: Double
+                var resetsAt: Double? = nil
+                var durationMinutes: Double? = nil
+            }
+        }
+    }
 
     struct Relay: Decodable, Equatable, Sendable {
         let enabled: Bool
@@ -67,6 +102,21 @@ struct AntigravityAccount: Decodable, Equatable, Sendable, Identifiable {
     let warmup: Warmup
     // Kept in the personal cloud too; nil when only this Mac has it.
     var cloud: Cloud? = nil
+    // An external source's account set to 可用重置卡 or 可换上本机: its whole sign-in is kept here (12-09).
+    var external: External? = nil
+
+    struct External: Decodable, Equatable, Sendable {
+        let key: String
+        let source: String
+        let accountRef: String
+        // "reset" or "switch".
+        let mode: String
+        var sourceLabel: String? = nil
+        // ready, needs_reauthorization or disabled as the source says; gone once it no longer lists it.
+        let status: String
+        var manageUrl: String? = nil
+        let trouble: Bool
+    }
 
     // The cloud only keeps the sign-in: every Mac's Antigravity renews its own copy.
     struct Cloud: Decodable, Equatable, Sendable {
@@ -223,6 +273,52 @@ extension AntigravityStatus {
     // pauses, the five hours while the week is spent, is left out); the other groups are not in it. Nothing the
     // service decides is worked out here.
     func managed(_ account: AntigravityAccount) -> ManagedAccount {
+        var managed = own(account)
+        // A source's: its tag and mode on the shared rows. This Mac's copy renews itself, so a source that wants a new
+        // sign-in does not stop it here.
+        if let x = account.external {
+            managed.external = AccountExternal(source: x.source, sourceLabel: x.sourceLabel, accountRef: x.accountRef, mode: x.mode,
+                                               joined: x.mode == "switch" && account.rule.participate, quotaReadable: true,
+                                               status: x.status == "needs_reauthorization" ? "ready" : x.status,
+                                               sourceState: x.trouble ? "error" : "connected", manageUrl: x.manageUrl)
+        }
+        return managed
+    }
+
+    // An external source's account no account here stands for, with the source's reading of Gemini as its numbers.
+    func managed(_ row: ExternalRow) -> ManagedAccount {
+        let windows = (row.quota?.windows ?? []).compactMap { w -> AccountQuota? in
+            let span = w.durationMinutes == 300 ? "five" : w.durationMinutes == 10080 ? "week" : "other"
+            return AntigravityAccount.Window(id: w.name ?? span, span: span, remaining: w.remainingPercent, resetsAt: w.resetsAt, disabled: false).quota()
+        }.sorted { $0.label < $1.label }
+        let usage = QuotaStatus(state: row.quota == nil ? "unavailable" : "ready", message: "", windows: windows, checkedAt: row.quota?.observedAt,
+                                attemptedAt: nil, nextUpdate: 0, refreshing: false, resetCredits: nil, claudeResets: nil)
+        var managed = ManagedAccount(
+            id: row.key, provider: "antigravity", label: row.label, identity: row.email, plan: nil, expiresAt: nil, refreshExpiresAt: nil,
+            native: false, automatic: false, state: "external",
+            message: row.mode == "view" ? "额度是 \(row.sourceLabel ?? "来源") 读的" : "正在从 \(row.sourceLabel ?? "来源") 领取登录…",
+            staged: nil, lastLocal: nil, lastOnline: nil, lastRefresh: nil, nextCheck: 0, quota: windows, usage: usage, reset: nil,
+            renewalMode: nil, loginNotice: nil, checkStatus: nil, checkOnline: nil, warmup: nil)
+        managed.external = AccountExternal(source: row.source, sourceLabel: row.sourceLabel, accountRef: row.accountRef, mode: row.mode,
+                                           joined: false, quotaReadable: row.error == nil, status: row.status,
+                                           sourceState: row.trouble ? "error" : "connected", manageUrl: row.manageUrl,
+                                           reason: row.error.map { "没能领到登录：\($0)" })
+        return managed
+    }
+
+    // The sources as the page's external groups read them: each one's accounts this Mac already has are its merged ones.
+    func sources(_ external: ExternalStatus?) -> ExternalStatus? {
+        guard var external else { return nil }
+        external.sources = external.sources?.map { source in
+            var source = source
+            source.merged = (self.external ?? []).filter { $0.merged && $0.source == source.id }
+                .map { ExternalSource.Merged(provider: "antigravity", email: $0.email) }
+            return source
+        }
+        return external
+    }
+
+    private func own(_ account: AntigravityAccount) -> ManagedAccount {
         let windows = (gemini(account)?.live ?? []).sorted { $0.span == "five" && $1.span != "five" }.compactMap { $0.quota() }
         let refreshing = operation.map { $0.running && $0.kind == "refresh" && ($0.account == nil || $0.account == account.id) } ?? false
         let usage = account.quota.map {
@@ -254,7 +350,8 @@ extension AntigravityStatus {
         }
         let strategy = CodexStrategyStatus(config: CodexStrategyConfig(accounts: rules, tool: "antigravity"), phase: nil, busy: running,
                                            message: "", lastAt: nil, run: nil)
-        return AccountDirectory(accounts: accounts.map(managed), busy: running, checksBlocked: nil, recoveryNeeded: false, notice: nil,
+        let rows = (external ?? []).filter { !$0.merged }.map { managed($0) }
+        return AccountDirectory(accounts: accounts.map { managed($0) } + rows, busy: running, checksBlocked: nil, recoveryNeeded: false, notice: nil,
                                 maintenanceRunning: true, desktop: nil, strategy: strategy, antigravity: self)
     }
 

@@ -37,7 +37,8 @@ struct AntigravityPage: View {
     private func subtitle(_ status: AntigravityStatus?) -> Text? {
         guard let status else { return nil }
         if !status.installed && status.accounts.isEmpty { return Text("这台 Mac 上没有 Antigravity 桌面版") }
-        let count = "\(status.accounts.count) 个账号"
+        // An external source's accounts are not counted, as on the Codex and Claude pages.
+        let count = "\(status.accounts.filter { $0.external == nil }.count) 个账号"
         if !status.desktopRunning {
             // Not running is normal: a switch still writes the sign-in, and the desktop takes it when it opens.
             let written = status.currentAccount.map { " · 已写入 \($0.label)，打开桌面就用这个号" } ?? ""
@@ -57,16 +58,24 @@ struct AntigravityPage: View {
 
     @ViewBuilder private func content(_ status: AntigravityStatus) -> some View {
         strips(status)
+        // The snapshot as the shared views read a tool; what they open comes back as this page's own sheets.
+        let directory = page(status)
         if status.accounts.isEmpty {
             if status.installed { empty(status) }
         } else {
-            // The snapshot as the shared views read a tool; what they open comes back as this page's own sheets.
-            let directory = status.directory
             CodexStage(directory: directory, selection: nil, provider: "antigravity", open: present)
             CodexRelayDeck(directory: directory, provider: "antigravity", open: present)
-            let out = directory.accounts.filter { directory.rule(for: $0.id)?.participate != true }
+            // An external source's accounts outside the relay are in their own group below.
+            let out = directory.accounts.filter { $0.external == nil && directory.rule(for: $0.id)?.participate != true }
             if !out.isEmpty { CodexDrawer(accounts: out, directory: directory, provider: "antigravity", open: present) }
         }
+        ExternalGroups(provider: "antigravity", directory: directory, switchTitle: "换上", switchTo: { present(.switchTo($0.id)) }, open: present)
+    }
+
+    private func page(_ status: AntigravityStatus) -> AccountDirectory {
+        var directory = status.directory
+        directory.external = status.sources(service.directory?.external)
+        return directory
     }
 
     // A sign-in again is a sign-in: Antigravity has one way in, the browser.

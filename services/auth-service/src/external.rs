@@ -55,6 +55,9 @@ pub struct Source {
     /// `connected` or `error`.
     pub state: String,
     pub error: Option<String>,
+    /// The center refused this Mac's pairing on the last request: what it lent is not lent any more.
+    #[serde(default)]
+    pub unpaired: bool,
 }
 impl Source {
     pub fn entry(&self, account_ref: &str) -> Option<&Value> {
@@ -87,6 +90,10 @@ pub struct Config {
     /// Provider → the external row whose access the native store holds.
     #[serde(default)]
     pub selected: HashMap<String, String>,
+    /// `<source id>:<account_ref>` → the mode of an Antigravity account, when not 只看. Antigravity
+    /// accounts have no rows: 只看 takes no sign-in, the others are accounts of the Antigravity page.
+    #[serde(default)]
+    pub antigravity: HashMap<String, String>,
     /// Provider → the row of this Mac in use before an external row; 断开 can switch back to it.
     #[serde(default)]
     pub previous: HashMap<String, String>,
@@ -109,10 +116,10 @@ pub fn source_id(site_url: &str) -> String {
 }
 /// AuthBaton's name for the center's provider.
 pub fn provider(entry: &Value) -> &'static str {
-    if entry["provider"] == "openai" {
-        "codex"
-    } else {
-        "claude"
+    match entry["provider"].as_str() {
+        Some("openai") => "codex",
+        Some("antigravity") => "antigravity",
+        _ => "claude",
     }
 }
 /// Whose account a directory entry is, in the form `Metadata.owner` takes; none without ids.
@@ -381,7 +388,7 @@ fn directory_entry(a: &Value) -> Option<Value> {
     let account_ref = ident(&a["account_ref"])?;
     let provider = a["provider"]
         .as_str()
-        .filter(|p| matches!(*p, "openai" | "claude"))?;
+        .filter(|p| matches!(*p, "openai" | "claude" | "antigravity"))?;
     let identity = &a["identity"];
     // A state this build does not know is not one it can use.
     let status = a["status"]
@@ -408,7 +415,31 @@ fn directory_entry(a: &Value) -> Option<Value> {
             .map(|t| t as u64),
         "quota_readable": a["quota_readable"] == true,
         "credential_version": a["credential_version"].as_u64(),
+        // Antigravity: the center's own latest reading, shown for an account this Mac takes no login of.
+        "quota": if provider == "antigravity" { reading(&a["quota"]) } else { Value::Null },
     }))
+}
+/// A center's quota reading as it keeps one: when, and each window's name, what is left, when it
+/// resets and how long it is. Anything else is no reading.
+fn reading(q: &Value) -> Value {
+    let number = |v: &Value| v.as_f64().filter(|n| n.is_finite() && *n >= 0.);
+    let (Some(observed_at), Some(windows)) = (number(&q["observed_at"]), q["windows"].as_array())
+    else {
+        return Value::Null;
+    };
+    let windows: Vec<Value> = windows
+        .iter()
+        .take(8)
+        .filter_map(|w| {
+            let remaining = number(&w["remaining_percent"]).filter(|p| *p <= 100.)?;
+            Some(
+                json!({"name": text(&w["name"], 80), "remaining_percent": remaining,
+                        "resets_at": number(&w["resets_at"]).map(|t| t as u64),
+                        "duration_minutes": number(&w["duration_minutes"]).map(|m| m as u64)}),
+            )
+        })
+        .collect();
+    json!({"observed_at": observed_at as u64, "windows": windows})
 }
 fn read_directory(platform: &Platform, source: &Source) -> std::result::Result<Directory, Fail> {
     let read_at = now();
@@ -676,6 +707,45 @@ pub fn native_sync(
         },
         Err(message) => failed(Fail::Refused(message)),
     }
+}
+/// An Antigravity account's whole sign-in, which the center hands over (12-09: each holder renews
+/// its own copy; Google does not rotate the refresh token). Returned in Antigravity's own shape with
+/// the login version and email; the message is the source card's sentence.
+pub fn login(
+    platform: &Platform,
+    source: &Source,
+    account_ref: &str,
+) -> std::result::Result<Value, String> {
+    let fail = |f: Fail| f.message(&source.label);
+    let v = call(
+        platform,
+        source,
+        "login",
+        json!({"account_ref": account_ref}),
+    )
+    .map_err(fail)?;
+    let c = &v["credential"];
+    let token = |k: &str| secret_text(&c[k], 8192);
+    let (Some(access), Some(refresh)) = (token("access_token"), token("refresh_token")) else {
+        return Err(fail(Fail::Unreachable(INVALID)));
+    };
+    let email = v["identity"]["email"]
+        .as_str()
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| e.contains('@') && e.len() <= 320 && !e.contains(char::is_whitespace));
+    let (Some(email), Some(version), Some(expires_at)) = (
+        email,
+        v["credential_version"].as_u64(),
+        c["expires_at"].as_f64(),
+    ) else {
+        return Err(fail(Fail::Unreachable(INVALID)));
+    };
+    if v["account_ref"] != account_ref || v["provider"] != "antigravity" {
+        return Err(IDENTITY_CHANGED.into());
+    }
+    let record =
+        crate::antigravity::login::record(&access, &refresh, expires_at.max(0.) as u64, &email);
+    Ok(json!({"version": version, "email": email, "credential": record}))
 }
 /// Sends a reading to the center. It is sent once: a failure waits for the next reading.
 pub fn report(platform: &Platform, source: &Source, body: Value) -> Done {
@@ -965,6 +1035,7 @@ impl Runtime {
         s.read_at = Some(directory.read_at);
         s.state = "connected".into();
         s.error = None;
+        s.unpaired = false;
         // A login the center renewed since: the access leased before it is revoked the moment the
         // login is renewed (measured 12-05 on a Claude login), so it is no lease any more.
         for entry in &s.directory {
@@ -980,6 +1051,7 @@ impl Runtime {
         let s = &mut self.config.sources[index];
         s.state = "error".into();
         s.error = Some(fail.message(&s.label));
+        s.unpaired |= *fail == Fail::Unpaired;
     }
     /// A newer lease replaces the one held; it keeps when access was last asked for to be used.
     fn keep(&mut self, key: String, mut lease: Lease) {

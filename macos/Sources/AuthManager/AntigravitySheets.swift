@@ -353,7 +353,10 @@ struct AgRemoveSheet: View {
     let close: () -> Void
 
     var body: some View {
-        SheetScaffold(title: "移除 \(account.label)？", lead: "只删掉 AuthBaton 存的这份登录，不会退出 Google，也不动 Antigravity 桌面。以后要用，再添加一次。") {
+        // The desktop's own account goes too: it signs out (12-09).
+        SheetScaffold(title: "移除 \(account.label)？",
+                      lead: account.current ? "桌面正在用这个号：移除后删掉 AuthBaton 存的这份登录，并让桌面退出登录。不会退出 Google；agy 在跑时不能移除。"
+                          : "只删掉 AuthBaton 存的这份登录，不会退出 Google，也不动 Antigravity 桌面。以后要用，再添加一次。") {
             EmptyView()
         } actions: {
             Button("取消", action: close).buttonStyle(.pill(.secondary, height: 27)).keyboardShortcut(.cancelAction)

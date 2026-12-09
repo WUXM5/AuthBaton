@@ -41,6 +41,8 @@ pub trait System: Send + Sync {
     fn read_login(&self) -> Result<Option<Vec<u8>>>;
     /// Replaces it in place and reads it back.
     fn write_login(&self, raw: &[u8]) -> Result<()>;
+    /// Deletes the shared sign-in: the desktop is signed out once it looks again.
+    fn clear_login(&self) -> Result<()>;
     fn vault_read(&self, key: &str) -> Result<Option<Value>>;
     fn vault_write(&self, key: &str, value: &Value) -> Result<()>;
     fn vault_delete(&self, key: &str) -> Result<()>;
@@ -91,6 +93,10 @@ impl System for Mac {
     fn write_login(&self, raw: &[u8]) -> Result<()> {
         self.platform
             .native_write_raw(login::SERVICE, login::ACCOUNT, raw)
+    }
+    fn clear_login(&self) -> Result<()> {
+        self.platform
+            .native_delete_key(login::SERVICE, login::ACCOUNT)
     }
     fn vault_read(&self, key: &str) -> Result<Option<Value>> {
         self.platform.vault_read_optional(key)

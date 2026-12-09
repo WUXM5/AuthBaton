@@ -31,6 +31,13 @@ fn claude_entry(user: &str) -> Value {
         "identity":{"email":format!("{user}@example.invalid"),"account_uuid":user,"organization_uuid":"synthetic-org"},
         "plan":"max","status":"ready","login_expires_at":now()+20*86400,"quota_readable":true,"credential_version":1})
 }
+fn antigravity_entry(user: &str) -> Value {
+    json!({"account_ref":format!("ref-{user}"),"provider":"antigravity","label":format!("{user} label"),
+        "identity":{"email":format!("{}@Example.invalid", user)},"status":"ready","quota_readable":false,"credential_version":2,
+        "quota":{"observed_at":now()-60,"windows":[
+            {"name":"gemini-5h","remaining_percent":70.5,"resets_at":now()+3600,"duration_minutes":300},
+            {"name":"broken","remaining_percent":150}]}})
+}
 fn codex_lease(user: &str, version: u64) -> Value {
     let t = token(user, version);
     json!({"account_ref":format!("ref-{user}"),"provider":"openai","credential_version":version,"expires_at":now()+3600,
@@ -114,6 +121,25 @@ impl Center {
                         .ok_or(Fail::Code("account_not_found".into()))
                 }
                 "observations" => Ok(json!({"accepted":true})),
+                // Antigravity's whole login, for an account the directory lists as ready.
+                "login" => {
+                    let accounts = accounts.borrow();
+                    let a = accounts
+                        .iter()
+                        .find(|a| {
+                            a["account_ref"] == body["account_ref"]
+                                && a["provider"] == "antigravity"
+                        })
+                        .ok_or(Fail::Code("account_not_found".into()))?;
+                    if a["status"] == "disabled" {
+                        return Err(Fail::Code("account_disabled".into()));
+                    }
+                    Ok(
+                        json!({"account_ref":a["account_ref"],"provider":"antigravity","credential_version":a["credential_version"],
+                        "credential":{"access_token":"ya29.SYNTHETIC","refresh_token":"1//SYNTHETIC-refresh","id_token":"x.y.z","expires_at":now()+3000},
+                        "identity":{"email":a["identity"]["email"],"subject":"synthetic-sub"}}),
+                    )
+                }
                 _ => panic!("unexpected synthetic center request {op}"),
             }
         }));
@@ -255,7 +281,10 @@ fn pairing_makes_one_row_per_account_merges_this_macs_own_and_keeps_secrets_in_t
     assert_eq!(source["state"], "connected");
     assert!(source["error"].is_null());
     assert!(source["read_at"].is_u64());
-    assert_eq!(source["counts"], json!({"codex":1,"claude":2}));
+    assert_eq!(
+        source["counts"],
+        json!({"codex":1,"claude":2,"antigravity":0})
+    );
     assert_eq!(source["default_mode"], "view");
     assert_eq!(
         source["merged"],
@@ -1415,4 +1444,105 @@ fn a_refused_quota_read_names_the_version_held_once_a_minute_and_never_a_lease_j
     assert!(m.external_access_refused(&nova));
     assert_eq!(named(&center), 1);
     assert!(!m.external_access_refused("not-an-external-row"));
+}
+
+#[test]
+fn antigravity_accounts_get_no_rows_keep_a_mode_each_and_their_whole_login_is_handed_over() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let center = Center::new(vec![codex_entry("nova"), antigravity_entry("vega")]);
+    connect(&mut m);
+    assert_eq!(
+        m.db.accounts.len(),
+        1,
+        "only Codex and Claude accounts get rows"
+    );
+    assert!(
+        m.external
+            .config
+            .rows
+            .values()
+            .all(|r| r.account_ref != "ref-vega")
+    );
+    assert_eq!(
+        m.external_snapshot()["sources"][0]["counts"]["antigravity"],
+        1
+    );
+    let source = m.external.config.sources[0].clone();
+    let entry = source.entry("ref-vega").unwrap().clone();
+    assert_eq!(
+        entry["quota"]["windows"],
+        json!([{"name":"gemini-5h","remaining_percent":70.5,"resets_at":entry["quota"]["windows"][0]["resets_at"],"duration_minutes":300}]),
+        "a window past 100% is no reading"
+    );
+    assert_eq!(source.entry("ref-nova").unwrap()["quota"], Value::Null);
+
+    // The mode of each account, by its key; 只看 is the default and is not kept.
+    let key = format!("{}:ref-vega", source.id);
+    mode(&mut m, &key, "reset");
+    assert_eq!(m.external.config.antigravity[&key], "reset");
+    mode(&mut m, &key, "view");
+    assert!(m.external.config.antigravity.is_empty());
+    assert!(
+        m.external_command(
+            "set_mode",
+            None,
+            Some("someone:else"),
+            Some("reset"),
+            true,
+            false
+        )
+        .is_err()
+    );
+    mode(&mut m, &key, "switch");
+
+    // The whole login, in Antigravity's own shape, checked against the account asked for.
+    let got = crate::external::login(&f.platform, &source, "ref-vega").unwrap();
+    assert_eq!(
+        (got["version"].as_u64(), got["email"].as_str()),
+        (Some(2), Some("vega@example.invalid"))
+    );
+    let record = &got["credential"];
+    assert_eq!(
+        crate::antigravity::login::refresh_token(record),
+        Some("1//SYNTHETIC-refresh")
+    );
+    assert_eq!(
+        crate::antigravity::login::email(record).as_deref(),
+        Some("vega@example.invalid")
+    );
+    assert!(center.ops().contains(&"login".to_string()));
+    assert!(
+        crate::external::login(&f.platform, &source, "ref-nova")
+            .unwrap_err()
+            .contains("account_not_found")
+    );
+    center.accounts.borrow_mut()[1]["status"] = json!("disabled");
+    assert!(
+        crate::external::login(&f.platform, &source, "ref-vega")
+            .unwrap_err()
+            .contains("account_disabled")
+    );
+
+    // A pairing the center revokes lends nothing any more, until a read goes through again.
+    *center.down.borrow_mut() = Some(Fail::Unpaired);
+    sync(&mut m);
+    assert!(m.external.config.sources[0].unpaired);
+    *center.down.borrow_mut() = None;
+    sync(&mut m);
+    assert!(!m.external.config.sources[0].unpaired);
+
+    // An account that leaves comes back as 只看; disconnecting forgets every mode.
+    center
+        .accounts
+        .borrow_mut()
+        .retain(|a| a["provider"] != "antigravity");
+    sync(&mut m);
+    assert!(m.external.config.antigravity.is_empty());
+    center.accounts.borrow_mut().push(antigravity_entry("vega"));
+    sync(&mut m);
+    mode(&mut m, &key, "reset");
+    m.external_command("disconnect", None, None, None, true, false)
+        .unwrap();
+    assert!(m.external.config.antigravity.is_empty());
 }

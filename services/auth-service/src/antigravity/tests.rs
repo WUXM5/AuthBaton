@@ -193,6 +193,10 @@ impl System for FakeSystem {
         *self.0.keychain.lock().unwrap() = Some(raw.to_vec());
         Ok(())
     }
+    fn clear_login(&self) -> Result<()> {
+        *self.0.keychain.lock().unwrap() = None;
+        Ok(())
+    }
     fn vault_read(&self, key: &str) -> Result<Option<Value>> {
         Ok(self.0.vault.lock().unwrap().get(key).cloned())
     }
@@ -949,12 +953,6 @@ fn edits_rename_order_hold_and_remove() {
     );
     assert!(
         lab.runtime
-            .command(plain("remove", Some(&nova), None, None, false, true), NOW)
-            .is_err(),
-        "signed in"
-    );
-    assert!(
-        lab.runtime
             .command(plain("remove", Some(&orbit), None, None, false, false), NOW)
             .is_err(),
         "confirmed"
@@ -962,6 +960,7 @@ fn edits_rename_order_hold_and_remove() {
     lab.runtime
         .command(plain("remove", Some(&orbit), None, None, false, true), NOW)
         .unwrap();
+    lab.settle(NOW);
     assert!(
         !lab.fake
             .vault
@@ -970,9 +969,43 @@ fn edits_rename_order_hold_and_remove() {
             .contains_key(&store::vault_key(&orbit))
     );
     assert_eq!(lab.snapshot(NOW)["accounts"].as_array().unwrap().len(), 1);
+    assert!(
+        lab.fake.keychain.lock().unwrap().is_some(),
+        "the desktop keeps nova"
+    );
     // The state file reads back.
     let state = store::load(&lab.root).unwrap();
     assert_eq!(state.accounts.len(), 1);
+
+    // The account the desktop is signed in with goes too: the desktop signs out (12-09), never
+    // while agy runs.
+    lab.fake.agy.store(true, Ordering::Release);
+    lab.settle(NOW + 20);
+    assert_eq!(
+        lab.runtime
+            .command(plain("remove", Some(&nova), None, None, false, true), NOW),
+        Err(AGY_LEAVE)
+    );
+    lab.fake.agy.store(false, Ordering::Release);
+    lab.settle(NOW + 40);
+    lab.runtime
+        .command(plain("remove", Some(&nova), None, None, false, true), NOW)
+        .unwrap();
+    lab.settle(NOW + 40);
+    let snapshot = lab.snapshot(NOW + 40);
+    assert_eq!(
+        snapshot["operation"]["ok"], true,
+        "{}",
+        snapshot["operation"]
+    );
+    assert!(snapshot["accounts"].as_array().unwrap().is_empty());
+    assert_eq!(snapshot["signed_out"], true);
+    assert!(lab.fake.keychain.lock().unwrap().is_none());
+    assert!(lab.fake.vault.lock().unwrap().is_empty());
+    assert!(
+        !lab.fake.methods(Some(DESKTOP), "HasAuthToken").is_empty(),
+        "the desktop is told"
+    );
 }
 
 #[test]
@@ -1188,7 +1221,7 @@ fn a_renewal_here_changes_only_the_access_and_sends_nothing() {
 }
 
 #[test]
-fn removing_from_the_centre_removes_it_here_and_leaves_other_macs_their_copy() {
+fn removing_from_the_centre_removes_it_on_every_mac_and_signs_the_desktop_out() {
     let shelf = centre();
     let mut a = Lab::new();
     let (nova, orbit) = a.two_accounts();
@@ -1204,13 +1237,6 @@ fn removing_from_the_centre_removes_it_here_and_leaves_other_macs_their_copy() {
 
     a.command("cloud_put", Some(&nova), true).unwrap();
     a.settle(NOW + 50);
-    a.command("cloud_remove", Some(&nova), true).unwrap();
-    a.settle(NOW + 51);
-    assert_eq!(
-        a.snapshot(NOW)["operation"]["ok"],
-        false,
-        "the desktop holds nova"
-    );
     a.command("cloud_remove", Some(&orbit), true).unwrap();
     a.settle(NOW + 52);
     let snapshot = a.snapshot(NOW + 52);
@@ -1234,12 +1260,36 @@ fn removing_from_the_centre_removes_it_here_and_leaves_other_macs_their_copy() {
         1
     );
 
+    // B's desktop is on orbit: B deletes its copy too and signs the desktop out.
+    b.command("switch", Some(&on_b), true).unwrap();
+    b.settle(NOW + 60);
+    assert_eq!(b.fake.signed_in().as_deref(), Some("orbit@example.com"));
     read(&b, &shelf, NOW + 100);
     b.settle(NOW + 100);
-    let card = b.snapshot(NOW + 100)["accounts"][0].clone();
-    assert_eq!(card["id"], on_b);
-    assert!(card["cloud"].is_null(), "unlinked, kept");
-    assert_eq!(refresh_in_vault(&b, &on_b).as_deref(), Some("1//orbit"));
+    let snapshot = b.snapshot(NOW + 100);
+    let emails: Vec<&Value> = snapshot["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| &a["email"])
+        .collect();
+    assert_eq!(emails, vec!["nova@example.com"], "nova arrived, orbit went");
+    assert_eq!(snapshot["signed_out"], true);
+    assert!(refresh_in_vault(&b, &on_b).is_none());
+    assert!(b.fake.keychain.lock().unwrap().is_none());
+
+    // The account the desktop is signed in with: removed here as well, the desktop signed out.
+    a.command("cloud_remove", Some(&nova), true).unwrap();
+    a.settle(NOW + 120);
+    let snapshot = a.snapshot(NOW + 120);
+    assert_eq!(
+        snapshot["operation"]["ok"], true,
+        "{}",
+        snapshot["operation"]
+    );
+    assert!(snapshot["accounts"].as_array().unwrap().is_empty());
+    assert!(a.fake.keychain.lock().unwrap().is_none());
+    assert!(shelf.lock().unwrap().entries.is_empty());
 }
 
 #[test]
@@ -1270,4 +1320,366 @@ fn a_mac_that_has_the_account_already_is_linked_and_unpairing_keeps_every_sign_i
     b.runtime.set_cloud(None, NOW + 50);
     assert!(b.snapshot(NOW + 50)["accounts"][0]["cloud"].is_null());
     assert_eq!(refresh_in_vault(&b, &on_b).as_deref(), Some("1//orbit"));
+}
+
+// MARK: An external source's accounts (12-09): 只看 takes nothing, the other modes the whole sign-in.
+
+/// A source that hands out sign-ins by account ref; each one asked for is counted.
+#[derive(Default)]
+struct FakeSource {
+    /// account_ref → (email, version, refresh token)
+    logins: HashMap<String, (String, u64, String)>,
+    asked: Vec<String>,
+    refuse: Option<String>,
+}
+
+fn source() -> Arc<Mutex<FakeSource>> {
+    Arc::new(Mutex::new(FakeSource::default()))
+}
+
+fn fetch(source: &Arc<Mutex<FakeSource>>) -> external::Fetch {
+    let source = source.clone();
+    Arc::new(move |_: &str, account_ref: &str| {
+        let mut s = source.lock().unwrap();
+        s.asked.push(account_ref.to_string());
+        if let Some(message) = &s.refuse {
+            return Err(message.clone());
+        }
+        let (email, version, refresh) = s
+            .logins
+            .get(account_ref)
+            .cloned()
+            .ok_or("来源出错（account_not_found）")?;
+        Ok(json!({"version": version, "email": email, "credential": credential(&email, &refresh)}))
+    })
+}
+
+fn entry(account_ref: &str, email: &str, mode: &str, version: u64) -> external::Entry {
+    external::Entry {
+        source: "src".into(),
+        source_label: "平台".into(),
+        account_ref: account_ref.into(),
+        email: Some(email.into()),
+        label: email.into(),
+        mode: mode.into(),
+        status: "ready".into(),
+        version: Some(version),
+        quota: json!({"observed_at": NOW - 60, "windows": [{"name": "gemini-5h", "remaining_percent": 70.0, "resets_at": NOW + 3600, "duration_minutes": 300}]}),
+        manage_url: "https://center.example/accounts".into(),
+        trouble: false,
+        lent: mode != "view",
+    }
+}
+
+fn lend(lab: &Lab, source: &Arc<Mutex<FakeSource>>, entries: Vec<external::Entry>) {
+    lab.runtime.set_external(entries, fetch(source));
+}
+
+#[test]
+fn view_takes_no_sign_in_and_reset_takes_the_whole_one_for_cards_only() {
+    let mut lab = Lab::new();
+    let (nova, _) = lab.two_accounts();
+    let shelf = source();
+    shelf.lock().unwrap().logins.insert(
+        "r1".into(),
+        ("vega@example.com".into(), 1, "1//vega".into()),
+    );
+    lab.set_quota(
+        "vega@example.com",
+        quota(0.5, Some("2026-12-07T16:00:00Z"), 0.5, json!([])),
+    );
+    lend(
+        &lab,
+        &shelf,
+        vec![entry("r1", "vega@example.com", "view", 1)],
+    );
+    lab.settle(NOW);
+    assert!(
+        shelf.lock().unwrap().asked.is_empty(),
+        "只看 asks for nothing"
+    );
+    let snapshot = lab.snapshot(NOW);
+    assert_eq!(snapshot["accounts"].as_array().unwrap().len(), 2);
+    let row = &snapshot["external"][0];
+    assert_eq!(
+        (
+            row["key"].as_str(),
+            row["mode"].as_str(),
+            row["merged"].as_bool()
+        ),
+        (Some("src:r1"), Some("view"), Some(false))
+    );
+    assert_eq!(
+        row["quota"]["windows"][0]["remaining_percent"], 70.0,
+        "the source's own reading"
+    );
+
+    lend(
+        &lab,
+        &shelf,
+        vec![entry("r1", "vega@example.com", "reset", 1)],
+    );
+    lab.settle(NOW + 20);
+    assert_eq!(shelf.lock().unwrap().asked, vec!["r1"]);
+    let vega = lab.id("vega@example.com");
+    assert_eq!(refresh_in_vault(&lab, &vega).as_deref(), Some("1//vega"));
+    let snapshot = lab.snapshot(NOW + 20);
+    assert!(snapshot["external"].as_array().unwrap().is_empty());
+    let card = snapshot["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == vega.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(card["external"]["mode"], "reset");
+    assert_eq!(card["external"]["source_label"], "平台");
+    assert!(card["quota"].is_object(), "read like any account");
+    // Cards only: no switch, no relay, no warm-up, no cloud, and 移除 is 只看.
+    assert_eq!(
+        lab.command("switch", Some(&vega), true),
+        Err(EXTERNAL_ONLY_RESET)
+    );
+    let mut rule = plain("rule", Some(&vega), None, None, false, true);
+    rule.rule = Some(RuleInput {
+        participate: true,
+        order: Order::SwitchFirst,
+        below: 5,
+    });
+    assert_eq!(lab.runtime.command(rule, NOW), Err(EXTERNAL_ONLY_RESET));
+    assert!(lab.command("cloud_put", Some(&vega), true).is_err());
+    assert!(lab.command("remove", Some(&vega), true).is_err());
+    // Nothing more is asked for while the version holds.
+    lab.settle(NOW + 60);
+    assert_eq!(shelf.lock().unwrap().asked.len(), 1);
+    // A new sign-in at the source: its new login replaces the copy.
+    shelf.lock().unwrap().logins.insert(
+        "r1".into(),
+        ("vega@example.com".into(), 2, "1//vega-2".into()),
+    );
+    lend(
+        &lab,
+        &shelf,
+        vec![entry("r1", "vega@example.com", "reset", 2)],
+    );
+    lab.settle(NOW + 80);
+    assert_eq!(lab.id("vega@example.com"), vega);
+    assert_eq!(refresh_in_vault(&lab, &vega).as_deref(), Some("1//vega-2"));
+    assert!(
+        lab.fake.signed_in().as_deref() == Some("nova@example.com"),
+        "the desktop untouched"
+    );
+    assert_eq!(lab.id("nova@example.com"), nova);
+}
+
+#[test]
+fn lowering_to_view_deletes_the_copy_and_the_desktop_moves_to_the_next_or_signs_out() {
+    let mut lab = Lab::new();
+    let (nova, orbit) = lab.two_accounts();
+    let shelf = source();
+    shelf.lock().unwrap().logins.insert(
+        "r1".into(),
+        ("vega@example.com".into(), 1, "1//vega".into()),
+    );
+    lab.set_quota(
+        "vega@example.com",
+        quota(0.5, Some("2026-12-07T16:00:00Z"), 0.5, json!([])),
+    );
+    lend(
+        &lab,
+        &shelf,
+        vec![entry("r1", "vega@example.com", "switch", 1)],
+    );
+    lab.settle(NOW);
+    let vega = lab.id("vega@example.com");
+    lab.rule(&orbit, true, Order::SwitchFirst, 5);
+    lab.command("switch", Some(&vega), true).unwrap();
+    lab.settle(NOW + 20);
+    assert_eq!(lab.fake.signed_in().as_deref(), Some("vega@example.com"));
+    assert!(lab.runtime.external_in_use("src:r1"));
+
+    // agy runs: the desktop is not moved, so the copy stays.
+    lab.fake.agy.store(true, Ordering::Release);
+    lend(
+        &lab,
+        &shelf,
+        vec![entry("r1", "vega@example.com", "view", 1)],
+    );
+    lab.settle(NOW + 40);
+    assert_eq!(lab.id("vega@example.com"), vega);
+    lab.fake.agy.store(false, Ordering::Release);
+    lab.settle(NOW + 60);
+    let snapshot = lab.snapshot(NOW + 60);
+    assert!(
+        snapshot["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["id"] != vega.as_str())
+    );
+    assert!(refresh_in_vault(&lab, &vega).is_none());
+    assert_eq!(
+        lab.fake.signed_in().as_deref(),
+        Some("orbit@example.com"),
+        "the relay's next"
+    );
+    assert_eq!(snapshot["external"][0]["mode"], "view");
+
+    // With nothing else to use, the desktop signs out.
+    lend(
+        &lab,
+        &shelf,
+        vec![entry("r1", "vega@example.com", "switch", 1)],
+    );
+    lab.settle(NOW + 80);
+    let vega = lab.id("vega@example.com");
+    lab.command("switch", Some(&vega), true).unwrap();
+    lab.settle(NOW + 100);
+    for id in [&nova, &orbit] {
+        lab.command("remove", Some(id), true).unwrap();
+        lab.settle(NOW + 100);
+    }
+    assert_eq!(lab.fake.signed_in().as_deref(), Some("vega@example.com"));
+    lend(&lab, &shelf, vec![]);
+    lab.settle(NOW + 120);
+    let snapshot = lab.snapshot(NOW + 120);
+    assert!(snapshot["accounts"].as_array().unwrap().is_empty());
+    assert_eq!(snapshot["signed_out"], true);
+    assert!(lab.fake.vault.lock().unwrap().is_empty());
+    let last = &snapshot["records"][0];
+    assert!(
+        last["message"].as_str().unwrap().contains("桌面已退出登录"),
+        "{last}"
+    );
+}
+
+#[test]
+fn switching_down_to_cards_takes_the_desktop_off_and_out_of_the_relay() {
+    let mut lab = Lab::new();
+    let (_, orbit) = lab.two_accounts();
+    let shelf = source();
+    shelf.lock().unwrap().logins.insert(
+        "r1".into(),
+        ("vega@example.com".into(), 1, "1//vega".into()),
+    );
+    lab.set_quota(
+        "vega@example.com",
+        quota(0.5, Some("2026-12-07T16:00:00Z"), 0.5, json!([])),
+    );
+    lend(
+        &lab,
+        &shelf,
+        vec![entry("r1", "vega@example.com", "switch", 1)],
+    );
+    lab.settle(NOW);
+    let vega = lab.id("vega@example.com");
+    lab.rule(&vega, true, Order::SwitchFirst, 5);
+    lab.rule(&orbit, true, Order::SwitchFirst, 5);
+    lab.command("switch", Some(&vega), true).unwrap();
+    lab.settle(NOW + 20);
+    lend(
+        &lab,
+        &shelf,
+        vec![entry("r1", "vega@example.com", "reset", 1)],
+    );
+    lab.settle(NOW + 40);
+    let card = lab.snapshot(NOW + 40)["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == vega.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(card["external"]["mode"], "reset");
+    assert_eq!(card["rule"]["participate"], false);
+    assert_eq!(lab.fake.signed_in().as_deref(), Some("orbit@example.com"));
+    assert_eq!(
+        refresh_in_vault(&lab, &vega).as_deref(),
+        Some("1//vega"),
+        "kept for its cards"
+    );
+}
+
+#[test]
+fn an_account_this_mac_has_is_merged_and_a_refused_sign_in_is_asked_again_later() {
+    let mut lab = Lab::new();
+    lab.two_accounts();
+    let shelf = source();
+    lend(
+        &lab,
+        &shelf,
+        vec![entry("r0", "nova@example.com", "switch", 1)],
+    );
+    lab.settle(NOW);
+    assert!(shelf.lock().unwrap().asked.is_empty());
+    assert_eq!(lab.snapshot(NOW)["external"][0]["merged"], true);
+
+    shelf.lock().unwrap().refuse = Some("来源出错（reauthorization_required）".into());
+    lend(
+        &lab,
+        &shelf,
+        vec![entry("r1", "vega@example.com", "switch", 1)],
+    );
+    lab.settle(NOW + 20);
+    lab.settle(NOW + 40);
+    assert_eq!(shelf.lock().unwrap().asked.len(), 1, "once until the retry");
+    let snapshot = lab.snapshot(NOW + 40);
+    assert_eq!(
+        snapshot["external"][0]["error"],
+        "来源出错（reauthorization_required）"
+    );
+    let failures = snapshot["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["ok"] == false)
+        .count();
+    assert_eq!(failures, 1);
+    shelf.lock().unwrap().refuse = None;
+    shelf.lock().unwrap().logins.insert(
+        "r1".into(),
+        ("vega@example.com".into(), 1, "1//vega".into()),
+    );
+    lab.settle(NOW + 700);
+    assert!(
+        lab.snapshot(NOW + 700)["external"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    lab.id("vega@example.com");
+}
+
+#[test]
+fn a_cloud_account_with_an_external_account_s_email_is_not_linked() {
+    let shelf = centre();
+    let mut a = Lab::new();
+    let (_, _) = a.two_accounts();
+    read(&a, &shelf, NOW);
+    a.settle(NOW);
+    let orbit = a.id("orbit@example.com");
+    a.command("cloud_put", Some(&orbit), true).unwrap();
+    a.settle(NOW + 1);
+    let mut b = Lab::new();
+    let lender = source();
+    lender.lock().unwrap().logins.insert(
+        "r1".into(),
+        ("orbit@example.com".into(), 1, "1//orbit-x".into()),
+    );
+    lend(
+        &b,
+        &lender,
+        vec![entry("r1", "orbit@example.com", "reset", 1)],
+    );
+    b.settle(NOW);
+    read(&b, &shelf, NOW + 40);
+    b.settle(NOW + 40);
+    let accounts = b.snapshot(NOW + 40)["accounts"].clone();
+    assert_eq!(accounts.as_array().unwrap().len(), 1);
+    assert!(accounts[0]["cloud"].is_null());
+    assert_eq!(accounts[0]["external"]["mode"], "reset");
+    assert_eq!(
+        refresh_in_vault(&b, &b.id("orbit@example.com")).as_deref(),
+        Some("1//orbit-x")
+    );
 }
