@@ -6,7 +6,7 @@
 //! A round runs in the worker slot (`Job::CloudSync`), so it never meets a switch or a reading
 //! half-way, and it calls the cloud only when there is something to do: a sign-in changed here, a
 //! newer one is there, or the cloud has an account this Mac does not.
-use super::{Shared, current, store};
+use super::{Leave, Shared, current, store};
 use crate::platform::{self, Result};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -173,13 +173,10 @@ pub(super) fn send_up(shared: &Shared, id: &str, now: u64) -> Result<String> {
     Ok(format!("已把 {} 同步到个人云端", account.email))
 }
 
-/// 从认证中心移除: the cloud's copy goes, then this Mac's account. Copies other Macs already took stay
-/// with them; only revoking Antigravity in the Google account ends those.
-pub(super) fn remove(shared: &Shared, id: &str) -> Result<String> {
+/// 从认证中心移除: the cloud's copy goes, then this Mac's account; the desktop signed in with it
+/// signs out. Other Macs delete theirs once they read that the cloud no longer has it (12-09).
+pub(super) fn remove(shared: &Shared, id: &str, now: u64) -> Result<String> {
     let link = link(shared)?;
-    if current(shared).as_deref() == Some(id) {
-        return Err("在用的账号不能移除，先换到别的账号");
-    }
     let account = {
         let state = shared.state.lock().unwrap();
         if state.claims.iter().any(|c| c.account == id) {
@@ -192,12 +189,13 @@ pub(super) fn remove(shared: &Shared, id: &str) -> Result<String> {
         Err(e) if e != crate::cloud::ACCOUNT_MISSING => return Err(e),
         _ => {}
     }
-    shared.system.vault_delete(&account.vault_key())?;
-    let mut state = shared.state.lock().unwrap();
-    state.accounts.retain(|a| a.id != id);
-    state.rates.remove(id);
-    store::save(&shared.root, &state)?;
-    Ok(format!("已从认证中心和这台 Mac 移除 {}", account.email))
+    let left = super::leave(shared, id, Leave::Out, now)?;
+    super::delete(shared, id)?;
+    let tail = left.map(|m| format!("；{m}")).unwrap_or_default();
+    Ok(format!(
+        "已从认证中心和这台 Mac 移除 {}{tail}",
+        account.email
+    ))
 }
 
 /// One pass over the last directory read.
@@ -243,10 +241,13 @@ fn changed_here(shared: &Shared, id: &str) -> Result<bool> {
         .is_some_and(|d| d != cloud.digest))
 }
 
-/// Accounts the cloud no longer has stay here, unlinked: this Mac's sign-in of them still works.
+/// Accounts the cloud no longer has were removed from it on another Mac: they go here too (12-09),
+/// the desktop signed in with one signing out. While agy runs that one waits for the next round.
 fn forget(shared: &Shared, link: &Link, now: u64) {
-    let mut state = shared.state.lock().unwrap();
-    let gone: Vec<(String, String)> = state
+    let gone: Vec<(String, String)> = shared
+        .state
+        .lock()
+        .unwrap()
         .accounts
         .iter()
         .filter(|a| {
@@ -256,23 +257,25 @@ fn forget(shared: &Shared, link: &Link, now: u64) {
         })
         .map(|a| (a.id.clone(), a.email.clone()))
         .collect();
-    if gone.is_empty() {
-        return;
-    }
-    for (id, email) in &gone {
-        if let Ok(account) = state.account_mut(id) {
-            account.cloud = None;
+    for (id, email) in gone {
+        let Ok(left) = super::leave(shared, &id, Leave::Out, now) else {
+            continue;
+        };
+        if super::delete(shared, &id).is_err() {
+            continue;
         }
+        let tail = left.map(|m| format!("；{m}")).unwrap_or_default();
+        let mut state = shared.state.lock().unwrap();
         state.record(
             now,
             "cloud",
-            Some(id),
+            None,
             true,
-            format!("个人云端已经没有 {email}；这台 Mac 上的登录还在"),
+            format!("{email} 已从认证中心移除，这台 Mac 上的也删了{tail}"),
         );
+        let mut live = shared.live.lock().unwrap();
+        super::save(shared, &state, &mut live);
     }
-    let mut live = shared.live.lock().unwrap();
-    super::save(shared, &state, &mut live);
 }
 
 /// A newer sign-in another Mac sent up replaces this Mac's copy, except while the desktop is signed
@@ -362,6 +365,9 @@ fn arrivals(shared: &Shared, link: &Link, now: u64) {
 fn arrive(shared: &Shared, link: &Link, row: &Row, now: u64) -> Result<()> {
     let (version, digest, email, credential) = get(link, &row.id)?;
     let known = shared.state.lock().unwrap().by_email(&email).cloned();
+    if known.as_ref().is_some_and(|a| a.external.is_some()) {
+        return Err("外部来源的账号不和个人云端同步");
+    }
     let Some(account) = known else {
         // New here: added as a sign-in is, outside the relay until the person puts it in.
         let id = platform::random_id()?;
@@ -384,6 +390,7 @@ fn arrive(shared: &Shared, link: &Link, row: &Row, now: u64) -> Result<()> {
             warmup: Warmup::default(),
             needs_login: false,
             latch: None,
+            external: None,
             cloud: Some(Cloud {
                 id: row.id.clone(),
                 version,

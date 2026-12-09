@@ -1695,6 +1695,7 @@ impl Accounts {
         }
         self.cloud_tick();
         self.antigravity_cloud();
+        self.antigravity_external();
         self.external_tick();
         if self
             .reset_job

@@ -401,8 +401,8 @@ struct CloudRemoveSheet: View {
                       lead: ag ? "认证中心删掉保存的这份登录，这台 Mac 上的这个账号一起移除。" : "认证中心删掉这个账号的登录，所有已配对的 Mac 都不能再用它。") {
             VStack(alignment: .leading, spacing: 9) {
                 if ag {
-                    CheckItem(kind: .you, text: "这台 Mac 以后再用要重新登录。")
-                    CheckItem(kind: .info, text: "别的 Mac 已经加上的这个账号还在，照常能用；要收回只能在 Google 账号里撤销 Antigravity 的授权。")
+                    CheckItem(kind: .you, text: account.native ? "这台 Mac 的桌面正在用它，会退出登录；以后再用要重新登录。" : "这台 Mac 以后再用要重新登录。")
+                    CheckItem(kind: .info, text: "别的 Mac 读到认证中心没有它后，也会删掉自己的这份，正在用它的桌面会退出登录。")
                 } else {
                     CheckItem(kind: .you, text: "这台 Mac 上的这张卡一起移除；以后再用要重新登录。")
                     CheckItem(kind: .info, text: "已经发出的短期凭据不会被撤销，到期后失效。")

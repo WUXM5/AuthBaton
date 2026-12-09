@@ -14,6 +14,7 @@
 //! Long work runs in one worker thread at a time; a sign-in, which waits for the person, has its own.
 //! The window sees progress through the snapshot. Nothing here returns or logs a credential.
 pub mod cloud;
+pub mod external;
 #[cfg(test)]
 mod live_tests;
 pub mod login;
@@ -66,6 +67,8 @@ const WARM_POLL: Duration = if cfg!(test) {
 };
 const WARM_PROMPT: &str = "Reply with the single word: ready";
 const AGY: &str = "agy 正在运行：它会把旧登录写回去。先退出 agy 再换号";
+const AGY_LEAVE: &str = "agy 正在运行：它会把旧登录写回去。先退出 agy，再让桌面离开这个账号";
+const EXTERNAL_ONLY_RESET: &str = "这个外部账号只能用重置卡；要换上，先把它改成「可换上本机」";
 const RECORDS_SHOWN: usize = 20;
 
 /// One action from the window (`accounts.antigravity`).
@@ -121,6 +124,18 @@ enum Job {
     CloudSync,
     CloudPut(String),
     CloudRemove(String),
+    /// A pass over the external sources' accounts (`external::round`).
+    External,
+    /// 移除: the account and its sign-in; the desktop signed in with it signs out.
+    Remove(String),
+}
+
+/// How the desktop leaves an account that goes while it is signed in with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Leave {
+    /// To the next account it may use; signed out when there is none.
+    Next,
+    Out,
 }
 
 /// Who the shared sign-in belongs to.
@@ -179,6 +194,10 @@ struct Live {
     cloud_seen: Option<u64>,
     /// Cloud accounts that could not be taken, at the version tried.
     passed: HashMap<String, u64>,
+    /// External accounts whose sign-in the source did not give: the version tried, and until when
+    /// it is not asked for again; and why.
+    external_passed: HashMap<String, (u64, u64)>,
+    external_errors: HashMap<String, String>,
 }
 
 struct Shared {
@@ -190,6 +209,11 @@ struct Shared {
     cancel: AtomicBool,
     /// The personal cloud while this Mac is paired with one.
     cloud: Mutex<Option<cloud::Link>>,
+    /// The external sources' Antigravity accounts; `None` until the service first said.
+    external: Mutex<Option<external::Link>>,
+    /// Held while a look reads the shared sign-in and while a switch or a sign-out replaces it, so a
+    /// look never stores what one of them replaced.
+    signing: Mutex<()>,
 }
 
 pub struct Runtime {
@@ -200,6 +224,7 @@ pub struct Runtime {
     pending: Option<Job>,
     next_look: u64,
     next_cloud: u64,
+    next_external: u64,
 }
 
 impl Runtime {
@@ -213,6 +238,7 @@ impl Runtime {
             pending: None,
             next_look: 0,
             next_cloud: 0,
+            next_external: 0,
         }
     }
 
@@ -247,6 +273,8 @@ impl Runtime {
                 stop: AtomicBool::new(false),
                 cancel: AtomicBool::new(false),
                 cloud: Mutex::new(None),
+                external: Mutex::new(None),
+                signing: Mutex::new(()),
             })),
             ..Runtime::off()
         }
@@ -274,6 +302,10 @@ impl Runtime {
             None if now >= self.next_cloud && cloud::due(&shared) => {
                 self.next_cloud = now + cloud::EVERY;
                 Some(Job::CloudSync)
+            }
+            None if now >= self.next_external && external::due(&shared, now) => {
+                self.next_external = now + external::EVERY;
+                Some(Job::External)
             }
             None => plan(&shared, now, habits),
         };
@@ -309,6 +341,38 @@ impl Runtime {
         }
     }
 
+    /// The external sources' Antigravity accounts as the service last read them; replaced only when
+    /// they changed.
+    pub fn set_external(&self, entries: Vec<external::Entry>, fetch: external::Fetch) {
+        let Some(shared) = &self.shared else {
+            return;
+        };
+        let mut link = shared.external.lock().unwrap();
+        if link.as_ref().is_none_or(|l| l.entries != entries) {
+            *link = Some(external::Link { entries, fetch });
+        }
+    }
+
+    /// The source and account an Antigravity account here came from, as `<source>:<account_ref>`.
+    pub fn external_key(&self, id: &str) -> Option<String> {
+        let state = self.shared.as_ref()?.state.lock().unwrap();
+        state.account(id).ok()?.external.as_ref().map(|x| x.key())
+    }
+
+    /// Whether lowering the external account `key` moves something the person sees: the desktop is
+    /// signed in with it, or the relay goes through it.
+    pub fn external_in_use(&self, key: &str) -> bool {
+        let Some(shared) = &self.shared else {
+            return false;
+        };
+        let held = current(shared);
+        let state = shared.state.lock().unwrap();
+        state.accounts.iter().any(|a| {
+            a.external.as_ref().is_some_and(|x| x.key() == key)
+                && (a.rule.participate || held.as_deref() == Some(a.id.as_str()))
+        })
+    }
+
     /// When the directory read the cloud link went by started.
     pub fn cloud_checked(&self) -> Option<u64> {
         let shared = self.shared.as_ref()?;
@@ -338,6 +402,9 @@ impl Runtime {
                 let account = shared.state.lock().unwrap().account(id)?.clone();
                 if account.needs_login {
                     return Err("这个账号的登录已失效，请先重新登录");
+                }
+                if !account.switchable() {
+                    return Err(EXTERNAL_ONLY_RESET);
                 }
                 self.queue(
                     &shared,
@@ -412,10 +479,38 @@ impl Runtime {
                     Some(id),
                 )?
             }
+            "remove" => {
+                confirmed(command.confirm)?;
+                let id = id()?;
+                {
+                    let state = shared.state.lock().unwrap();
+                    let account = state.account(id)?;
+                    if state.claims.iter().any(|c| c.account == id) {
+                        return Err("这个账号有一张重置卡还没确认结果，确认后再移除");
+                    }
+                    // It would come back from the cloud; there it goes with 从认证中心移除.
+                    if account.cloud.is_some() {
+                        return Err("这个账号同步在个人云端，请用「从认证中心移除」");
+                    }
+                    if account.external.is_some() {
+                        return Err(
+                            "这个账号来自外部来源：把它改成「只看」，这台 Mac 上的这份就会删掉",
+                        );
+                    }
+                }
+                self.leaving(&shared, id)?;
+                self.queue(&shared, Job::Remove(id.into()), "remove", Some(id))?
+            }
             "cloud_put" | "cloud_remove" => {
                 confirmed(command.confirm)?;
                 let id = id()?;
-                shared.state.lock().unwrap().account(id)?;
+                let account = shared.state.lock().unwrap().account(id)?.clone();
+                if account.external.is_some() {
+                    return Err("外部来源的账号不和个人云端同步");
+                }
+                if command.action == "cloud_remove" {
+                    self.leaving(&shared, id)?;
+                }
                 if shared.cloud.lock().unwrap().is_none() {
                     return Err("个人云端还没读到账号列表，请稍后再试");
                 }
@@ -435,6 +530,15 @@ impl Runtime {
             _ => edit(&shared, &command, now)?,
         }
         Ok(())
+    }
+
+    /// The desktop can leave `id` now: it is not signed in with it, or agy is not running.
+    fn leaving(&self, shared: &Shared, id: &str) -> Result<()> {
+        let live = shared.live.lock().unwrap();
+        match live.look.as_ref() {
+            Some(look) if look.agy && look.signed == Signed::Known(id.into()) => Err(AGY_LEAVE),
+            _ => Ok(()),
+        }
     }
 
     /// One person's job at a time; it waits for a background round to end.
@@ -502,9 +606,14 @@ impl Runtime {
         let Some(shared) = &self.shared else {
             return Value::Null;
         };
+        let link = shared.external.lock().unwrap();
         let state = shared.state.lock().unwrap();
         let live = shared.live.lock().unwrap();
         let look = live.look.as_ref();
+        let entry = |x: &store::External| {
+            link.as_ref()
+                .and_then(|l| l.entries.iter().find(|e| e.key() == x.key()))
+        };
         let current = match look.map(|l| &l.signed) {
             Some(Signed::Known(id)) => Some(id.clone()),
             _ => None,
@@ -536,6 +645,7 @@ impl Runtime {
                     "quota_error": live.errors.get(&a.id),
                     "warmup": warm_view(a, quota, live.board.get(&a.id), now),
                     "cloud": a.cloud.as_ref().map(|c| json!({"id": c.id, "origin": c.origin})),
+                    "external": a.external.as_ref().map(|x| external::view(entry(x), x)),
                 })
             })
             .collect();
@@ -566,6 +676,8 @@ impl Runtime {
             "main": relay::MAIN,
             "unknown_login": unknown,
             "accounts": accounts,
+            // An external source's accounts no account here stands for.
+            "external": external::rows(link.as_ref(), &state, &live),
             "relay": {
                 "enabled": state.relay.enabled,
                 "auto_order": state.relay.auto_order,
@@ -589,7 +701,6 @@ fn confirmed(confirm: bool) -> Result<()> {
 fn edit(shared: &Shared, command: &Command<'_>, now: u64) -> Result<()> {
     let mut state = shared.state.lock().unwrap();
     let id = command.account.ok_or("缺少 Antigravity 账号");
-    let mut record = None;
     match command.action {
         "rename" => {
             let name = command.label.map(str::trim).filter(|n| !n.is_empty());
@@ -604,6 +715,9 @@ fn edit(shared: &Shared, command: &Command<'_>, now: u64) -> Result<()> {
                 return Err("见底线要在 0–99% 之间");
             }
             let account = state.account_mut(id?)?;
+            if rule.participate && !account.switchable() {
+                return Err(EXTERNAL_ONLY_RESET);
+            }
             account.rule = store::Rule {
                 participate: rule.participate,
                 order: rule.order,
@@ -638,6 +752,9 @@ fn edit(shared: &Shared, command: &Command<'_>, now: u64) -> Result<()> {
         "warmup" => {
             let on = command.enabled.ok_or("缺少预热开关")?;
             let account = state.account_mut(id?)?;
+            if on && !account.switchable() {
+                return Err(EXTERNAL_ONLY_RESET);
+            }
             account.warmup.mode = match (on, command.auto) {
                 (false, _) => WarmMode::Off,
                 (true, Some(true)) => WarmMode::Auto,
@@ -651,44 +768,14 @@ fn edit(shared: &Shared, command: &Command<'_>, now: u64) -> Result<()> {
                 }
             };
         }
-        "remove" => {
-            confirmed(command.confirm)?;
-            let id = id?;
-            let live = shared.live.lock().unwrap();
-            if live
-                .look
-                .as_ref()
-                .is_some_and(|l| l.signed == Signed::Known(id.into()))
-            {
-                return Err("在用的账号不能移除，先换到别的账号");
-            }
-            if live.operation.as_ref().is_some_and(|o| o.running) {
-                return Err("上一项 Antigravity 操作还没完成");
-            }
-            drop(live);
-            if state.claims.iter().any(|c| c.account == id) {
-                return Err("这个账号有一张重置卡还没确认结果，确认后再移除");
-            }
-            let account = state.account(id)?.clone();
-            // It would come back from the cloud; there it goes with 从认证中心移除.
-            if account.cloud.is_some() {
-                return Err("这个账号同步在个人云端，请用「从认证中心移除」");
-            }
-            shared.system.vault_delete(&account.vault_key())?;
-            state.accounts.retain(|a| a.id != id);
-            state.rates.remove(id);
-            record = Some(("remove", account.email));
-        }
         _ => return Err("不支持的 Antigravity 操作"),
-    }
-    if let Some((kind, email)) = record {
-        state.record(now, kind, None, true, format!("已移除 {email}"));
     }
     store::save(&shared.root, &state)
 }
 
 /// Reads the keychain, the desktop and agy.
 fn look(shared: &Shared) {
+    let _signing = shared.signing.lock().unwrap();
     let system = &*shared.system;
     let installed = system.installed();
     let desktop = system.desktop();
@@ -786,7 +873,8 @@ fn plan(shared: &Shared, now: u64, habits: impl FnOnce() -> Habits) -> Option<Jo
             save(shared, &state, live);
             return Some(job);
         }
-        for account in &state.accounts {
+        // 可用重置卡: only the person spends its cards.
+        for account in state.accounts.iter().filter(|a| a.switchable()) {
             let Some(quota) = fresh(live, &account.id, now) else {
                 continue;
             };
@@ -891,7 +979,11 @@ fn queue_ids(state: &State, live: &Live, now: u64) -> Vec<String> {
         })
         .collect();
     let automatic = state.relay.auto_order && state.relay.hold_until.is_none_or(|t| now >= t);
-    let ready = |id: &str| state.account(id).is_ok_and(|a| !a.needs_login);
+    let ready = |id: &str| {
+        state
+            .account(id)
+            .is_ok_and(|a| !a.needs_login && a.switchable())
+    };
     relay::queue(
         &state.accounts,
         &readings,
@@ -1204,10 +1296,103 @@ fn run(shared: &Shared, job: Job, now: u64) {
             finish(shared, "cloud_put", Some(&id), result, now);
         }
         Job::CloudRemove(id) => {
-            let result = cloud::remove(shared, &id);
+            let result = cloud::remove(shared, &id, now);
             finish(shared, "cloud_remove", None, result, now);
         }
+        Job::External => external::round(shared, now),
+        Job::Remove(id) => {
+            let result = remove(shared, &id, now);
+            finish(shared, "remove", None, result, now);
+        }
     }
+}
+
+/// 移除: the account and its sign-in. The desktop signed in with it signs out (12-09: the person
+/// removes what this Mac may use).
+fn remove(shared: &Shared, id: &str, now: u64) -> Result<String> {
+    let email = shared.state.lock().unwrap().account(id)?.email.clone();
+    let left = leave(shared, id, Leave::Out, now)?;
+    delete(shared, id)?;
+    Ok(match left {
+        Some(how) => format!("已移除 {email}；{how}"),
+        None => format!("已移除 {email}"),
+    })
+}
+
+/// Takes the desktop off `id` when it is signed in with it, and says how. Never while agy runs: it
+/// would write the old sign-in back.
+fn leave(shared: &Shared, id: &str, how: Leave, now: u64) -> Result<Option<String>> {
+    if current(shared).as_deref() != Some(id) {
+        return Ok(None);
+    }
+    if shared.system.agy_running() {
+        return Err(AGY_LEAVE);
+    }
+    if how == Leave::Next
+        && let Some((to, label)) = next_usable(shared, id, now)
+        && switch(shared, &to, By::Auto, now).is_ok()
+    {
+        return Ok(Some(format!("桌面换到了 {label}")));
+    }
+    sign_out(shared)?;
+    Ok(Some("桌面已退出登录".into()))
+}
+
+/// The account the desktop goes to when it leaves `except`: the relay's next, else any other it may
+/// use. An external account its source no longer lends here is going too, so it is none.
+fn next_usable(shared: &Shared, except: &str, now: u64) -> Option<(String, String)> {
+    let link = shared.external.lock().unwrap();
+    let state = shared.state.lock().unwrap();
+    let live = shared.live.lock().unwrap();
+    let lent = |a: &Account| {
+        a.external.as_ref().is_none_or(|x| {
+            link.as_ref().is_some_and(|l| {
+                l.entries
+                    .iter()
+                    .any(|e| e.lent && e.mode == "switch" && e.key() == x.key())
+            })
+        })
+    };
+    queue_ids(&state, &live, now)
+        .iter()
+        .filter_map(|id| state.account(id).ok())
+        .chain(state.accounts.iter())
+        .find(|a| a.id != except && !a.needs_login && a.switchable() && lent(a))
+        .map(|a| (a.id.clone(), a.label().to_string()))
+}
+
+/// Deletes the shared sign-in and tells the desktop, which then shows itself signed out.
+fn sign_out(shared: &Shared) -> Result<()> {
+    let _signing = shared.signing.lock().unwrap();
+    let system = &*shared.system;
+    system.clear_login()?;
+    if let Some(at) = system.desktop() {
+        let _ = system.call(&at, "HasAuthToken", &json!({}), SHORT);
+    }
+    let mut live = shared.live.lock().unwrap();
+    live.seen = None;
+    if let Some(look) = live.look.as_mut() {
+        look.signed = Signed::Out;
+    }
+    Ok(())
+}
+
+/// Deletes an account and its saved sign-in.
+fn delete(shared: &Shared, id: &str) -> Result<()> {
+    let key = shared.state.lock().unwrap().account(id)?.vault_key();
+    shared.system.vault_delete(&key)?;
+    let mut state = shared.state.lock().unwrap();
+    state.accounts.retain(|a| a.id != id);
+    state.rates.remove(id);
+    state.claims.retain(|c| c.account != id);
+    store::save(&shared.root, &state)?;
+    let mut live = shared.live.lock().unwrap();
+    live.errors.remove(id);
+    live.quota.remove(id);
+    live.due.remove(id);
+    live.dirty.remove(id);
+    live.board.remove(id);
+    Ok(())
 }
 
 /// Whether the running operation is the person's of this kind.
@@ -1492,6 +1677,7 @@ fn upsert(shared: &Shared, email: &str, credential: &Value, now: u64) -> Result<
             needs_login: false,
             latch: None,
             cloud: None,
+            external: None,
         });
     } else if let Ok(account) = state.account_mut(&id) {
         account.needs_login = false;
@@ -1530,6 +1716,7 @@ fn import(shared: &Shared, now: u64) -> Result<String> {
 
 /// Keeps the sign-in there now, writes the target's, and tells the desktop's language server.
 fn switch(shared: &Shared, to: &str, by: By, now: u64) -> Result<String> {
+    let _signing = shared.signing.lock().unwrap();
     let system = &*shared.system;
     if system.agy_running() {
         return Err(AGY);

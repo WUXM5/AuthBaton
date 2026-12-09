@@ -540,7 +540,7 @@ impl Accounts {
                     "state": if self.external.job(&s.id) == Some("connecting") { "connecting" } else { s.state.as_str() },
                     "error": s.error,
                     "read_at": s.read_at,
-                    "counts": {"codex": count("codex"), "claude": count("claude")},
+                    "counts": {"codex": count("codex"), "claude": count("claude"), "antigravity": count("antigravity")},
                     "default_mode": s.default_mode,
                     "merged": self.external.config.merged.get(&s.id).cloned().unwrap_or_default(),
                     "job": self.external.job(&s.id),
@@ -664,6 +664,9 @@ impl Accounts {
         if !external::MODES.contains(&mode) {
             return Err("权限档位无效");
         }
+        if let Some(key) = self.antigravity_external_key(id) {
+            return self.set_antigravity_mode(&key, mode, confirm);
+        }
         let index = self.index(id)?;
         let row = self
             .external
@@ -704,6 +707,107 @@ impl Accounts {
         }
         self.external.config.rows.get_mut(id).unwrap().mode = mode.into();
         self.external.save()
+    }
+    /// An Antigravity account of a source, by the key of its entry or the id of the account it is
+    /// on the Antigravity page.
+    fn antigravity_external_key(&self, id: &str) -> Option<String> {
+        let listed = |key: &str| {
+            self.external.config.sources.iter().any(|s| {
+                s.directory.iter().any(|e| {
+                    e["provider"] == "antigravity"
+                        && e["account_ref"]
+                            .as_str()
+                            .is_some_and(|r| external::key(&s.id, r) == key)
+                })
+            })
+        };
+        if listed(id) {
+            return Some(id.into());
+        }
+        self.antigravity.external_key(id).filter(|key| listed(key))
+    }
+    /// 只看 takes no sign-in; 可用重置卡 and 可换上本机 take the whole sign-in, which the
+    /// Antigravity runtime fetches and lets go (`crate::antigravity::external`). Lowering an account
+    /// the desktop uses, or the relay goes through, is confirmed first: the desktop moves on.
+    fn set_antigravity_mode(&mut self, key: &str, mode: &str, confirm: bool) -> Result<()> {
+        let modes = &self.external.config.antigravity;
+        let current = modes.get(key).map_or("view", String::as_str);
+        if current == mode {
+            return Ok(());
+        }
+        if current == "switch" && !confirm && self.antigravity.external_in_use(key) {
+            return Err("桌面正在用这个号，或它在接力队列里：请确认降档");
+        }
+        let previous = self.external.config.antigravity.clone();
+        if mode == "view" {
+            self.external.config.antigravity.remove(key);
+        } else {
+            self.external
+                .config
+                .antigravity
+                .insert(key.into(), mode.into());
+        }
+        if let Err(message) = self.external.save() {
+            self.external.config.antigravity = previous;
+            return Err(message);
+        }
+        self.antigravity_external();
+        Ok(())
+    }
+    /// The Antigravity accounts each source lists, with the mode the person gave each, handed to the
+    /// Antigravity runtime, which takes or lets go of their sign-ins.
+    pub(super) fn antigravity_external(&mut self) {
+        if self.storage_fault.get() {
+            return;
+        }
+        let config = &self.external.config;
+        let mut entries = vec![];
+        for source in config.sources.iter().filter(|s| s.read_at.is_some()) {
+            for e in source
+                .directory
+                .iter()
+                .filter(|e| e["provider"] == "antigravity")
+            {
+                let Some(account_ref) = e["account_ref"].as_str() else {
+                    continue;
+                };
+                let key = external::key(&source.id, account_ref);
+                let mode = config
+                    .antigravity
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| "view".into());
+                let status = e["status"].as_str().unwrap_or("ready").to_string();
+                let email = e["identity"]["email"].as_str().map(str::to_ascii_lowercase);
+                entries.push(crate::antigravity::external::Entry {
+                    source: source.id.clone(),
+                    source_label: source.label.clone(),
+                    account_ref: account_ref.into(),
+                    label: email
+                        .clone()
+                        .or_else(|| e["label"].as_str().map(str::to_owned))
+                        .unwrap_or_else(|| "Antigravity 账号".into()),
+                    email,
+                    lent: !source.unpaired && mode != "view" && status != "disabled",
+                    mode,
+                    status,
+                    version: e["credential_version"].as_u64(),
+                    quota: e["quota"].clone(),
+                    manage_url: source.manage_url.clone(),
+                    trouble: source.state == "error",
+                });
+            }
+        }
+        let (platform, sources) = (self.platform.clone(), config.sources.clone());
+        let fetch: crate::antigravity::external::Fetch =
+            std::sync::Arc::new(move |source, account_ref| {
+                let source = sources
+                    .iter()
+                    .find(|s| s.id == source)
+                    .ok_or("外部来源已断开")?;
+                external::login(&platform, source, account_ref)
+            });
+        self.antigravity.set_external(entries, fetch);
     }
     fn disconnect_external(&mut self, confirm: bool, switch_back: bool) -> Result<Option<Value>> {
         if !confirm {
@@ -769,6 +873,10 @@ impl Accounts {
         self.external.forget_pairing(&self.platform, &source.id)?;
         self.external.config.sources.retain(|s| s.id != source.id);
         self.external.config.merged.remove(&source.id);
+        self.external
+            .config
+            .antigravity
+            .retain(|key, _| !key.starts_with(&format!("{}:", source.id)));
         self.external.config.selected.clear();
         self.external.config.previous.clear();
         self.external.clear();
@@ -862,9 +970,13 @@ impl Accounts {
                 let Some(account_ref) = entry["account_ref"].as_str() else {
                     continue;
                 };
-                listed.insert(account_ref.to_string());
                 let key = external::key(&source.id, account_ref);
                 let provider = external::provider(entry);
+                // No rows: the Antigravity page has its own (`antigravity_external`).
+                if provider == "antigravity" {
+                    continue;
+                }
+                listed.insert(account_ref.to_string());
                 let row = self
                     .external
                     .config
@@ -999,6 +1111,13 @@ impl Accounts {
                     }
                 }
             }
+            // An Antigravity account that left comes back as 只看.
+            let modes = self.external.config.antigravity.len();
+            self.external.config.antigravity.retain(|key, _| {
+                key.strip_prefix(&format!("{}:", source.id))
+                    .is_none_or(|r| source.directory.iter().any(|e| e["account_ref"] == r))
+            });
+            config |= modes != self.external.config.antigravity.len();
             if self.external.config.merged.get(&source.id) != Some(&merged) {
                 self.external
                     .config

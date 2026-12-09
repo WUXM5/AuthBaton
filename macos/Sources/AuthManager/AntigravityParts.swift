@@ -61,9 +61,9 @@ struct AgMenuItems: View {
             Divider()
             // Kept in the cloud, it would come back from there: it goes from there, as Codex's and Claude's do.
             if own.cloud != nil {
-                Button("从认证中心移除…", role: .destructive) { open(.cloudRemove(account.id)) }.disabled(own.current)
+                Button("从认证中心移除…", role: .destructive) { open(.cloudRemove(account.id)) }
             } else {
-                Button("从 AuthBaton 移除…", role: .destructive) { open(.remove(account.id)) }.disabled(own.current)
+                Button("从 AuthBaton 移除…", role: .destructive) { open(.remove(account.id)) }
             }
         }
     }

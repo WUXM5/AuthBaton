@@ -47,6 +47,20 @@ pub struct Account {
     /// Kept in the personal cloud too (`super::cloud`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<Cloud>,
+    /// Handed over by an external source (`super::external`); its whole sign-in is in the Vault.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<External>,
+}
+
+/// An account an external source handed over: which one there, the mode the person gave it
+/// (`reset` or `switch`; `view` takes no sign-in, so it is no account here) and the source's
+/// login version this Mac holds.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct External {
+    pub source: String,
+    pub account_ref: String,
+    pub mode: String,
+    pub version: u64,
 }
 
 /// An account kept in the personal cloud: which one there, the version this Mac holds, and the
@@ -223,6 +237,10 @@ impl Account {
     pub fn vault_key(&self) -> String {
         vault_key(&self.id)
     }
+    /// The desktop may be switched to it: this Mac's own, or an external source's set to 可换上本机.
+    pub fn switchable(&self) -> bool {
+        self.external.as_ref().is_none_or(|x| x.mode == "switch")
+    }
 }
 
 pub fn vault_key(id: &str) -> String {
@@ -250,6 +268,7 @@ mod tests {
             needs_login: false,
             latch: None,
             cloud: None,
+            external: None,
         });
         for i in 0..RECORDS + 5 {
             state.record(i as u64, "switch", Some("a1"), true, "ok".into());
