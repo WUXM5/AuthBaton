@@ -78,6 +78,8 @@ struct AntigravityPage: View {
         case let .remove(id): sheet = .remove(id)
         case let .rename(id): sheet = .rename(id)
         case .history: sheet = .records
+        case let .toCloud(id): sheet = .toCloud(id)
+        case let .cloudRemove(id): sheet = .cloudRemove(id)
         case .strategyStart: sheet = .relay(true)
         case .strategyStop: sheet = .relay(false)
         default: break

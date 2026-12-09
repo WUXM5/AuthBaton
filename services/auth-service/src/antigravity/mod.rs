@@ -13,6 +13,7 @@
 //!
 //! Long work runs in one worker thread at a time; a sign-in, which waits for the person, has its own.
 //! The window sees progress through the snapshot. Nothing here returns or logs a credential.
+pub mod cloud;
 #[cfg(test)]
 mod live_tests;
 pub mod login;
@@ -116,6 +117,10 @@ enum Job {
         by: By,
         span: Option<Span>,
     },
+    /// A pass over the personal cloud (`cloud::round`); the person's 同步到云端 and 从认证中心移除.
+    CloudSync,
+    CloudPut(String),
+    CloudRemove(String),
 }
 
 /// Who the shared sign-in belongs to.
@@ -168,6 +173,12 @@ struct Live {
     /// Cards an automatic rule already tried this run.
     tried: HashSet<String>,
     notice: Option<&'static str>,
+    /// Accounts whose sign-in was saved since the last cloud round looked; all of them at start.
+    dirty: HashSet<String>,
+    /// The directory read the last cloud round went by.
+    cloud_seen: Option<u64>,
+    /// Cloud accounts that could not be taken, at the version tried.
+    passed: HashMap<String, u64>,
 }
 
 struct Shared {
@@ -177,6 +188,8 @@ struct Shared {
     live: Mutex<Live>,
     stop: AtomicBool,
     cancel: AtomicBool,
+    /// The personal cloud while this Mac is paired with one.
+    cloud: Mutex<Option<cloud::Link>>,
 }
 
 pub struct Runtime {
@@ -186,6 +199,7 @@ pub struct Runtime {
     login: Option<JoinHandle<()>>,
     pending: Option<Job>,
     next_look: u64,
+    next_cloud: u64,
 }
 
 impl Runtime {
@@ -198,6 +212,7 @@ impl Runtime {
             login: None,
             pending: None,
             next_look: 0,
+            next_cloud: 0,
         }
     }
 
@@ -219,14 +234,19 @@ impl Runtime {
         let Ok(state) = store::load(root) else {
             return Runtime::off();
         };
+        let live = Live {
+            dirty: state.accounts.iter().map(|a| a.id.clone()).collect(),
+            ..Live::default()
+        };
         Runtime {
             shared: Some(Arc::new(Shared {
                 root: root.to_path_buf(),
                 system,
                 state: Mutex::new(state),
-                live: Mutex::new(Live::default()),
+                live: Mutex::new(live),
                 stop: AtomicBool::new(false),
                 cancel: AtomicBool::new(false),
+                cloud: Mutex::new(None),
             })),
             ..Runtime::off()
         }
@@ -251,6 +271,10 @@ impl Runtime {
         }
         let job = match self.pending.take() {
             Some(job) => Some(job),
+            None if now >= self.next_cloud && cloud::due(&shared) => {
+                self.next_cloud = now + cloud::EVERY;
+                Some(Job::CloudSync)
+            }
             None => plan(&shared, now, habits),
         };
         if let Some(job) = job {
@@ -271,6 +295,25 @@ impl Runtime {
         {
             let _ = handle.join();
         }
+    }
+
+    /// The personal cloud as the service's last directory read saw it; `None` once unpaired.
+    pub fn set_cloud(&self, link: Option<cloud::Link>, now: u64) {
+        let Some(shared) = &self.shared else {
+            return;
+        };
+        let off = link.is_none();
+        *shared.cloud.lock().unwrap() = link;
+        if off {
+            cloud::leave(shared, now);
+        }
+    }
+
+    /// When the directory read the cloud link went by started.
+    pub fn cloud_checked(&self) -> Option<u64> {
+        let shared = self.shared.as_ref()?;
+        let link = shared.cloud.lock().unwrap();
+        link.as_ref().map(|l| l.checked_at)
     }
 
     /// The managed account the desktop is signed in with, from the last look (usage attribution).
@@ -368,6 +411,20 @@ impl Runtime {
                     "warm",
                     Some(id),
                 )?
+            }
+            "cloud_put" | "cloud_remove" => {
+                confirmed(command.confirm)?;
+                let id = id()?;
+                shared.state.lock().unwrap().account(id)?;
+                if shared.cloud.lock().unwrap().is_none() {
+                    return Err("个人云端还没读到账号列表，请稍后再试");
+                }
+                let (job, kind) = if command.action == "cloud_put" {
+                    (Job::CloudPut(id.into()), "cloud_put")
+                } else {
+                    (Job::CloudRemove(id.into()), "cloud_remove")
+                };
+                self.queue(&shared, job, kind, Some(id))?
             }
             "dismiss" => {
                 let mut live = shared.live.lock().unwrap();
@@ -478,6 +535,7 @@ impl Runtime {
                     })),
                     "quota_error": live.errors.get(&a.id),
                     "warmup": warm_view(a, quota, live.board.get(&a.id), now),
+                    "cloud": a.cloud.as_ref().map(|c| json!({"id": c.id, "origin": c.origin})),
                 })
             })
             .collect();
@@ -612,6 +670,10 @@ fn edit(shared: &Shared, command: &Command<'_>, now: u64) -> Result<()> {
                 return Err("这个账号有一张重置卡还没确认结果，确认后再移除");
             }
             let account = state.account(id)?.clone();
+            // It would come back from the cloud; there it goes with 从认证中心移除.
+            if account.cloud.is_some() {
+                return Err("这个账号同步在个人云端，请用「从认证中心移除」");
+            }
             shared.system.vault_delete(&account.vault_key())?;
             state.accounts.retain(|a| a.id != id);
             state.rates.remove(id);
@@ -676,6 +738,7 @@ fn keep(shared: &Shared, id: &str, credential: &Value) -> Result<()> {
     let key = store::vault_key(id);
     if shared.system.vault_read(&key)?.as_ref() != Some(credential) {
         shared.system.vault_write(&key, credential)?;
+        shared.live.lock().unwrap().dirty.insert(id.into());
     }
     Ok(())
 }
@@ -1135,6 +1198,15 @@ fn run(shared: &Shared, job: Job, now: u64) {
                 end(shared, "warm", Some(&account), ok, message, now);
             }
         }
+        Job::CloudSync => cloud::round(shared, now),
+        Job::CloudPut(id) => {
+            let result = cloud::send_up(shared, &id, now);
+            finish(shared, "cloud_put", Some(&id), result, now);
+        }
+        Job::CloudRemove(id) => {
+            let result = cloud::remove(shared, &id);
+            finish(shared, "cloud_remove", None, result, now);
+        }
     }
 }
 
@@ -1258,7 +1330,13 @@ fn keep_renewed(shared: &Shared, server: &dyn Isolated, id: &str, given: &Value)
         && login::refresh_token(&saved).is_some()
         && login::email(&saved) == login::email(given)
     {
-        let _ = shared.system.vault_write(&store::vault_key(id), &saved);
+        if shared
+            .system
+            .vault_write(&store::vault_key(id), &saved)
+            .is_ok()
+        {
+            shared.live.lock().unwrap().dirty.insert(id.into());
+        }
     }
 }
 
@@ -1413,6 +1491,7 @@ fn upsert(shared: &Shared, email: &str, credential: &Value, now: u64) -> Result<
             warmup: store::Warmup::default(),
             needs_login: false,
             latch: None,
+            cloud: None,
         });
     } else if let Ok(account) = state.account_mut(&id) {
         account.needs_login = false;

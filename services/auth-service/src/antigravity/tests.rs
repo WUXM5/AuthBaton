@@ -986,3 +986,288 @@ fn a_sign_in_can_be_cancelled() {
     assert_eq!(snapshot["operation"]["ok"], false);
     assert!(snapshot["accounts"].as_array().unwrap().is_empty());
 }
+
+// MARK: The personal cloud: two Macs and a fake centre that keeps one sign-in per email.
+
+#[derive(Default)]
+struct FakeCloud {
+    /// id, email, version, sign-in, label
+    entries: Vec<(String, String, u64, Value, String)>,
+    calls: Vec<String>,
+    next: u64,
+}
+
+fn centre() -> Arc<Mutex<FakeCloud>> {
+    Arc::new(Mutex::new(FakeCloud::default()))
+}
+
+fn api(centre: &Arc<Mutex<FakeCloud>>) -> cloud::Api {
+    let centre = centre.clone();
+    Arc::new(move |action: &str, body: Value| {
+        let mut c = centre.lock().unwrap();
+        c.calls.push(action.to_string());
+        match action {
+            "sync.put" => {
+                let given = body["credential"].clone();
+                let email = login::email(&given).ok_or("invalid")?;
+                let digest = cloud::digest(&given).ok_or("invalid")?;
+                if let Some(e) = c.entries.iter_mut().find(|e| e.1 == email) {
+                    if cloud::digest(&e.3).as_deref() != Some(digest.as_str()) {
+                        e.3 = given;
+                        e.2 += 1;
+                    }
+                    return Ok(json!({"id": e.0, "version": e.2}));
+                }
+                c.next += 1;
+                let id = format!("{:032x}", c.next);
+                let label = body["label"].as_str().unwrap_or_default().to_string();
+                c.entries.push((id.clone(), email, 1, given, label));
+                Ok(json!({"id": id, "version": 1}))
+            }
+            "sync.get" => c
+                .entries
+                .iter()
+                .find(|e| body["id"] == e.0)
+                .map(|e| json!({"id": e.0, "version": e.2, "credential": e.3, "owner": format!("antigravity:{}", e.1), "label": e.4}))
+                .ok_or(crate::cloud::ACCOUNT_MISSING),
+            "remove" => {
+                c.entries.retain(|e| body["id"] != e.0);
+                Ok(json!({"removed": true}))
+            }
+            _ => Err("unknown"),
+        }
+    })
+}
+
+/// A directory read of the centre that started at `checked_at`.
+fn read(lab: &Lab, centre: &Arc<Mutex<FakeCloud>>, checked_at: u64) {
+    let accounts: Vec<Value> = centre
+        .lock()
+        .unwrap()
+        .entries
+        .iter()
+        .map(|e| json!({"id": e.0, "provider": "antigravity", "version": e.2, "label": e.4}))
+        .collect();
+    lab.runtime.set_cloud(
+        Some(cloud::Link {
+            api: api(centre),
+            rows: cloud::Link::rows(&accounts),
+            checked_at,
+        }),
+        checked_at,
+    );
+}
+
+fn calls(centre: &Arc<Mutex<FakeCloud>>) -> Vec<String> {
+    std::mem::take(&mut centre.lock().unwrap().calls)
+}
+
+fn refresh_in_vault(lab: &Lab, id: &str) -> Option<String> {
+    lab.fake
+        .vault
+        .lock()
+        .unwrap()
+        .get(&store::vault_key(id))
+        .and_then(|c| login::refresh_token(c).map(str::to_string))
+}
+
+#[test]
+fn an_account_sent_up_on_one_mac_arrives_on_another_outside_the_relay() {
+    let shelf = centre();
+    let mut a = Lab::new();
+    let (_, orbit) = a.two_accounts();
+    read(&a, &shelf, NOW);
+    a.settle(NOW);
+    assert!(calls(&shelf).is_empty(), "nothing is linked yet: no call");
+    a.command("cloud_put", Some(&orbit), false)
+        .expect_err("confirmed");
+    a.command("cloud_put", Some(&orbit), true).unwrap();
+    a.settle(NOW + 1);
+    let snapshot = a.snapshot(NOW);
+    assert_eq!(
+        snapshot["operation"]["ok"], true,
+        "{}",
+        snapshot["operation"]
+    );
+    let card = snapshot["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == orbit)
+        .unwrap()
+        .clone();
+    assert_eq!(card["cloud"]["origin"], "this");
+    assert_eq!(calls(&shelf), ["sync.put"]);
+
+    let mut b = Lab::new();
+    b.settle(NOW);
+    read(&b, &shelf, NOW + 40);
+    b.settle(NOW + 40);
+    let on_b = b.id("orbit@example.com");
+    assert_eq!(refresh_in_vault(&b, &on_b).as_deref(), Some("1//orbit"));
+    let card = b.snapshot(NOW + 40)["accounts"][0].clone();
+    assert_eq!(card["cloud"]["origin"], "other");
+    assert_eq!(card["rule"]["participate"], false);
+    assert_eq!(calls(&shelf), ["sync.get"]);
+    // A later read with nothing new calls nothing.
+    read(&b, &shelf, NOW + 80);
+    b.settle(NOW + 80);
+    assert!(calls(&shelf).is_empty());
+    // It would only come back from the cloud: a plain removal is refused.
+    assert!(b.command("remove", Some(&on_b), true).is_err());
+}
+
+#[test]
+fn a_new_sign_in_goes_up_and_replaces_the_other_macs_copy_once_its_desktop_moves_on() {
+    let shelf = centre();
+    let mut a = Lab::new();
+    let (_, orbit) = a.two_accounts();
+    read(&a, &shelf, NOW);
+    a.settle(NOW);
+    a.command("cloud_put", Some(&orbit), true).unwrap();
+    a.settle(NOW + 1);
+    let mut b = Lab::new();
+    b.settle(NOW);
+    read(&b, &shelf, NOW + 40);
+    b.settle(NOW + 40);
+    let on_b = b.id("orbit@example.com");
+    // B's desktop is signed in to it.
+    b.sign_in("orbit@example.com", "1//orbit");
+    b.settle(NOW + 60);
+    assert_eq!(b.snapshot(NOW + 60)["current"], on_b);
+    calls(&shelf);
+
+    // A signs in to orbit again: a new refresh token, sent up as version 2.
+    *a.fake.login_as.lock().unwrap() = Some(credential("orbit@example.com", "1//orbit-2"));
+    a.command("login", None, false).unwrap();
+    a.settle(NOW + 100);
+    read(&a, &shelf, NOW + 101);
+    a.settle(NOW + 140);
+    assert_eq!(calls(&shelf), ["sync.put"]);
+    assert_eq!(shelf.lock().unwrap().entries[0].2, 2);
+
+    // B's desktop holds orbit: its copy stays until the desktop moves on.
+    read(&b, &shelf, NOW + 150);
+    b.settle(NOW + 150);
+    assert!(calls(&shelf).is_empty());
+    assert_eq!(refresh_in_vault(&b, &on_b).as_deref(), Some("1//orbit"));
+    *b.fake.keychain.lock().unwrap() = None;
+    b.settle(NOW + 200);
+    read(&b, &shelf, NOW + 201);
+    b.settle(NOW + 240);
+    assert_eq!(calls(&shelf), ["sync.get"]);
+    assert_eq!(refresh_in_vault(&b, &on_b).as_deref(), Some("1//orbit-2"));
+    // Taking it back does not send it up again.
+    read(&b, &shelf, NOW + 280);
+    b.settle(NOW + 280);
+    assert!(calls(&shelf).is_empty());
+    assert_eq!(shelf.lock().unwrap().entries[0].2, 2);
+}
+
+#[test]
+fn a_renewal_here_changes_only_the_access_and_sends_nothing() {
+    let shelf = centre();
+    let mut a = Lab::new();
+    let (nova, _) = a.two_accounts();
+    read(&a, &shelf, NOW);
+    a.settle(NOW);
+    a.command("cloud_put", Some(&nova), true).unwrap();
+    a.settle(NOW + 1);
+    calls(&shelf);
+    // The desktop renews: the keychain's access token changes, its refresh token does not.
+    let mut renewed = credential("nova@example.com", "1//nova");
+    renewed["token"]["access_token"] = json!("ya29.next");
+    *a.fake.keychain.lock().unwrap() = Some(login::encode(&renewed).unwrap().into_bytes());
+    a.settle(NOW + 40);
+    a.settle(NOW + 80);
+    assert_eq!(
+        a.fake.vault.lock().unwrap()[&store::vault_key(&nova)]["token"]["access_token"],
+        "ya29.next"
+    );
+    assert!(calls(&shelf).is_empty());
+}
+
+#[test]
+fn removing_from_the_centre_removes_it_here_and_leaves_other_macs_their_copy() {
+    let shelf = centre();
+    let mut a = Lab::new();
+    let (nova, orbit) = a.two_accounts();
+    read(&a, &shelf, NOW);
+    a.settle(NOW);
+    a.command("cloud_put", Some(&orbit), true).unwrap();
+    a.settle(NOW + 1);
+    let mut b = Lab::new();
+    b.settle(NOW);
+    read(&b, &shelf, NOW + 40);
+    b.settle(NOW + 40);
+    let on_b = b.id("orbit@example.com");
+
+    a.command("cloud_put", Some(&nova), true).unwrap();
+    a.settle(NOW + 50);
+    a.command("cloud_remove", Some(&nova), true).unwrap();
+    a.settle(NOW + 51);
+    assert_eq!(
+        a.snapshot(NOW)["operation"]["ok"],
+        false,
+        "the desktop holds nova"
+    );
+    a.command("cloud_remove", Some(&orbit), true).unwrap();
+    a.settle(NOW + 52);
+    let snapshot = a.snapshot(NOW + 52);
+    assert_eq!(
+        snapshot["operation"]["ok"], true,
+        "{}",
+        snapshot["operation"]
+    );
+    assert_eq!(snapshot["accounts"].as_array().unwrap().len(), 1);
+    assert!(
+        !a.fake
+            .vault
+            .lock()
+            .unwrap()
+            .contains_key(&store::vault_key(&orbit))
+    );
+    // A read from before the removal does not bring it back.
+    a.settle(NOW + 90);
+    assert_eq!(
+        a.snapshot(NOW + 90)["accounts"].as_array().unwrap().len(),
+        1
+    );
+
+    read(&b, &shelf, NOW + 100);
+    b.settle(NOW + 100);
+    let card = b.snapshot(NOW + 100)["accounts"][0].clone();
+    assert_eq!(card["id"], on_b);
+    assert!(card["cloud"].is_null(), "unlinked, kept");
+    assert_eq!(refresh_in_vault(&b, &on_b).as_deref(), Some("1//orbit"));
+}
+
+#[test]
+fn a_mac_that_has_the_account_already_is_linked_and_unpairing_keeps_every_sign_in() {
+    let shelf = centre();
+    let mut a = Lab::new();
+    let (_, orbit) = a.two_accounts();
+    read(&a, &shelf, NOW);
+    a.settle(NOW);
+    a.command("cloud_put", Some(&orbit), true).unwrap();
+    a.settle(NOW + 1);
+    // B signed in to orbit itself, with another refresh token, and is on nova now.
+    let mut b = Lab::new();
+    *b.fake.login_as.lock().unwrap() = Some(credential("orbit@example.com", "1//orbit-b"));
+    b.command("login", None, false).unwrap();
+    b.settle(NOW);
+    let on_b = b.id("orbit@example.com");
+    read(&b, &shelf, NOW + 40);
+    b.settle(NOW + 40);
+    let accounts = b.snapshot(NOW + 40)["accounts"].clone();
+    assert_eq!(accounts.as_array().unwrap().len(), 1, "one row per email");
+    assert_eq!(accounts[0]["cloud"]["origin"], "this");
+    assert_eq!(
+        refresh_in_vault(&b, &on_b).as_deref(),
+        Some("1//orbit"),
+        "the cloud's copy, newer by version"
+    );
+    b.runtime.set_cloud(None, NOW + 50);
+    assert!(b.snapshot(NOW + 50)["accounts"][0]["cloud"].is_null());
+    assert_eq!(refresh_in_vault(&b, &on_b).as_deref(), Some("1//orbit"));
+}

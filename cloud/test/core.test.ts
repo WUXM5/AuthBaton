@@ -917,3 +917,82 @@ test('with cloud renewal off, asking for longer validity still hands out an acce
   await assert.rejects(authority.run('lease', { id, min_validity_s: 1500 }, device.bearer), code('maintenance_disabled'));
   assert.equal((issuer as SyntheticIssuer).refreshes, 0);
 });
+
+
+// Antigravity: kept and handed to the owner's devices only. Synthetic sign-in records.
+function agCredential(refresh = 'SYNTHETIC-ag-refresh-1', access = 'SYNTHETIC-ag-access-1', email = 'Nova@Example.invalid') {
+  return { token: { access_token: access, token_type: 'Bearer', refresh_token: refresh, expiry: '2026-12-09T15:00:00+08:00', expires_in: 3599 },
+    auth_method: 'consumer', id_token_email: email, writer_id: 'synthetic-writer' };
+}
+async function leaseDevice(authority: Authority) {
+  const proof = 'c'.repeat(64);
+  const pending = await authority.run('pair.begin', { proof, label: 'synthetic-harness', role: 'lease' }, null);
+  await authority.run('admin.approve', { id: pending.id, code: pending.code }, null, true);
+  const response = await authority.run('pair.poll', { id: pending.id }, await hash(proof));
+  return await hash(response.device_token);
+}
+
+test('an Antigravity account is kept once per email, and only a new refresh token makes a new version', async () => {
+  const store = new Memory(); const issuer = new SyntheticIssuer(); const authority = new Authority(store, issuer);
+  const a = await pair(authority, 'a'), b = await pair(authority, 'b');
+  const first = await authority.run('sync.put', { label: 'nova', credential: agCredential() }, a.bearer);
+  assert.equal(first.changed, true); assert.equal(first.version, 1); assert.equal(first.provider, 'antigravity'); assert.equal(first.state, 'ready');
+  assert.equal(first.automatic, false);
+  // Another Mac's renewal changed only the access: nothing to store.
+  const renewed = await authority.run('sync.put', { label: 'nova', credential: agCredential('SYNTHETIC-ag-refresh-1', 'SYNTHETIC-ag-access-2', 'nova@example.invalid') }, b.bearer);
+  assert.equal(renewed.changed, false); assert.equal(renewed.id, first.id); assert.equal(renewed.version, 1);
+  const again = await authority.run('sync.put', { label: 'nova', credential: agCredential('SYNTHETIC-ag-refresh-2') }, b.bearer);
+  assert.equal(again.changed, true); assert.equal(again.id, first.id); assert.equal(again.version, 2);
+  const got = await authority.run('sync.get', { id: first.id }, a.bearer);
+  assert.equal(got.version, 2); assert.equal(got.owner, 'antigravity:nova@example.invalid'); assert.equal(got.credential.token.refresh_token, 'SYNTHETIC-ag-refresh-2');
+  const listed = (await authority.run('accounts', {}, a.bearer)).accounts;
+  assert.equal(listed.length, 1); assert.equal(listed[0].identity, 'n***@example.invalid'); assert.equal(listed[0].version, 2);
+  assert.deepEqual(listed[0].used_by.map((u: any) => u.label).sort(), ['synthetic-a', 'synthetic-b']);
+  assert.equal(JSON.stringify(listed).includes('SYNTHETIC-ag'), false, 'the directory never carries the sign-in');
+  assert.equal(issuer.verifies + issuer.refreshes, 0, 'nothing is sent anywhere');
+});
+
+test('an Antigravity account is never renewed, leased, checked, imported or taken back', async () => {
+  const store = new Memory(); const issuer = new SyntheticIssuer(); let time = Math.floor(Date.now() / 1000);
+  const authority = new Authority(store, issuer, () => time);
+  const a = await pair(authority, 'a');
+  const kept = await authority.run('sync.put', { label: 'nova', credential: agCredential() }, a.bearer);
+  const codex = await authority.run('import', { operation: 'synthetic-codex', label: 'Synthetic', bundle: bundle('codex') }, a.bearer);
+  const sent = issuer.refreshes + issuer.verifies;
+  for (const action of ['lease', 'check', 'usage', 'export.begin', 'export.abort', 'import.commit'])
+    await assert.rejects(authority.run(action, { id: kept.id, operation: 'synthetic-op' }, a.bearer), code('sync_only'), action);
+  await assert.rejects(authority.run('import', { operation: 'synthetic-op', label: 'x', bundle: { provider: 'antigravity', credential: agCredential(), identity: null } }, a.bearer), code('sync_only'));
+  time += 86400 * 30;
+  await authority.run('maintenance', {}, null, true);
+  assert.equal(issuer.refreshes + issuer.verifies, sent, 'maintenance leaves the Antigravity account alone (the Codex one was never committed)');
+  assert.equal((await authority.run('sync.get', { id: kept.id }, a.bearer)).version, 1);
+  await assert.rejects(authority.run('sync.put', { label: 'x', credential: { token: { refresh_token: 'r' } } }, a.bearer), code('invalid_input'));
+  await assert.rejects(authority.run('sync.put', { label: 'x', credential: agCredential('r', 'a', 'no-at-sign') }, a.bearer), code('invalid_credential'));
+  await assert.rejects(authority.run('sync.get', { id: codex.id }, a.bearer), code('sync_only'));
+});
+
+test('a lease-only device neither sees nor gets Antigravity accounts', async () => {
+  const authority = new Authority(new Memory(), new SyntheticIssuer());
+  const a = await pair(authority, 'a'); const harness = await leaseDevice(authority);
+  const kept = await authority.run('sync.put', { label: 'nova', credential: agCredential() }, a.bearer);
+  assert.deepEqual((await authority.run('accounts', {}, harness)).accounts, []);
+  await assert.rejects(authority.run('sync.get', { id: kept.id }, harness), code('role_forbidden'));
+  await assert.rejects(authority.run('sync.put', { label: 'x', credential: agCredential('SYNTHETIC-ag-refresh-9') }, harness), code('role_forbidden'));
+  await assert.rejects(authority.run('lease', { id: kept.id }, harness), code('sync_only'));
+});
+
+test('an Antigravity account can be renamed and removed by the owner, and removal is final', async () => {
+  const authority = new Authority(new Memory(), new SyntheticIssuer());
+  const a = await pair(authority, 'a'), b = await pair(authority, 'b');
+  const kept = await authority.run('sync.put', { label: 'nova', credential: agCredential() }, a.bearer);
+  assert.equal((await authority.run('update', { id: kept.id, label: 'work' }, b.bearer)).label, 'work');
+  // Renewal cannot be turned on for it, so maintenance never sends it anywhere.
+  assert.equal((await authority.run('update', { id: kept.id, automatic: true }, b.bearer)).automatic, false);
+  await authority.run('maintenance', {}, null, true);
+  assert.deepEqual(await authority.run('remove', { id: kept.id }, b.bearer), { removed: true });
+  await assert.rejects(authority.run('sync.get', { id: kept.id }, a.bearer), code('account_missing'));
+  assert.deepEqual((await authority.run('accounts', {}, a.bearer)).accounts, []);
+  // Kept again afterwards, it is a new account.
+  const back = await authority.run('sync.put', { label: 'nova', credential: agCredential() }, a.bearer);
+  assert.notEqual(back.id, kept.id); assert.equal(back.version, 1);
+});

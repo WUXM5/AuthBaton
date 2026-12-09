@@ -193,6 +193,7 @@ mod tests {
             warmup: Warmup::default(),
             needs_login: false,
             latch: None,
+            cloud: None,
         }
     }
     fn card(id: &str, buckets: &[&str], expires_at: Option<u64>) -> Banked {

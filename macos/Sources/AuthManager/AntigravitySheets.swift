@@ -10,6 +10,9 @@ enum AgSheet: Identifiable {
     case remove(String)
     case rename(String)
     case records
+    // The personal cloud's own sheets, as Codex's and Claude's accounts open them.
+    case toCloud(String)
+    case cloudRemove(String)
 
     var id: String {
         switch self {
@@ -20,6 +23,8 @@ enum AgSheet: Identifiable {
         case let .remove(id): "remove-\(id)"
         case let .rename(id): "rename-\(id)"
         case .records: "records"
+        case let .toCloud(id): "to-cloud-\(id)"
+        case let .cloudRemove(id): "cloud-remove-\(id)"
         }
     }
 }
@@ -44,6 +49,16 @@ struct AgSheetView: View {
             case let .rename(id):
                 if let account = status.account(id) { AgRenameSheet(account: account, close: close) } else { gone }
             case .records: AgRecordsSheet(status: status, close: close)
+            case let .toCloud(id):
+                if let account = status.account(id) {
+                    if service.directory?.cloud?.paired == true {
+                        ToCloudSheet(account: status.managed(account), close: close)
+                    } else {
+                        PairFirstSheet(account: status.managed(account), close: close)
+                    }
+                } else { gone }
+            case let .cloudRemove(id):
+                if let account = status.account(id) { CloudRemoveSheet(account: status.managed(account), close: close) } else { gone }
             }
         } else {
             gone
@@ -428,6 +443,9 @@ struct AgRecordsSheet: View {
         case "warm": "预热"
         case "warmup": "自动预热"
         case "remove": "移除"
+        case "cloud": "个人云端"
+        case "cloud_put": "同步到云端"
+        case "cloud_remove": "从认证中心移除"
         default: kind
         }
     }

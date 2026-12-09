@@ -9,7 +9,10 @@
 //! window command (`account` may be an email); `{"settle":secs}` ticks until idle; `{"snapshot":true}`;
 //! `{"who":true}` prints the desktop's account; `{"raw":email}` its quota as Google sends it;
 //! `{"converse":email,"prompt"?:..}` one conversation in a private server and how the quota moves;
-//! `{"probe":email}` what a private server answers after taking it; `{"cleanup":true}`.
+//! `{"probe":email}` what a private server answers after taking it; `{"cleanup":true}`;
+//! `{"share":"<account id>","hold":secs}` one saved sign-in in three private servers at once (each
+//! renews it on its own), then checked every five minutes for `hold` seconds: what personal cloud
+//! sync relies on. It reads that account's Vault item from the service's real state and writes nothing.
 //! Nothing prints a credential.
 use super::*;
 use crate::status::now;
@@ -113,6 +116,8 @@ fn live_steps() {
             keep_renewed(&shared, &*server, &id, &given);
         } else if let Some(who) = step["probe"].as_str() {
             probe(&shared, who);
+        } else if let Some(id) = step["share"].as_str() {
+            share(&shared, id, step["hold"].as_u64().unwrap_or(0));
         } else if step["cleanup"] == true {
             let state = shared.state.lock().unwrap().clone();
             for account in &state.accounts {
@@ -240,6 +245,66 @@ fn probe(shared: &Shared, email: &str) {
             .and_then(|s| s.pointer("/token/expiry")?.as_str().map(str::to_string)),
         saved.as_ref().and_then(login::refresh_token) == login::refresh_token(&given)
     );
+}
+
+/// One saved sign-in, its access made stale, given to three private servers one after another: each
+/// renews from the same refresh token. Then whether each still reads quota after the others renewed,
+/// and every five minutes for `hold` seconds while each renews again on its own (about hourly).
+/// Prints only flags and short hashes; writes nothing back.
+fn share(shared: &Shared, id: &str, hold: u64) {
+    let given = shared
+        .system
+        .vault_read(&store::vault_key(id))
+        .unwrap()
+        .filter(|c| login::refresh_token(c).is_some())
+        .expect("a saved sign-in with a refresh token");
+    let email = login::email(&given).unwrap();
+    let refresh = login::refresh_token(&given).map(str::to_string);
+    let mut stale = given.clone();
+    stale["token"]["access_token"] = json!("stale-for-share-test");
+    stale["token"]["expiry"] = json!("2000-01-01T00:00:00Z");
+    let short = |v: &Value| -> String {
+        v.pointer("/token/access_token")
+            .and_then(Value::as_str)
+            .map(|a| format!("{:x}", Sha256::digest(a.as_bytes()))[..8].to_string())
+            .unwrap_or_default()
+    };
+    let started = Instant::now();
+    let report = |label: &str, server: &dyn Isolated| {
+        let saved = server.saved().ok().flatten().unwrap_or(Value::Null);
+        let quota = quota_call(&*shared.system, &server.endpoint());
+        let who = email_of(&*shared.system, &server.endpoint());
+        println!(
+            "SHARE {:>6.0}s {label} quota {} who-ok {} access {} same-refresh {} expiry {:?}",
+            started.elapsed().as_secs_f32(),
+            match &quota {
+                Ok(_) => "ok".to_string(),
+                Err(e) => format!("err {e}"),
+            },
+            who.as_deref() == Ok(email.as_str()),
+            short(&saved),
+            login::refresh_token(&saved).map(str::to_string) == refresh,
+            saved.pointer("/token/expiry").and_then(Value::as_str),
+        );
+    };
+    let mut servers: Vec<(&str, Box<dyn Isolated>)> = Vec::new();
+    for label in ["A", "B", "C"] {
+        let mut server = shared.system.isolate(Some(&stale)).unwrap();
+        let took = take(&*shared.system, &mut *server, &email, &stale);
+        println!("SHARE {label} took {took:?}");
+        servers.push((label, server));
+        for (label, server) in &servers {
+            report(label, &**server);
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(hold);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_secs(300).min(deadline - Instant::now()));
+        for (label, server) in &servers {
+            report(label, &**server);
+        }
+    }
+    println!("SHARE done");
 }
 
 /// Ticks until nothing runs, nothing is pending and no sign-in waits, or `secs` pass.

@@ -38,6 +38,14 @@ struct CloudBadge: View {
                 .help(Self.help(account, service.directory))
                 .accessibilityElement()
                 .accessibilityLabel(account.cloudTrouble != nil ? "云端续期出错" : "由认证中心续期")
+        } else if account.cloudSynced {
+            CloudShape().fill(Palette.ink3)
+                .frame(width: size, height: size)
+                .padding(2)
+                .contentShape(Rectangle())
+                .help(Self.help(account, service.directory))
+                .accessibilityElement()
+                .accessibilityLabel("已同步到个人云端")
         }
     }
 
@@ -45,6 +53,9 @@ struct CloudBadge: View {
     static func help(_ account: ManagedAccount, _ directory: AccountDirectory?) -> String {
         if let trouble = account.cloudTrouble { return "云端续期出错\n" + trouble }
         let macs = directory?.cloud?.devices.count ?? 0
+        if account.cloudSynced {
+            return "已同步到个人云端" + (macs > 0 ? " · \(macs) 台 Mac 都有" : "") + "\n每台 Mac 的 Antigravity 自己续期，云端只保存登录。"
+        }
         var lines = ["由认证中心续期" + (macs > 0 ? " · \(macs) 台 Mac 可用" : "")]
         let others = (account.cloud?.usedBy ?? []).filter { $0.this != true }.map(\.label)
         if account.native {
@@ -232,15 +243,25 @@ struct ToCloudSheet: View {
     var body: some View {
         let directory = service.directory
         let devices = directory?.cloud?.devices ?? []
-        SheetScaffold(title: "将「\(account.displayName)」转到云端续期？", lead: "交由认证中心保管并自动续期，无需重新登录。") {
-            CloudFlow(from: .mac(directory?.thisMac ?? "这台 Mac", inUse: account.native), to: .centre)
+        // Antigravity is kept, not renewed, there: the same sheet, with what is true of it.
+        let ag = account.provider == "antigravity"
+        SheetScaffold(title: ag ? "将「\(account.displayName)」同步到个人云端？" : "将「\(account.displayName)」转到云端续期？",
+                      lead: ag ? "把这个账号的整份登录存到认证中心，已配对的 Mac 会自动加上它，不用再登录。" : "交由认证中心保管并自动续期，无需重新登录。") {
+            CloudFlow(from: .mac(directory?.thisMac ?? "这台 Mac", inUse: account.native),
+                      to: ag ? FlowEnd(title: "认证中心", caption: "云端保存", centre: true) : .centre)
             if !devices.isEmpty {
                 VStack(alignment: .leading, spacing: 7) {
-                    NoteLine(glyph: .desktop, text: "以下已配对 Mac 均可见并可直接换上：")
+                    NoteLine(glyph: .desktop, text: ag ? "以下已配对 Mac 都会加上这个账号：" : "以下已配对 Mac 均可见并可直接换上：")
                     DeviceChips(devices: devices).padding(.leading, 21)
                 }
             }
-            if account.native {
+            if ag {
+                NoteLine(glyph: .clock, text: "每台 Mac 的 Antigravity 自己续期，云端只保存、不续期；AuthBaton 退出也不影响。")
+                AmberNote {
+                    Text("加上它的 Mac 能一直用这个账号，之后从云端移除也收不回；要收回只能在 Google 账号里撤销 Antigravity 的授权，所有设备都会掉登录。")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else if account.native {
                 AmberNote {
                     Text("请先退出正在运行的 \(client.name)。转到云端后，本机客户端将改为短期凭据，需保持 AuthBaton 运行（否则约 \(account.cloudLapse)后掉登录）。")
                         .fixedSize(horizontal: false, vertical: true)
@@ -251,10 +272,15 @@ struct ToCloudSheet: View {
             SheetError()
         } actions: {
             Button("取消", action: close).buttonStyle(.pill(.secondary, height: 27)).keyboardShortcut(.cancelAction)
-            Button(working ? "正在转到云端…" : account.native ? "已退出 \(client.short)，转到云端" : "转到云端续期") {
+            Button(working ? (ag ? "正在同步…" : "正在转到云端…") : ag ? "同步到云端" : account.native ? "已退出 \(client.short)，转到云端" : "转到云端续期") {
                 working = true
                 Task {
-                    await submit(service, "accounts.cloud", LoginParams(id: account.id, confirm: true, cloud_action: "import"), close: close)
+                    if ag {
+                        await service.antigravity("cloud_put", account: account.id, confirm: true)
+                        if service.accountError == nil { close() }
+                    } else {
+                        await submit(service, "accounts.cloud", LoginParams(id: account.id, confirm: true, cloud_action: "import"), close: close)
+                    }
                     working = false
                 }
             }
@@ -290,10 +316,14 @@ struct PairFirstSheet: View {
     let close: () -> Void
 
     var body: some View {
-        SheetScaffold(title: "先配对个人云端", lead: "将「\(account.displayName)」交给云端续期前，需要先连接到你自己的认证中心。") {
+        let ag = account.provider == "antigravity"
+        SheetScaffold(title: "先配对个人云端",
+                      lead: ag ? "把「\(account.displayName)」同步到云端前，需要先连接到你自己的认证中心。"
+                          : "将「\(account.displayName)」交给云端续期前，需要先连接到你自己的认证中心。") {
             CloudFlow(from: FlowEnd(title: service.directory?.thisMac ?? "这台 Mac", caption: "这台 Mac"),
                       to: FlowEnd(title: "认证中心", caption: "未连接", centre: true, dashed: true), caption: "未配对", linked: false)
-            NoteLine(glyph: .relay, text: "配对完成后，可直接把已有账号转到云端，无需重新登录。", color: Palette.solid)
+            NoteLine(glyph: .relay, text: ag ? "配对完成后，就能把这个账号同步到云端，不用重新登录。" : "配对完成后，可直接把已有账号转到云端，无需重新登录。",
+                     color: Palette.solid)
         } actions: {
             Button("取消", action: close).buttonStyle(.pill(.secondary, height: 27)).keyboardShortcut(.cancelAction)
             Button("前往个人云端") {
@@ -366,16 +396,30 @@ struct CloudRemoveSheet: View {
     let close: () -> Void
 
     var body: some View {
-        SheetScaffold(title: "从认证中心移除「\(account.displayName)」？", lead: "认证中心删掉这个账号的登录，所有已配对的 Mac 都不能再用它。") {
+        let ag = account.provider == "antigravity"
+        SheetScaffold(title: "从认证中心移除「\(account.displayName)」？",
+                      lead: ag ? "认证中心删掉保存的这份登录，这台 Mac 上的这个账号一起移除。" : "认证中心删掉这个账号的登录，所有已配对的 Mac 都不能再用它。") {
             VStack(alignment: .leading, spacing: 9) {
-                CheckItem(kind: .you, text: "这台 Mac 上的这张卡一起移除；以后再用要重新登录。")
-                CheckItem(kind: .info, text: "已经发出的短期凭据不会被撤销，到期后失效。")
+                if ag {
+                    CheckItem(kind: .you, text: "这台 Mac 以后再用要重新登录。")
+                    CheckItem(kind: .info, text: "别的 Mac 已经加上的这个账号还在，照常能用；要收回只能在 Google 账号里撤销 Antigravity 的授权。")
+                } else {
+                    CheckItem(kind: .you, text: "这台 Mac 上的这张卡一起移除；以后再用要重新登录。")
+                    CheckItem(kind: .info, text: "已经发出的短期凭据不会被撤销，到期后失效。")
+                }
             }
             SheetError()
         } actions: {
             Button("取消", action: close).buttonStyle(.pill(.secondary, height: 27)).keyboardShortcut(.cancelAction)
             Button("从认证中心移除", role: .destructive) {
-                Task { await submit(service, "accounts.cloud", LoginParams(id: account.id, confirm: true, cloud_action: "remove"), close: close) }
+                Task {
+                    if ag {
+                        await service.antigravity("cloud_remove", account: account.id, confirm: true)
+                        if service.accountError == nil { close() }
+                    } else {
+                        await submit(service, "accounts.cloud", LoginParams(id: account.id, confirm: true, cloud_action: "remove"), close: close)
+                    }
+                }
             }
             .buttonStyle(.pill(.destructive, height: 27))
             .disabled(service.accountBusy)
@@ -391,10 +435,14 @@ struct CloudLeaveSheet: View {
 
     var body: some View {
         let inUse = service.directory?.cloudInUse ?? []
+        let synced = service.directory?.antigravity?.accounts.contains { $0.cloud != nil } == true
         SheetScaffold(title: "断开与认证中心的配对？", lead: "这台 Mac 不再领取云端续期账号的短期凭据。") {
             VStack(alignment: .leading, spacing: 9) {
                 CheckItem(kind: .you, text: "别的 Mac 转上来的账号从这台移除；从这台转上去的要重新登录。")
                 CheckItem(kind: .system, text: "认证中心里的账号不受影响，别的 Mac 照常用。")
+                if synced {
+                    CheckItem(kind: .info, text: "Antigravity 账号留在这台 Mac，登录照常能用，只是不再和云端同步。")
+                }
             }
             if !inUse.isEmpty {
                 AmberNote {

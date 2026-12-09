@@ -606,6 +606,9 @@ impl Accounts {
         json!({"accounts":accounts,"clients":self.clients_snapshot(),"busy":self.job.is_some()||!self.check_queue.is_empty()||self.pending_login.is_some()||self.reset_job.is_some()||self.automation_busy(),"checks_blocked":self.ensure_check_admission().is_err(),"recovery_needed":self.db.switch.is_some(),"notice":if self.storage_fault.get(){Some("账号数据库保存失败；已暂停账号变更和自动维护")}else{self.notice.as_deref()},"maintenance_running":!self.storage_fault.get(),"desktop":self.desktop_snapshot(),"strategy":self.strategy_snapshot(),"claude_mod":self.claude_mod.snapshot(),"network":self.network.snapshot(),"claude_desktop":desktop_snapshot,"external":self.external_snapshot(),"antigravity":self.antigravity.snapshot(now())})
     }
     pub fn antigravity(&mut self, command: crate::antigravity::Command<'_>) -> Result<()> {
+        if command.action.starts_with("cloud_") && !self.cloud.config.paired {
+            return Err("先在「个人云端」页配对认证中心");
+        }
         self.antigravity.command(command, now())
     }
     pub fn claude_desktop(&mut self, command: crate::claude_desktop::Command<'_>) -> Result<()> {
@@ -1691,6 +1694,7 @@ impl Accounts {
             self.network_back(provider);
         }
         self.cloud_tick();
+        self.antigravity_cloud();
         self.external_tick();
         if self
             .reset_job

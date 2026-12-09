@@ -563,6 +563,13 @@ enum Fixture {
             account("ag-lab", "lab@example.com", groups: nil, needsLogin: true),
         ]
         if variant == "agempty" { accounts = [] }
+        if variant == "agcloud" {
+            // Kept in the personal cloud: orbit sent up from this Mac, vega from another, not in the relay yet.
+            accounts[1]["cloud"] = ["id": "c-orbit", "origin": "this"]
+            accounts[2]["cloud"] = ["id": "c-vega", "origin": "other"]
+            accounts[2]["rule"] = ["participate": false, "order": "reset_first", "below": 2]
+            pairCloud(&data, this: "lab Mac mini", other: "测试 MacBook Pro")
+        }
         let current: Any = variant == "agunknown" || variant == "agempty" ? NSNull() : "ag-nova"
         var operation: Any = NSNull()
         if variant == "aglogin" {
@@ -637,7 +644,7 @@ enum Fixture {
             "network": network(now, "busy"),
         ]
         switch scenario {
-        case "antigravity", "agagy", "agunknown", "agoff", "agempty", "aglogin", "agadded", "agfailed", "agfraction":
+        case "antigravity", "agagy", "agunknown", "agoff", "agempty", "aglogin", "agadded", "agfailed", "agfraction", "agcloud":
             antigravity(&data, scenario, now: now)
         case "external", "externalqueue", "externalinuse", "externalerror", "externalexpiring":
             inUse(&data, "inuse", now: now)
@@ -3561,12 +3568,12 @@ extension NSWindow {
         select(.accounts)
         UserDefaults.standard.set("0.37.3", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.45.0", "记的版本更旧：开着的窗口弹出更新说明")
+        check.visible("已更新到 0.46.0", "记的版本更旧：开着的窗口弹出更新说明")
         // OCR reads 级 as 級 now and then.
         check.visible("从 0.37.3", "副标题写从哪版升级")
-        check.visible("侧栏多了「用量」", "列出这一版的条目")
+        check.visible("Antigravity 账号也能同步到个人云端", "列出这一版的条目")
         // OCR drops the 的 in 跳过的 now and then.
-        check.visible("16 个版本（0.44.1、0.44.0", "中间的版本收成一行")
+        check.visible("17 个版本（0.45.0、0.44.1", "中间的版本收成一行")
         check.expect(!Driver.visible("0.41.4 · 12月4日", wait: 0.3), "跳过的版本默认收着")
         // 0.44.0's notes say 展开 too; the button's line starts with it.
         Driver.press("展开", .prefix)
@@ -3577,36 +3584,36 @@ extension NSWindow {
         check.expect(model.shown == nil && model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3",
                      "没关掉就关了窗口：不算看过")
         model.windowAppeared()
-        check.visible("已更新到 0.45.0", "下次打开窗口再弹")
+        check.visible("已更新到 0.46.0", "下次打开窗口再弹")
         gotIt()
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil, "「知道了」关掉")
-        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.45.0" && model.pending == nil, "关掉才记为看过")
+        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.46.0" && model.pending == nil, "关掉才记为看过")
         model.launch()
         check.expect(model.pending == nil && model.shown == nil, "同一版本再打开不弹")
-        UserDefaults.standard.set("0.44.1", forKey: ChangelogModel.seenKey)
+        UserDefaults.standard.set("0.45.0", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("从 0.44.1", "从上一版升级")
+        check.visible("从 0.45.0", "从上一版升级")
         check.expect(!Driver.visible("之前跳过", wait: 0.3), "没有跳过的版本时不写那一行")
         Driver.escape(main)
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.45.0", "Esc 关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.46.0", "Esc 关掉，记为看过")
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.45.0", "再升一次又弹")
+        check.visible("已更新到 0.46.0", "再升一次又弹")
         Driver.click(main, NSPoint(x: main.contentView!.bounds.width - 60, y: 60))
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.45.0", "点外面关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.46.0", "点外面关掉，记为看过")
         UserDefaults.standard.set("0.99.0", forKey: ChangelogModel.seenKey)
         model.launch()
         check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.99.0",
                      "降级不弹，也不改记下的版本")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: false)
-        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.45.0",
+        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.46.0",
                      "全新安装只记下版本、不弹")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: true)
-        check.visible("已更新到 0.45.0", "老用户第一次装上带更新说明的版本：当成升级弹出")
+        check.visible("已更新到 0.46.0", "老用户第一次装上带更新说明的版本：当成升级弹出")
         check.expect(!Driver.visible("从 0.", wait: 0.3), "副标题不写从哪版升级")
         gotIt()
         // An update relaunching AuthBaton on its own: the window coming up with it does not count.
@@ -3652,12 +3659,12 @@ extension NSWindow {
         model.launch()
         var opened = 0
         var panel = open(MenuBarPanel(openWindow: { opened += 1 }), size: NSSize(width: 306, height: 700))
-        check.visible("已更新到 0.45.0", "面板里写已更新到哪版")
+        check.visible("已更新到 0.46.0", "面板里写已更新到哪版")
         Driver.press("看看变了什么")
         check.expect(opened == 1 && model.shown == .update(from: "0.37.3"), "点了打开主窗口并弹出更新说明")
         check.expect(model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3", "弹框还没关时不算看过")
         model.close()
-        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.45.0", "关掉弹框记为看过")
+        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.46.0", "关掉弹框记为看过")
         check.expect(!Driver.visible("看看变了什么", wait: 0.5), "面板里的提示消失")
         panel.orderOut(nil)
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
@@ -3891,6 +3898,49 @@ extension NSWindow {
         } else {
             check.expect(false, "找到「下一个」开关")
         }
+    }
+    section(70, "Antigravity 个人云端（12-09）：没同步的号右键有「同步到云端…」，确认框写明云端只保存、收不回，确认后发带 confirm 的 cloud_put；同步过的号「移除」换成「从认证中心移除…」，确认框写明别的 Mac 的那份还在，确认后发 cloud_remove") {
+        main.setContentSize(NSSize(width: 1020, height: 1500))
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
+        @MainActor func pressInSheet(_ title: String) {
+            if let sheet = main.attachedSheet, let button = Driver.hits(title, .exact).first(where: { $0.window == sheet }) {
+                Driver.click(button.window, button.center)
+            } else {
+                check.expect(false, "确认框里有「\(title)」")
+            }
+        }
+        Fixture.load("agcloud", into: state)
+        select(.antigravity)
+        context("sol@example.com", choose: nil)
+        let plain = Driver.lastMenu.map(\.title)
+        check.expect(plain.contains("同步到云端…") && plain.contains("从 AuthBaton 移除…") && !plain.contains("从认证中心移除…"),
+                     "没同步的号：右键有「同步到云端…」和「从 AuthBaton 移除…」")
+        context("orbit@example.com", choose: nil)
+        let synced = Driver.lastMenu.map(\.title)
+        check.expect(!synced.contains("同步到云端…") && synced.contains("从认证中心移除…") && !synced.contains("从 AuthBaton 移除…"),
+                     "同步过的号：没有「同步到云端…」，移除只有「从认证中心移除…」")
+        state.calls.removeAll()
+        context("sol@example.com", choose: "同步到云端…")
+        check.visible("云端只保存", "同步前写明云端只保存、不续期")
+        check.visible("收不回", "同步前写明加上它的 Mac 收不回")
+        check.expect(check.lastCall("accounts.antigravity") == nil, "确认前什么都不发")
+        pressInSheet("同步到云端")
+        for _ in 0..<10 where check.lastCall("accounts.antigravity") == nil { Driver.settle(0.2) }
+        let put = check.lastCall("accounts.antigravity") ?? ""
+        if put.isEmpty { print("    calls:", state.calls.suffix(5), "sheet:", main.attachedSheet != nil) }
+        check.expect(put.contains("\"antigravity_action\":\"cloud_put\"") && put.contains("\"ag-sol\"") && put.contains("\"confirm\":true"),
+                     "确认后发 cloud_put，带账号和 confirm")
+        for _ in 0..<3 where main.attachedSheet != nil { Driver.escape(main.attachedSheet!) }
+        state.calls.removeAll()
+        context("orbit@example.com", choose: "从认证中心移除…")
+        check.visible("照常能用", "移除前写明别的 Mac 的那份还在")
+        check.expect(check.lastCall("accounts.antigravity") == nil, "确认前什么都不发")
+        pressInSheet("从认证中心移除")
+        for _ in 0..<10 where check.lastCall("accounts.antigravity") == nil { Driver.settle(0.2) }
+        let removed = check.lastCall("accounts.antigravity") ?? ""
+        check.expect(removed.contains("\"antigravity_action\":\"cloud_remove\"") && removed.contains("\"ag-orbit\"") && removed.contains("\"confirm\":true"),
+                     "确认后发 cloud_remove，带账号和 confirm")
+        for _ in 0..<3 where main.attachedSheet != nil { Driver.escape(main.attachedSheet!) }
     }
     section(69, "用量页（12-09）：范围「全部」不带起点、按月画；点账号行只看这个账号；按模型里没价格的「补价格」打开价格表，填了点完成才发 pricing_update") {
         main.setContentSize(NSSize(width: 1020, height: 1300))
@@ -4313,7 +4363,9 @@ struct PreviewUsageBackend: UsageBackend {
             let sheets: [(String, String, AgSheet)] = [("antigravity", "switch", .switchTo("ag-orbit")), ("antigravity", "card", .card("ag-vega")),
                                                        ("antigravity", "relay-on", .relay(true)), ("antigravity", "remove", .remove("ag-sol")),
                                                        ("antigravity", "records", .records), ("aglogin", "login-waiting", .add),
-                                                       ("agadded", "login-added", .add), ("agagy", "switch-agy", .switchTo("ag-orbit"))]
+                                                       ("agadded", "login-added", .add), ("agagy", "switch-agy", .switchTo("ag-orbit")),
+                                                       ("agcloud", "to-cloud", .toCloud("ag-sol")), ("agcloud", "cloud-remove", .cloudRemove("ag-orbit")),
+                                                       ("antigravity", "pair-first", .toCloud("ag-sol"))]
             for (scenario, name, item) in sheets {
                 Fixture.load(scenario, into: state)
                 for appearance in ["light", "dark"] {
