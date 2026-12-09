@@ -21,6 +21,10 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.47.1", month: 12, day: 9, items: [
+            .init(title: "外部来源的 Antigravity 号能换上了",
+                  detail: "设成「可换上本机」的外部 Antigravity 号，在接力队列里也有「换上」了。"),
+        ]),
         ReleaseNote(version: "0.47.0", month: 12, day: 9, items: [
             .init(title: "外部账号来源里的 Antigravity 号",
                   detail: "显示在 Antigravity 页，默认「只看」，额度是来源读的。设成「可用重置卡」或「可换上本机」，这台 Mac 就拿到整份登录，能查额度、用卡；「可换上本机」还能换上、进接力。改回「只看」就删掉本机这份。"),
