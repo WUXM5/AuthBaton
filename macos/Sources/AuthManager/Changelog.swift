@@ -21,6 +21,12 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.46.0", month: 12, day: 9, items: [
+            .init(title: "Antigravity 账号也能同步到个人云端",
+                  detail: "在账号的「…」里选「同步到云端」，配对的其他 Mac 会自动加上这个账号，不用再登录。云端只保存登录，每台 Mac 的 Antigravity 自己续期。"),
+            .init(title: "缓存命中率多一位小数",
+                  detail: "用量页的缓存命中率精确到小数点后一位，比如 95.7%。"),
+        ]),
         ReleaseNote(version: "0.45.0", month: 12, day: 9, items: [
             .init(title: "侧栏多了「用量」",
                   detail: "看 Claude Code、Codex、Antigravity 每天用了多少、按 API 价折成多少钱，能按账号、模型分开看，也能点开每一次请求。侧栏右边是今天的花费。"),
