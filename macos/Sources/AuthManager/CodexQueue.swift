@@ -348,9 +348,14 @@ struct CodexRowQuota: View {
             Text(account.usage?.refreshing == true || service.quotaRequests.contains(account.id) ? "正在查询…" : account.quotaCaption ?? "额度暂不可查")
                 .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
         } else {
-            ClaudeMiniQuota(windows: Array(account.primaryWindows.prefix(2)), extras: [], notch: directory.notch(for: account), skipped: false, wide: wide)
-                // An external source that does not answer: the last numbers, faded.
-                .opacity(account.external?.trouble == true ? 0.48 : 1)
+            HStack(spacing: 8) {
+                ClaudeMiniQuota(windows: Array(account.primaryWindows.prefix(2)), extras: [], notch: directory.notch(for: account), skipped: false, wide: wide)
+                    // An external source that does not answer: the last numbers, faded.
+                    .opacity(account.external?.trouble == true ? 0.48 : 1)
+                if account.usage?.refreshing == true || service.quotaRequests.contains(account.id) {
+                    ProgressView().controlSize(.mini).help("正在查询额度")
+                }
+            }
         }
     }
 }
@@ -386,6 +391,12 @@ struct CodexRowActions: View {
                 Button(account.recoverTitle) { open(.recover(account.id)) }.buttonStyle(.pill(.primary)).disabled(locked)
             case .relogin:
                 Button("重新登录") { open(.login(provider: account.provider, accountID: account.id)) }.buttonStyle(.pill(.primary)).disabled(locked)
+            case .switchTo where directory.agSwitching(account):
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini)
+                    Text("正在换…")
+                }
+                .font(.system(size: 12)).foregroundStyle(Palette.ink2)
             case .switchTo where low && (account.nextReset != nil || directory.agRefill(account)):
                 AccountActions(account: account, directory: directory, open: open, showSwitch: false, prominent: true)
             case .switchTo:

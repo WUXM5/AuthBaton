@@ -201,7 +201,7 @@ struct AgSwitchSheet: View {
                               ? "桌面现在的登录还没存，会先存成一个新账号，再写入 \(account.label)。"
                               : "先把\(from.map { " \($0.label) " } ?? "")现在的登录存回去，再写入新账号。")
                     CheckItem(kind: .system, text: status.desktopRunning
-                              ? "Antigravity 桌面开着，几秒内就换上，不用退出或重开。"
+                              ? "Antigravity 桌面开着，几秒内就换上，不用退出或重开；窗口里显示的账号最多 10 分钟后才跟上，按 ⌘R 立即刷新。"
                               : "桌面没开：登录先写好，下次打开桌面就用这个号。")
                     if low {
                         CheckItem(kind: .you, text: "它的 Gemini 额度已到见底线，换上后很快又会见底。")

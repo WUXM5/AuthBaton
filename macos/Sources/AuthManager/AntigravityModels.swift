@@ -321,10 +321,12 @@ extension AntigravityStatus {
     private func own(_ account: AntigravityAccount) -> ManagedAccount {
         let windows = (gemini(account)?.live ?? []).sorted { $0.span == "five" && $1.span != "five" }.compactMap { $0.quota() }
         let refreshing = operation.map { $0.running && $0.kind == "refresh" && ($0.account == nil || $0.account == account.id) } ?? false
+        // Never read yet but being read now: 正在查额度 rather than 还没查额度.
         let usage = account.quota.map {
             QuotaStatus(state: "ready", message: "", windows: windows, checkedAt: $0.checkedAt, attemptedAt: nil, nextUpdate: 0,
                         refreshing: refreshing, resetCredits: nil, claudeResets: nil)
-        }
+        } ?? (refreshing ? QuotaStatus(state: "pending", message: "", windows: [], checkedAt: nil, attemptedAt: nil, nextUpdate: 0,
+                                       refreshing: true, resetCredits: nil, claudeResets: nil) : nil)
         return ManagedAccount(
             id: account.id, provider: "antigravity", label: account.label, identity: account.email, plan: nil, expiresAt: nil,
             refreshExpiresAt: nil, native: account.current, automatic: false,

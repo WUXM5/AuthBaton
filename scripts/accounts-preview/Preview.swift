@@ -602,6 +602,12 @@ enum Fixture {
                          "login_url": "https://accounts.google.com/o/oauth2/v2/auth?synthetic=1"]
         } else if variant == "agadded" {
             operation = ["kind": "login", "account": "ag-orbit", "running": false, "ok": true, "message": "已添加 orbit@example.com", "login_url": NSNull()]
+        } else if variant == "agswitching" {
+            operation = ["kind": "switch", "account": "ag-orbit", "running": true, "ok": NSNull(), "message": NSNull(), "login_url": NSNull()]
+        } else if variant == "agswitched" {
+            operation = ["kind": "switch", "account": "ag-nova", "running": false, "ok": true, "message": "已换到 nova@example.com", "login_url": NSNull()]
+        } else if variant == "agrefreshing" {
+            operation = ["kind": "refresh", "account": NSNull(), "running": true, "ok": NSNull(), "message": NSNull(), "login_url": NSNull()]
         } else if variant == "agfailed" {
             operation = ["kind": "switch", "account": "ag-orbit", "running": false, "ok": false,
                          "message": "agy 正在运行：它会把旧登录写回，先退出 agy 再换号", "login_url": NSNull()]
@@ -616,7 +622,8 @@ enum Fixture {
                       "queue": accounts.filter { ($0["rule"] as! [String: Any])["participate"] as! Bool }.map { $0["id"]! },
                       "next": variant == "agunknown" ? NSNull() as Any : "ag-orbit"],
             "operation": operation,
-            "records": [["at": at(-40 * 60), "kind": "switch", "account": "ag-nova", "ok": true, "message": "已换上 nova@example.com"],
+            // A switch made a minute ago by the real clock: the 10-minute hint goes by it, and a long run is past `now`.
+            "records": [["at": variant == "agswitched" ? (Date().timeIntervalSince1970 - 60).rounded() : at(-40 * 60), "kind": "switch", "account": "ag-nova", "ok": true, "message": "已换上 nova@example.com"],
                         ["at": at(-3 * 3600), "kind": "relay", "account": "ag-vega", "ok": true, "message": "见底，换到 nova@example.com"],
                         ["at": at(-26 * 3600), "kind": "warmup", "account": "ag-nova", "ok": true, "message": "已预热 Gemini 模型"]],
             "busy": false, "notice": NSNull(),
@@ -670,7 +677,8 @@ enum Fixture {
             "network": network(now, "busy"),
         ]
         switch scenario {
-        case "antigravity", "agagy", "agunknown", "agoff", "agempty", "aglogin", "agadded", "agfailed", "agfraction", "agcloud", "agexternal":
+        case "antigravity", "agagy", "agunknown", "agoff", "agempty", "aglogin", "agadded", "agfailed", "agfraction", "agcloud", "agexternal",
+             "agswitching", "agswitched", "agrefreshing":
             antigravity(&data, scenario, now: now)
         case "external", "externalqueue", "externalinuse", "externalerror", "externalexpiring":
             inUse(&data, "inuse", now: now)
@@ -3594,13 +3602,13 @@ extension NSWindow {
         select(.accounts)
         UserDefaults.standard.set("0.37.3", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.47.1", "记的版本更旧：开着的窗口弹出更新说明")
+        check.visible("已更新到 0.47.2", "记的版本更旧：开着的窗口弹出更新说明")
         // OCR reads 级 as 級 now and then.
         check.visible("从 0.37.3", "副标题写从哪版升级")
         // OCR drops the 的 now and then.
-        check.visible("Antigravity 号能换上了", "列出这一版的条目")
+        check.visible("换号时显示进度", "列出这一版的条目")
         // OCR drops the 的 in 跳过的 now and then.
-        check.visible("19 个版本（0.47.0、0.46.0", "中间的版本收成一行")
+        check.visible("20 个版本（0.47.1、0.47.0", "中间的版本收成一行")
         check.expect(!Driver.visible("0.41.4 · 12月4日", wait: 0.3), "跳过的版本默认收着")
         // 0.44.0's notes say 展开 too; the button's line starts with it.
         Driver.press("展开", .prefix)
@@ -3611,36 +3619,36 @@ extension NSWindow {
         check.expect(model.shown == nil && model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3",
                      "没关掉就关了窗口：不算看过")
         model.windowAppeared()
-        check.visible("已更新到 0.47.1", "下次打开窗口再弹")
+        check.visible("已更新到 0.47.2", "下次打开窗口再弹")
         gotIt()
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil, "「知道了」关掉")
-        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.1" && model.pending == nil, "关掉才记为看过")
+        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.2" && model.pending == nil, "关掉才记为看过")
         model.launch()
         check.expect(model.pending == nil && model.shown == nil, "同一版本再打开不弹")
-        UserDefaults.standard.set("0.47.0", forKey: ChangelogModel.seenKey)
+        UserDefaults.standard.set("0.47.1", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("从 0.47.0", "从上一版升级")
+        check.visible("从 0.47.1", "从上一版升级")
         check.expect(!Driver.visible("之前跳过", wait: 0.3), "没有跳过的版本时不写那一行")
         Driver.escape(main)
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.1", "Esc 关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.2", "Esc 关掉，记为看过")
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.47.1", "再升一次又弹")
+        check.visible("已更新到 0.47.2", "再升一次又弹")
         Driver.click(main, NSPoint(x: main.contentView!.bounds.width - 60, y: 60))
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.1", "点外面关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.2", "点外面关掉，记为看过")
         UserDefaults.standard.set("0.99.0", forKey: ChangelogModel.seenKey)
         model.launch()
         check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.99.0",
                      "降级不弹，也不改记下的版本")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: false)
-        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.1",
+        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.2",
                      "全新安装只记下版本、不弹")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: true)
-        check.visible("已更新到 0.47.1", "老用户第一次装上带更新说明的版本：当成升级弹出")
+        check.visible("已更新到 0.47.2", "老用户第一次装上带更新说明的版本：当成升级弹出")
         check.expect(!Driver.visible("从 0.", wait: 0.3), "副标题不写从哪版升级")
         gotIt()
         // An update relaunching AuthBaton on its own: the window coming up with it does not count.
@@ -3686,12 +3694,12 @@ extension NSWindow {
         model.launch()
         var opened = 0
         var panel = open(MenuBarPanel(openWindow: { opened += 1 }), size: NSSize(width: 306, height: 700))
-        check.visible("已更新到 0.47.1", "面板里写已更新到哪版")
+        check.visible("已更新到 0.47.2", "面板里写已更新到哪版")
         Driver.press("看看变了什么")
         check.expect(opened == 1 && model.shown == .update(from: "0.37.3"), "点了打开主窗口并弹出更新说明")
         check.expect(model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3", "弹框还没关时不算看过")
         model.close()
-        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.1", "关掉弹框记为看过")
+        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.2", "关掉弹框记为看过")
         check.expect(!Driver.visible("看看变了什么", wait: 0.5), "面板里的提示消失")
         panel.orderOut(nil)
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
@@ -3709,12 +3717,12 @@ extension NSWindow {
     section(62, "侧栏左下角版本号（12-01 Gemini 稿）：淡灰写当前版本，点了打开全部更新记录，逐版写版本和日期；「关闭」关掉") {
         select(.accounts)
         // OCR reads the small v0 as VO.
-        check.visible(".47.1", "侧栏左下角写当前版本")
-        Driver.press(".47.1")
-        check.visible("0.47.1 · 12月9日", "打开全部更新记录，每一版写版本和日期")
-        check.visible("0.47.0 · 12月9日", "上一版也在")
+        check.visible(".47.2", "侧栏左下角写当前版本")
+        Driver.press(".47.2")
+        check.visible("0.47.2 · 12月9日", "打开全部更新记录，每一版写版本和日期")
+        check.visible("0.47.1 · 12月9日", "上一版也在")
         Driver.press("关闭", .exact)
-        check.expect(!Driver.visible("0.47.1 · 12月9日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
+        check.expect(!Driver.visible("0.47.2 · 12月9日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
     }
     section(63, "无感换号插件要更新（12-02）：开着无感换号、装的插件比 App 带的旧时，Claude 页顶上一条醒目提示带「更新插件」，点了发 code_relay_install confirm:true；算一件要处理的事，菜单栏点名、指向 Claude 页；插件是新的就不提") {
         Fixture.load("coderelayupdate", into: state)
@@ -3968,6 +3976,28 @@ extension NSWindow {
         check.expect(removed.contains("\"antigravity_action\":\"cloud_remove\"") && removed.contains("\"ag-orbit\"") && removed.contains("\"confirm\":true"),
                      "确认后发 cloud_remove，带账号和 confirm")
         for _ in 0..<3 where main.attachedSheet != nil { Driver.escape(main.attachedSheet!) }
+    }
+    section(72, "Antigravity 查额度、换号要等几秒（12-09）：刷新时右上角按钮转圈写「刷新中」，在用卡片写「正在查询…」；换号时页头一条写正在换到哪个号，目标行的「换上」换成「正在换…」；换好后 10 分钟内提示窗口里的账号最多 10 分钟后更新、按 ⌘R 立即刷新") {
+        main.setContentSize(NSSize(width: 1400, height: 1700))
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
+        Fixture.load("agrefreshing", into: state)
+        select(.antigravity)
+        check.visible("刷新中", "刷新时右上角写「刷新中」")
+        check.visible("正在查询", "在用卡片写「正在查询…」")
+        Fixture.load("agswitching", into: state)
+        select(.antigravity)
+        check.visible("正在把桌面换到", "页头写正在换到哪个号")
+        check.visible("正在换", "目标行的「换上」换成「正在换…」")
+        Fixture.load("agswitched", into: state)
+        select(.antigravity)
+        // OCR drops characters of 窗口里显示的账号 now and then.
+        check.visible("分钟后更新", "换好后提示窗口里的账号最多 10 分钟后更新")
+        state.calls.removeAll()
+        Driver.press("知道了", .exact)
+        check.expect(check.lastCall("accounts.antigravity")?.contains("\"antigravity_action\":\"dismiss\"") == true, "「知道了」发 dismiss")
+        Fixture.load("antigravity", into: state)
+        select(.antigravity)
+        check.expect(!Driver.visible("分钟后更新", wait: 0.5), "换号超过 10 分钟就不再提示")
     }
     section(71, "外部来源的 Antigravity 号（12-09）：Antigravity 页有「外部账号」组，只看的号显示来源读的额度、领不到登录的写原因、本机已有的合并；选「可用重置卡」发带账号键的 set_mode；队列里的外部号降到只看先写明移出队列、删掉本机这份；移除桌面在用的号写明会退出登录") {
         main.setContentSize(NSSize(width: 1400, height: 1700))
