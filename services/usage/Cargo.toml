@@ -1,0 +1,37 @@
+[package]
+name = "usage"
+version = "0.1.0"
+# cc-switch's code is edition 2021; keeping it avoids touching every `std::env::set_var` in its tests.
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+description = "Token usage from Claude Code, Codex and Antigravity session logs, split by AuthBaton account (macOS). Derived from cc-switch 4.0.50 (MIT, see LICENSE-cc-switch.txt)."
+publish = false
+
+[lib]
+name = "usage"
+path = "src/lib.rs"
+
+[[bin]]
+name = "usage-service"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+log = "0.4"
+# Antigravity keeps per-step models in protobuf blobs inside its conversation databases.
+prost = "0.14"
+rusqlite = { version = "0.31", features = ["bundled"] }
+rust_decimal = { version = "1.33", default-features = false, features = ["std"] }
+# No `preserve_order`: features are shared by the workspace (see services/claude-desktop/Cargo.toml).
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.149"
+sha2 = "=0.10.9"
+thiserror = "1"
+uuid = { version = "1", features = ["v4"] }
+# Codex compresses rollouts it has not touched for 7 days into `.jsonl.zst`.
+zstd = "0.13"
+
+[dev-dependencies]
+serial_test = "3"
+tempfile = "3"

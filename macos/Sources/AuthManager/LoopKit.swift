@@ -155,6 +155,8 @@ enum Glyph: Sendable {
     case sort, back
     // Antigravity: an arch with its crossbar (v0.43).
     case antigravity
+    // 用量 (v0.45): three bars; a price tag for the price table; a question mark for usage no account was found for.
+    case usage, tag, question
 
     fileprivate var data: [String] {
         switch self {
@@ -201,6 +203,9 @@ enum Glyph: Sendable {
         case .sort: ["M7 16V4M4 7l3-3 3 3", "M13 4v12M10 13l3 3 3-3"]
         case .back: ["M3.5 10a6.5 6.5 0 1 0 2-4.7", "M5 2.5v3.6h3.6"]
         case .antigravity: ["M3.6 16.5 8.7 4.7a1.4 1.4 0 0 1 2.6 0l5.1 11.8", "M6.4 12h7.2"]
+        case .usage: [rect(3.2, 10.2, 3.3, 6.3, 1.1), rect(8.35, 3.5, 3.3, 13, 1.1), rect(13.5, 7.2, 3.3, 9.3, 1.1)]
+        case .tag: ["M3 10.2V4.6A1.6 1.6 0 0 1 4.6 3h5.6l6.8 6.8-7.2 7.2z", circle(7, 7, 1.1)]
+        case .question: [circle(10, 10, 7.5), "M7.9 7.9a2.2 2.2 0 1 1 3 2c-.6.3-.9.8-.9 1.4v.3M10 14.1v.1"]
         }
     }
 
@@ -209,6 +214,7 @@ enum Glyph: Sendable {
         case .claude, .antigravity: 1.9
         case .plus, .check, .terminal: 1.9
         case .alert, .refresh, .back: 1.7
+        case .usage: 1.5
         default: 1.6
         }
     }

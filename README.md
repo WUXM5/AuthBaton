@@ -152,6 +152,8 @@ AuthBaton is released under the [MIT License](LICENSE.md).
 
 The Claude desktop session sync and account switching in `services/claude-desktop/` are derived from [cc-same](https://github.com/songkeys/cc-same) 0.1.12 by Songkeys, released under the MIT License; its notice is in [`services/claude-desktop/LICENSE-cc-same.txt`](services/claude-desktop/LICENSE-cc-same.txt).
 
+The usage statistics in `services/usage/` (reading Claude Code, Codex and Antigravity session logs, pricing and the usage queries) are derived from [cc-switch](https://github.com/farion1231/cc-switch) 4.0.50 by Jason Young, released under the MIT License; its notice is in [`services/usage/LICENSE-cc-switch.txt`](services/usage/LICENSE-cc-switch.txt), and [`services/usage/UPSTREAM.md`](services/usage/UPSTREAM.md) lists what changed.
+
 The description and command schema of the `web_run` tool in `integrations/pi/authmanager-codex/web-run.ts` are adapted from [OpenAI Codex](https://github.com/openai/codex) rust-v0.163.0, Copyright 2025 OpenAI, licensed under the [Apache License 2.0](http://www.apache.org/licenses/LICENSE-2.0); the file's header says what changed.
 
 Updates use [Sparkle](https://github.com/sparkle-project/Sparkle) 2.10.1, released under the MIT License together with the licenses of the code it includes; its notice ships in the app as `Contents/Resources/LICENSE-Sparkle.txt`.

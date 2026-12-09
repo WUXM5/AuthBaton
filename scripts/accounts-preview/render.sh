@@ -18,6 +18,7 @@ swiftc -sdk "$SDK" -parse-as-library ${OPT[@]+"${OPT[@]}"} \
   "$SRC/RelayQueue.swift" "$SRC/CodexQueue.swift" "$SRC/ClaudeDeskBar.swift" "$SRC/DesktopConnectionView.swift" "$SRC/ClaudeDesktopModels.swift" "$SRC/ClaudeDesktopPage.swift" "$SRC/ChromeSyncView.swift" "$SRC/NetworkModels.swift" "$SRC/NetworkPage.swift" \
   "$SRC/MenuBarPanel.swift" "$SRC/MenuBarStatus.swift" "$SRC/LoginView.swift" "$SRC/CloudView.swift" "$SRC/CloudParts.swift" "$SRC/ExternalParts.swift" "$SRC/ResetHistoryView.swift" "$SRC/Changelog.swift" \
   "$SRC/AntigravityModels.swift" "$SRC/AntigravityPage.swift" "$SRC/AntigravityParts.swift" "$SRC/AntigravitySheets.swift" "$SRC/AntigravityMenu.swift" \
+  "$SRC/UsageModels.swift" "$SRC/UsagePage.swift" "$SRC/UsageParts.swift" "$SRC/UsageSheets.swift" \
   "$ROOT/scripts/accounts-preview/Preview.swift" -o "$BIN"
 case "${1:-}" in
   interact|dump|live|imagerender|wingrender|agsheets|classes|perf|same) "$BIN" "$@" ;;

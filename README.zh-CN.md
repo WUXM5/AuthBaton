@@ -147,6 +147,8 @@ AuthBaton 按 [MIT License](LICENSE.md) 发布。
 
 `services/claude-desktop/` 里的 Claude 桌面会话同步与换号派生自 Songkeys 的 [cc-same](https://github.com/songkeys/cc-same) 0.1.12，按 MIT License 发布，许可声明见 [`services/claude-desktop/LICENSE-cc-same.txt`](services/claude-desktop/LICENSE-cc-same.txt)。
 
+`services/usage/` 里的用量统计（读 Claude Code、Codex、Antigravity 的会话记录、计价和汇总查询）派生自 Jason Young 的 [cc-switch](https://github.com/farion1231/cc-switch) 4.0.50，按 MIT License 发布，许可声明见 [`services/usage/LICENSE-cc-switch.txt`](services/usage/LICENSE-cc-switch.txt)，改了哪些写在 [`services/usage/UPSTREAM.md`](services/usage/UPSTREAM.md)。
+
 `integrations/pi/authmanager-codex/web-run.ts` 里 `web_run` 工具的说明和参数结构改编自 [OpenAI Codex](https://github.com/openai/codex) rust-v0.163.0（Copyright 2025 OpenAI），按 [Apache License 2.0](http://www.apache.org/licenses/LICENSE-2.0) 发布；改了哪些写在文件头。
 
 更新功能用的是 [Sparkle](https://github.com/sparkle-project/Sparkle) 2.10.1，按 MIT License 发布（另含它所带代码的许可），许可声明随 App 放在 `Contents/Resources/LICENSE-Sparkle.txt`。

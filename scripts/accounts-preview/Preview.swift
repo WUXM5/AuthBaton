@@ -3561,52 +3561,52 @@ extension NSWindow {
         select(.accounts)
         UserDefaults.standard.set("0.37.3", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.44.1", "记的版本更旧：开着的窗口弹出更新说明")
+        check.visible("已更新到 0.45.0", "记的版本更旧：开着的窗口弹出更新说明")
         // OCR reads 级 as 級 now and then.
         check.visible("从 0.37.3", "副标题写从哪版升级")
-        check.visible("Gemini 周额度快用完时", "列出这一版的条目")
+        check.visible("侧栏多了「用量」", "列出这一版的条目")
         // OCR drops the 的 in 跳过的 now and then.
-        check.visible("15 个版本（0.44.0、0.43.0", "中间的版本收成一行")
+        check.visible("16 个版本（0.44.1、0.44.0", "中间的版本收成一行")
         check.expect(!Driver.visible("0.41.4 · 12月4日", wait: 0.3), "跳过的版本默认收着")
         // 0.44.0's notes say 展开 too; the button's line starts with it.
         Driver.press("展开", .prefix)
-        check.visible("0.44.0 · 12月8日", "展开后列出跳过的版本")
+        check.visible("0.44.1 · 12月8日", "展开后列出跳过的版本")
         check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3" && model.pending != nil, "弹出时还不算看过")
         // The window closed with it still up: not seen, and back the next time the window is opened.
         model.windowGone()
         check.expect(model.shown == nil && model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3",
                      "没关掉就关了窗口：不算看过")
         model.windowAppeared()
-        check.visible("已更新到 0.44.1", "下次打开窗口再弹")
+        check.visible("已更新到 0.45.0", "下次打开窗口再弹")
         gotIt()
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil, "「知道了」关掉")
-        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.1" && model.pending == nil, "关掉才记为看过")
+        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.45.0" && model.pending == nil, "关掉才记为看过")
         model.launch()
         check.expect(model.pending == nil && model.shown == nil, "同一版本再打开不弹")
-        UserDefaults.standard.set("0.44.0", forKey: ChangelogModel.seenKey)
+        UserDefaults.standard.set("0.44.1", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("从 0.44.0", "从上一版升级")
+        check.visible("从 0.44.1", "从上一版升级")
         check.expect(!Driver.visible("之前跳过", wait: 0.3), "没有跳过的版本时不写那一行")
         Driver.escape(main)
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.1", "Esc 关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.45.0", "Esc 关掉，记为看过")
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.44.1", "再升一次又弹")
+        check.visible("已更新到 0.45.0", "再升一次又弹")
         Driver.click(main, NSPoint(x: main.contentView!.bounds.width - 60, y: 60))
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.1", "点外面关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.45.0", "点外面关掉，记为看过")
         UserDefaults.standard.set("0.99.0", forKey: ChangelogModel.seenKey)
         model.launch()
         check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.99.0",
                      "降级不弹，也不改记下的版本")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: false)
-        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.1",
+        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.45.0",
                      "全新安装只记下版本、不弹")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: true)
-        check.visible("已更新到 0.44.1", "老用户第一次装上带更新说明的版本：当成升级弹出")
+        check.visible("已更新到 0.45.0", "老用户第一次装上带更新说明的版本：当成升级弹出")
         check.expect(!Driver.visible("从 0.", wait: 0.3), "副标题不写从哪版升级")
         gotIt()
         // An update relaunching AuthBaton on its own: the window coming up with it does not count.
@@ -3652,12 +3652,12 @@ extension NSWindow {
         model.launch()
         var opened = 0
         var panel = open(MenuBarPanel(openWindow: { opened += 1 }), size: NSSize(width: 306, height: 700))
-        check.visible("已更新到 0.44.1", "面板里写已更新到哪版")
+        check.visible("已更新到 0.45.0", "面板里写已更新到哪版")
         Driver.press("看看变了什么")
         check.expect(opened == 1 && model.shown == .update(from: "0.37.3"), "点了打开主窗口并弹出更新说明")
         check.expect(model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3", "弹框还没关时不算看过")
         model.close()
-        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.44.1", "关掉弹框记为看过")
+        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.45.0", "关掉弹框记为看过")
         check.expect(!Driver.visible("看看变了什么", wait: 0.5), "面板里的提示消失")
         panel.orderOut(nil)
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
@@ -3675,12 +3675,12 @@ extension NSWindow {
     section(62, "侧栏左下角版本号（12-01 Gemini 稿）：淡灰写当前版本，点了打开全部更新记录，逐版写版本和日期；「关闭」关掉") {
         select(.accounts)
         // OCR reads the small v0 as VO.
-        check.visible(".44.1", "侧栏左下角写当前版本")
-        Driver.press(".44.1")
-        check.visible("0.44.1 · 12月8日", "打开全部更新记录，每一版写版本和日期")
-        check.visible("0.44.0 · 12月8日", "上一版也在")
+        check.visible(".45.0", "侧栏左下角写当前版本")
+        Driver.press(".45.0")
+        check.visible("0.45.0 · 12月9日", "打开全部更新记录，每一版写版本和日期")
+        check.visible("0.44.1 · 12月8日", "上一版也在")
         Driver.press("关闭", .exact)
-        check.expect(!Driver.visible("0.44.1 · 12月8日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
+        check.expect(!Driver.visible("0.45.0 · 12月9日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
     }
     section(63, "无感换号插件要更新（12-02）：开着无感换号、装的插件比 App 带的旧时，Claude 页顶上一条醒目提示带「更新插件」，点了发 code_relay_install confirm:true；算一件要处理的事，菜单栏点名、指向 Claude 页；插件是新的就不提") {
         Fixture.load("coderelayupdate", into: state)
@@ -3892,6 +3892,54 @@ extension NSWindow {
             check.expect(false, "找到「下一个」开关")
         }
     }
+    section(69, "用量页（12-09）：范围「全部」不带起点、按月画；点账号行只看这个账号；按模型里没价格的「补价格」打开价格表，填了点完成才发 pricing_update") {
+        main.setContentSize(NSSize(width: 1020, height: 1300))
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
+        Fixture.load("antigravity", into: state)
+        let usage = UsageStore.shared
+        usage.tab = .accounts
+        usage.range = .week
+        usage.account = nil
+        PreviewUsageBackend.reset()
+        select(.usage)
+        Driver.settle(0.6)
+        check.visible("每天花费", "用量页有每天花费的柱状图")
+        check.expect(PreviewUsageBackend.last("dashboard")?.start != nil && PreviewUsageBackend.last("dashboard")?.previousStart != nil,
+                     "默认 7 天：带起点，也比上 7 天")
+        let alls = Driver.hits("全部", .exact).sorted { $0.rect.midX < $1.rect.midX }
+        if alls.count >= 2, let range = alls.last { Driver.click(range.window, range.center) } else { check.expect(false, "找到范围里的「全部」") }
+        Driver.settle(0.6)
+        check.expect(PreviewUsageBackend.last("dashboard").map { $0.start == nil && $0.previousStart == nil } == true, "「全部」不带起点、不比上一段")
+        check.visible("每月", "全部跨过两个月时按月画")
+        PreviewUsageBackend.reset()
+        Driver.press("lab team")
+        Driver.settle(0.6)
+        check.expect(PreviewUsageBackend.last("dashboard")?.account == "synthetic-team", "点账号行只看这个账号")
+        check.expect(Driver.count("lab team") >= 2, "筛选条和大数字上写着这个账号")
+        usage.account = nil
+        usage.range = .week
+        Driver.settle(0.6)
+        Driver.press("按模型", .exact)
+        PreviewUsageBackend.reset()
+        // OCR reads the right end of this table upside down now and then; 补价格 sits at the start of its last column.
+        if Driver.visible("补价格", wait: 0.5) {
+            Driver.press("补价格")
+        } else if let row = Driver.hits("codex-auto-review").first {
+            Driver.click(row.window, NSPoint(x: row.window.frame.width - 16 - 18 - 92 + 18, y: row.center.y))
+        } else {
+            check.expect(false, "找到 codex-auto-review 这一行")
+        }
+        check.visible("每百万", "补价格打开价格表")
+        check.expect(PreviewUsageBackend.last("pricing_update") == nil, "打开价格表不发改价")
+        Driver.enter("1.5")
+        Driver.press("完成", .exact)
+        for _ in 0..<10 where PreviewUsageBackend.last("pricing_update") == nil { Driver.settle(0.2) }
+        let entry = PreviewUsageBackend.last("pricing_update")?.entry
+        check.expect(entry?.modelId == "codex-auto-review" && entry?.inputCostPerMillion == "1.5" && entry?.outputCostPerMillion == "0",
+                     "完成后发 codex-auto-review 的价格，没填的写 0")
+        check.expect(PreviewUsageBackend.last("dashboard") != nil, "改价后重新读用量")
+        usage.tab = .accounts
+    }
     main.orderOut(nil)
     UserDefaults.standard.removeObject(forKey: "dismissedExpiryReminders")
     print(check.failures.isEmpty ? "全部通过" : "失败 \(check.failures.count) 项：\(check.failures)")
@@ -3989,14 +4037,176 @@ extension NSWindow {
     }
 }
 
+
+// MARK: 用量 (v0.45)
+
+// Synthetic usage, shaped like usage-service's answers: three tools over the last year, a few accounts of the fixture,
+// one model without a price. The tool and account filters narrow it the way the binary would.
+struct PreviewUsageBackend: UsageBackend {
+    static let accounts: [(id: String, app: String, share: Double)] = [
+        ("synthetic-claude", "claude", 0.62), ("synthetic-team", "codex", 0.55), ("synthetic-nova", "codex", 0.3),
+        ("ag-vega", "agy", 1.0), ("_session", "claude", 0.38), ("_codex_session", "codex", 0.15)]
+    static let models: [(String, String, Int, Double)] = [
+        ("claude-opus-5-5", "claude", 4_500, 0.46), ("gpt-6.2-sol", "codex", 1_380, 0.62), ("claude-fable-5-2", "claude", 2_040, 0.41),
+        ("gemini-4-neon", "agy", 96, 1.0), ("gpt-6.1-terra", "codex", 116, 0.38), ("claude-haiku-5-5", "claude", 116, 0.13),
+        ("codex-auto-review", "codex", 7, 0)]
+    // The last seven days, oldest first; earlier days follow a pattern with quiet weekends and some days off.
+    static let week: [String: [Double]] = ["codex": [26.1, 33.5, 30.1, 11.6, 6.4, 88.4, 95.6],
+                                           "claude": [52.4, 73.6, 66.2, 18.3, 9.7, 205.3, 230.0],
+                                           "agy": [0, 2.8, 3.1, 0, 0, 15.1, 6.0]]
+    static var empty: Bool { ProcessInfo.processInfo.environment["USAGE"] == "empty" }
+    // What the page asked, for the interaction checks.
+    nonisolated(unsafe) static var requests: [UsageRequest] = []
+    static let lock = NSLock()
+    static func last(_ op: String) -> UsageRequest? { lock.withLock { requests.last { $0.op == op } } }
+    static func reset() { lock.withLock { requests.removeAll() } }
+
+    static func cost(_ app: String, daysAgo: Int) -> Double {
+        if empty { return 0 }
+        if daysAgo < 7 { return week[app]![6 - daysAgo] }
+        let wave = (sin(Double(daysAgo) * 0.37) + 1.2) * (app == "claude" ? 60 : app == "codex" ? 30 : 3)
+        let quiet = daysAgo % 7 == 2 || daysAgo % 7 == 3 ? 0.25 : 1
+        let growth = max(0, 1 - Double(daysAgo) / 330)
+        return daysAgo % 11 == 5 ? 0 : (wave * quiet * growth * 100).rounded() / 100
+    }
+
+    func query(_ request: UsageRequest) async throws -> Data {
+        Self.lock.withLock { Self.requests.append(request) }
+        // USAGE_DB=<usage.sqlite3> USAGE_BIN=<usage-service> reads a real database instead (account names stay the fixture's).
+        let environment = ProcessInfo.processInfo.environment
+        if let database = environment["USAGE_DB"], let binary = environment["USAGE_BIN"] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: binary)
+            process.arguments = [database, "query"]
+            let input = Pipe(), output = Pipe()
+            process.standardInput = input
+            process.standardOutput = output
+            try process.run()
+            input.fileHandleForWriting.write(try JSONEncoder().encode(request))
+            try input.fileHandleForWriting.close()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            let answer = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            return try JSONSerialization.data(withJSONObject: answer?["result"] ?? NSNull(), options: [.fragmentsAllowed])
+        }
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let apps = request.app.map { [$0] } ?? ["codex", "claude", "agy"]
+        let share = request.account.flatMap { id in Self.accounts.first { $0.id == id }?.share } ?? 1
+        let accountApp = request.account.flatMap { id in Self.accounts.first { $0.id == id }?.app }
+        let scoped = apps.filter { accountApp == nil || $0 == accountApp }
+        let start = request.start.map { Date(timeIntervalSince1970: Double($0)) }
+        let days = start.map { (calendar.dateComponents([.day], from: $0, to: today).day ?? 0) + 1 } ?? 300
+        func bucket(_ date: Date, _ cost: Double) -> [String: Any] {
+            ["date": ISO8601DateFormatter.string(from: date, timeZone: .current, formatOptions: [.withInternetDateTime]),
+             "requestCount": Int(cost * 6.4), "totalCost": String(format: "%.6f", cost), "totalTokens": Int(cost * 40_000),
+             "totalCacheCreationTokens": Int(cost * 60_000), "totalCacheReadTokens": Int(cost * 2_500_000)]
+        }
+        func summary(_ cost: Double) -> [String: Any] {
+            ["totalRequests": Int(cost * 6.43), "totalCost": String(format: "%.6f", cost), "totalInputTokens": Int(cost * 9_000),
+             "totalOutputTokens": Int(cost * 31_000), "totalCacheCreationTokens": Int(cost * 60_000), "totalCacheReadTokens": Int(cost * 2_500_000),
+             "realTotalTokens": Int(cost * 2_600_000), "cacheHitRate": 0.96, "successRate": 100]
+        }
+        func total(_ app: String, from: Int, count: Int) -> Double {
+            (from..<(from + count)).map { Self.cost(app, daysAgo: $0) }.reduce(0, +) * share
+        }
+        let result: Any
+        switch request.op {
+        case "dashboard":
+            var trends: [String: Any] = [:]
+            for app in scoped {
+                if start == nil || days > 1 {
+                    trends[app] = (0..<days).reversed().map { ago in
+                        bucket(calendar.date(byAdding: .day, value: -ago, to: today)!, Self.cost(app, daysAgo: ago) * share)
+                    }
+                } else {
+                    let hour = calendar.component(.hour, from: Date())
+                    trends[app] = (0...hour).map { h in
+                        bucket(calendar.date(byAdding: .hour, value: h, to: today)!, h < 8 ? 0 : Self.cost(app, daysAgo: 0) * share / Double(max(1, hour - 7)))
+                    }
+                }
+            }
+            let byApp = scoped.map { ["appType": $0, "summary": summary(total($0, from: 0, count: days))] }
+            let sum = scoped.map { total($0, from: 0, count: days) }.reduce(0, +)
+            let previous = request.previousStart == nil ? nil : scoped.map { total($0, from: days, count: days) }.reduce(0, +)
+            let accounts = Self.accounts.filter { scoped.contains($0.app) && (request.account == nil || request.account == $0.id) }.map { row in
+                let cost = total(row.app, from: 0, count: days) * row.share / share
+                return ["providerId": row.id, "appType": row.app, "providerName": row.id, "requestCount": Int(cost * 6.4),
+                        "totalTokens": Int(cost * 2_600_000), "totalCost": String(format: "%.6f", cost), "cacheReadTokens": Int(cost * 2_450_000),
+                        "cacheableInputTokens": Int(cost * 2_560_000), "successRate": 100] as [String: Any]
+            }
+            let models = Self.models.filter { scoped.contains($0.1) }.map { model in
+                let cost = total(model.1, from: 0, count: days) * model.3
+                let requests = max(1, Int(Double(model.2) * Double(days) / 7 * share))
+                return ["model": model.0, "requestCount": requests, "totalTokens": model.3 == 0 ? 510_000 : Int(cost * 2_600_000),
+                        "totalCost": String(format: "%.6f", cost), "avgCostPerRequest": String(format: "%.6f", cost / Double(requests)),
+                        "successRate": 100] as [String: Any]
+            }
+            let heatmap = (0..<372).reversed().map { ago in
+                bucket(calendar.date(byAdding: .day, value: -ago, to: today)!, scoped.map { Self.cost($0, daysAgo: ago) }.reduce(0, +) * share)
+            }
+            var dashboard: [String: Any] = ["summary": summary(sum), "byApp": byApp, "trendsByApp": trends, "heatmap": heatmap,
+                                            "accounts": accounts, "models": models, "firstDate": "2026-02-13"]
+            if let previous { dashboard["previous"] = summary(previous) }
+            if ProcessInfo.processInfo.environment["USAGE"] != "first" { dashboard["lastSync"] = (Date().timeIntervalSince1970 - 120) * 1000 }
+            result = dashboard
+        case "logs":
+            let rows: [(String, String, String, Int, Int, Int, Int, Double)] = [
+                ("synthetic-claude", "claude", "claude-opus-5-5", 4, 1_208, 182_440, 3_120, 0.0763),
+                ("synthetic-team", "codex", "gpt-6.2-sol", 2_310, 640, 96_512, 0, 0.0207),
+                ("synthetic-claude", "claude", "claude-opus-5-5", 1, 312, 181_900, 540, 0.0453),
+                ("ag-vega", "agy", "gemini-4-neon", 18_204, 2_115, 64_880, 0, 0.0961),
+                ("synthetic-claude", "claude", "claude-fable-5-2", 6, 2_880, 240_310, 12_400, 0.2873),
+                ("synthetic-nova", "codex", "codex-auto-review", 1_920, 88, 12_288, 0, 0),
+                ("_session", "claude", "claude-opus-5-5", 3, 96, 180_210, 0, 0.0380)]
+            let now = Date().timeIntervalSince1970
+            let data = rows.enumerated().map { index, row in
+                ["requestId": "synthetic-\(index)", "providerId": row.0, "appType": row.1, "model": row.2, "freshInputTokens": row.3,
+                 "outputTokens": row.4, "cacheReadTokens": row.5, "cacheCreationTokens": row.6,
+                 "inputCostUsd": String(format: "%.6f", Double(row.3) * 8e-6), "outputCostUsd": String(format: "%.6f", Double(row.4) * 40e-6),
+                 "cacheReadCostUsd": String(format: "%.6f", Double(row.5) * 0.2e-6), "cacheCreationCostUsd": String(format: "%.6f", Double(row.6) * 10e-6),
+                 "totalCostUsd": String(format: "%.6f", row.7), "createdAt": now - 30 - Double(index) * 23] as [String: Any]
+            }
+            result = ["data": data, "total": 2_657, "page": request.page ?? 0, "pageSize": request.pageSize ?? 50]
+        case "summary":
+            result = summary(Self.empty ? 0 : 331.6)
+        case "pricing":
+            let priced: [(String, String, String, String, String)] = [
+                ("claude-opus-5-5", "4", "20", "0.20", "5"), ("claude-fable-5-2", "8", "40", "0.20", "10"),
+                ("claude-haiku-5-5", "0.10", "0.50", "0.01", "0.125"), ("gpt-6.2-sol", "2", "10", "0.10", "2.50"),
+                ("gpt-6.1-terra", "1", "5", "0.05", "1.25"), ("gemini-4-neon", "3", "15", "0.15", "0")]
+            let others = (1...239).map { ("synthetic-model-\(String(format: "%03d", $0))", "1", "2", "0.1", "0") }
+            result = ["models": (priced + others).map { ["modelId": $0.0, "displayName": $0.0, "inputCostPerMillion": $0.1, "outputCostPerMillion": $0.2,
+                                                         "cacheReadCostPerMillion": $0.3, "cacheCreationCostPerMillion": $0.4] },
+                      "syncedAt": (Date().timeIntervalSince1970 - 2 * 3600) * 1000]
+        default:
+            result = NSNull()
+        }
+        return try JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed])
+    }
+
+    // The last import ended two minutes before the preview started, and again whenever the page asks for one.
+    nonisolated(unsafe) static var lastImport = Date().timeIntervalSince1970 - 120
+
+    func status() async -> UsageServiceStatus? {
+        UsageServiceStatus(available: true, running: ProcessInfo.processInfo.environment["USAGE"] == "first",
+                           last: .init(at: Self.lock.withLock { Self.lastImport }, ok: true, error: nil), prices: nil)
+    }
+
+    func syncSoon() async {
+        Self.lock.withLock { Self.lastImport = Date().timeIntervalSince1970 }
+    }
+}
+
 @main struct Preview {
     static func page(_ name: String) -> Page {
-        ["accounts": .accounts, "codex": .codex, "claude": .claude, "antigravity": .antigravity,
+        ["accounts": .accounts, "codex": .codex, "claude": .claude, "antigravity": .antigravity, "usage": .usage,
          "clients": .clients, "cloud": .cloud, "network": .network][name]!
     }
     @MainActor static func main() {
         let args = CommandLine.arguments
         let app = ActiveApp.shared
+        UsageStore.shared.backend = PreviewUsageBackend()
         NSWindow.pretendKey()
         if args.count >= 2 && args[1] == "interact" {
             exit(Int32(interact()))
@@ -4052,11 +4262,41 @@ extension NSWindow {
             }
             // DETAIL=<entry id> opens that Claude account's detail page.
             if let detail = ProcessInfo.processInfo.environment["DETAIL"] { AppNavigation.shared.claudeDetail = detail }
+            // USAGE_TOOL=claude USAGE_RANGE=all USAGE_TAB=models USAGE_METRIC=tokens USAGE_ACCOUNT=<id> USAGE_HOVER=<column>
+            // set the usage page's filters; USAGE_SHEET=prices|detail draws that sheet alone; USAGE=empty|first other data.
+            let environment = ProcessInfo.processInfo.environment
+            let usage = UsageStore.shared
+            usage.tool = environment["USAGE_TOOL"].flatMap(UsageTool.init(rawValue:))
+            usage.range = environment["USAGE_RANGE"].flatMap(UsageRange.init(rawValue:)) ?? .week
+            usage.tab = environment["USAGE_TAB"].flatMap(UsageTab.init(rawValue:)) ?? .accounts
+            usage.metric = environment["USAGE_METRIC"].flatMap(UsageMetric.init(rawValue:)) ?? .cost
+            usage.account = environment["USAGE_ACCOUNT"]
+            UsageChart.previewHover = environment["USAGE_HOVER"].flatMap { Int($0) }
+            if let sheet = environment["USAGE_SHEET"] {
+                let used = PreviewUsageBackend.models.map { model in
+                    try! JSONDecoder().decode(UsageModelRow.self, from: JSONSerialization.data(withJSONObject: [
+                        "model": model.0, "requestCount": model.2, "totalTokens": 1000, "totalCost": model.3 == 0 ? "0" : "1", "avgCostPerRequest": "0.1"]))
+                }
+                let log = try! JSONDecoder().decode(UsageLog.self, from: JSONSerialization.data(withJSONObject: [
+                    "requestId": "synthetic-4", "providerId": "synthetic-claude", "appType": "claude", "model": "claude-fable-5-2",
+                    "freshInputTokens": 6, "outputTokens": 2_880, "cacheReadTokens": 240_310, "cacheCreationTokens": 12_400,
+                    "inputCostUsd": "0.000048", "outputCostUsd": "0.1152", "cacheReadCostUsd": "0.048062", "cacheCreationCostUsd": "0.124",
+                    "totalCostUsd": "0.287310", "createdAt": Date().timeIntervalSince1970 - 120]))
+                let view: AnyView = sheet == "prices" ? AnyView(UsagePriceSheet(focus: "codex-auto-review", used: used))
+                    : AnyView(UsageDetailSheet(log: log, directory: ServiceController.shared.directory))
+                let (window, _) = makeWindow(view.fixedSize(), size: NSSize(width: sheet == "prices" ? 442 : 408, height: 700), chrome: false)
+                window.orderFrontRegardless()
+                Driver.settle(1)
+                try! capture(window).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: NSTemporaryDirectory() + "accounts-preview-dump.png"))
+                print("saved", NSTemporaryDirectory() + "accounts-preview-dump.png")
+                exit(0)
+            }
             // DUMP_SIZE=1020x1500 shows a long page whole; 1600x900 a wide window.
             let size = (ProcessInfo.processInfo.environment["DUMP_SIZE"] ?? "1020x765").split(separator: "x").compactMap { Double($0) }
             let menubar = args.count > 3 && args[3] == "menubar"
             let (window, _) = menubar ? makeWindow(MenuBarPanel(openWindow: {}), size: NSSize(width: 306, height: size.count > 1 ? size[1] : 765), chrome: false)
-                : makeWindow(DashboardView(), size: NSSize(width: size.first ?? 1020, height: size.count > 1 ? size[1] : 765))
+                : makeWindow(DashboardView(), size: NSSize(width: size.first ?? 1020, height: size.count > 1 ? size[1] : 765),
+                             appearance: ProcessInfo.processInfo.environment["APPEARANCE"] ?? "light")
             window.orderFrontRegardless()
             Driver.settle(1)
             for hit in Driver.read(window) { print(String(format: "%5.0f %5.0f  ", hit.rect.minX, hit.rect.minY), hit.text) }

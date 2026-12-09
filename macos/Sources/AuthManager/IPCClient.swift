@@ -17,6 +17,9 @@ enum IPCClient {
     static func accounts(method: String = "accounts.list", params: LoginParams? = nil, socketPath: String) throws -> AccountResult {
         try request(method: method, params: params, socketPath: socketPath, responseType: AccountResult.self)
     }
+    static func usage(method: String, socketPath: String) throws -> UsageServiceStatus {
+        try request(method: method, socketPath: socketPath, responseType: UsageServiceStatus.self)
+    }
     static func resetHistory(accountID: String?, before: String?, socketPath: String) throws -> ResetHistoryPage {
         try request(method: "accounts.reset_history", params: LoginParams(id: accountID, before: before, limit: 30),
                     socketPath: socketPath, responseType: ResetHistoryPage.self)

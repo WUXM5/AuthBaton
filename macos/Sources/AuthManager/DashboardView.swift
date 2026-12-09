@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum Page: Hashable {
-    case accounts, codex, claude, antigravity, clients, cloud, network
+    case accounts, codex, claude, antigravity, usage, clients, cloud, network
 }
 
 // Shared so the menu bar panel can open the window on a specific page or account.
@@ -89,8 +89,15 @@ struct DashboardView: View {
         .tint(Palette.solid)
         // What changed in this version, over the whole window (12-01).
         .overlay { ChangelogOverlay() }
-        .onAppear { ChangelogModel.shared.windowAppeared() }
-        .onDisappear { ChangelogModel.shared.windowGone() }
+        .onAppear {
+            ChangelogModel.shared.windowAppeared()
+            // Today's cost beside 用量 in the sidebar, kept current while the window is open.
+            UsageStore.shared.watch()
+        }
+        .onDisappear {
+            ChangelogModel.shared.windowGone()
+            UsageStore.shared.stopWatching()
+        }
     }
 
     @ViewBuilder private var page: some View {
@@ -99,6 +106,7 @@ struct DashboardView: View {
         case .codex: CodexPage()
         case .claude: ClaudeHomePage()
         case .antigravity: AntigravityPage()
+        case .usage: UsagePage()
         case .clients: ClientsPage()
         case .cloud: CloudPage()
         case .network: NetworkPage()
@@ -130,6 +138,7 @@ private struct Sidebar: View {
     @EnvironmentObject private var service: ServiceController
     @ObservedObject private var nav = AppNavigation.shared
     @ObservedObject private var reminders = ReminderModel.shared
+    @ObservedObject private var usage = UsageStore.shared
     @AppStorage(ClaudeUse.key) private var useSetting = "auto"
 
     var body: some View {
@@ -193,6 +202,11 @@ private struct Sidebar: View {
                                         : !antigravity.loginsToRedo.isEmpty ? "Antigravity，有账号要重新登录" : "Antigravity")
                 }
                 Color.clear.frame(height: 12)
+                // What this Mac's sessions used today, priced at API rates (v0.45).
+                item(.usage, "用量", glyph: .usage) {
+                    if let today = usage.todayCost, today > 0 { trailingText(UsageFormat.dollars(today)) }
+                }
+                .accessibilityLabel(usage.todayCost.map { "用量，今天 \(UsageFormat.cost($0))" } ?? "用量")
                 item(.clients, "客户端与服务", glyph: .clients) {
                     if !service.isConnected && !service.isConnecting {
                         Circle().fill(Palette.attentionDot).frame(width: 6, height: 6)

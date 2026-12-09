@@ -11,15 +11,18 @@ SWIFT_BIN="$(swift build --package-path macos --configuration release --sdk "$SW
 APP="${AUTHMANAGER_BUILD_APP:-$PROJECT_ROOT/dist/AuthManager.app}"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$PROJECT_ROOT/target/release/auth-service" "$APP/Contents/MacOS/auth-service"
+cp "$PROJECT_ROOT/target/release/usage-service" "$APP/Contents/MacOS/usage-service"
 cp "$SWIFT_BIN/credential-store" "$APP/Contents/MacOS/credential-store"
 cp "$SWIFT_BIN/desktop-bridge" "$APP/Contents/MacOS/desktop-bridge"
 cp "$SWIFT_BIN/hotspot-helper" "$APP/Contents/MacOS/hotspot-helper"
 cp -R "$SWIFT_BIN/AuthManager_DesktopBridge.bundle" "$APP/Contents/Resources/"
 cp -R "$SWIFT_BIN/AuthManager_AuthManager.bundle" "$APP/Contents/Resources/"
 cp "$PROJECT_ROOT/assets/brand/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
-# Licenses travel with the binaries: AuthBaton's own, and cc-same's for services/claude-desktop.
+# Licenses travel with the binaries: AuthBaton's own, cc-same's for services/claude-desktop, and
+# cc-switch's for services/usage.
 cp "$PROJECT_ROOT/LICENSE.md" "$APP/Contents/Resources/LICENSE.md"
 cp "$PROJECT_ROOT/services/claude-desktop/LICENSE-cc-same.txt" "$APP/Contents/Resources/LICENSE-cc-same.txt"
+cp "$PROJECT_ROOT/services/usage/LICENSE-cc-switch.txt" "$APP/Contents/Resources/LICENSE-cc-switch.txt"
 cp "$SWIFT_BIN/AuthManager" "$APP/Contents/MacOS/AuthManager"
 # Sparkle (updates) is embedded as shipped, with its own signature, and loaded from Contents/Frameworks.
 rm -rf "${APP:?}/Contents/Frameworks/Sparkle.framework"
@@ -46,8 +49,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleExecutable</key><string>AuthManager</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
-<key>CFBundleShortVersionString</key><string>0.44.1</string>
-<key>CFBundleVersion</key><string>129</string>
+<key>CFBundleShortVersionString</key><string>0.45.0</string>
+<key>CFBundleVersion</key><string>130</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleLocalizations</key><array><string>zh-Hans</string></array>
@@ -60,5 +63,6 @@ codesign --force --sign - "$APP/Contents/MacOS/auth-service"
 codesign --force --sign - "$APP/Contents/MacOS/credential-store"
 codesign --force --sign - "$APP/Contents/MacOS/desktop-bridge"
 codesign --force --sign - "$APP/Contents/MacOS/hotspot-helper"
+codesign --force --sign - "$APP/Contents/MacOS/usage-service"
 codesign --force --sign - "$APP"
 printf 'Built: %s\n' "$APP"

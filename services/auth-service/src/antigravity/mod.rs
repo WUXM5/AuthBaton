@@ -273,6 +273,11 @@ impl Runtime {
         }
     }
 
+    /// The managed account the desktop is signed in with, from the last look (usage attribution).
+    pub fn current_account(&self) -> Option<String> {
+        current(self.shared.as_ref()?)
+    }
+
     pub fn busy(&self) -> bool {
         self.work.is_some() || self.pending.is_some() || self.login.is_some()
     }
