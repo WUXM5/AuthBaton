@@ -1,8 +1,9 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
@@ -439,6 +440,19 @@ pub fn private_dir(path: &Path) -> Result<()> {
         .create(path)
         .map_err(|_| "无法创建账号目录")
 }
+/// Listens on `path`, open to this user only. A socket an earlier process left there is retired;
+/// any other file stays where it is and the path is refused.
+pub fn bind_socket(path: &Path) -> io::Result<UnixListener> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => fs::remove_file(path)?,
+        Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
 pub fn read_json(path: &Path) -> Result<Option<Value>> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
@@ -630,6 +644,21 @@ mod tests {
         fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(install_helper(&root, &bundled).is_err());
         assert_eq!(fs::read(&installed).unwrap(), b"original-synthetic-binary");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn a_stale_socket_is_retired_and_any_other_file_refuses_the_bind() {
+        let root = std::env::temp_dir().join(format!("am-bind-{}", std::process::id()));
+        private_dir(&root).unwrap();
+        let path = root.join("a.sock");
+        drop(UnixListener::bind(&path).unwrap());
+        drop(bind_socket(&path).unwrap());
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"not a socket").unwrap();
+        assert!(bind_socket(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"not a socket");
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

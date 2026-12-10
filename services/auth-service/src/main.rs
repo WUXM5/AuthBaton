@@ -38,7 +38,7 @@ use status::Sources;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -506,17 +506,7 @@ fn bind_socket(path: &Path) -> Result<(UnixListener, SocketOwner), &'static str>
     lock.try_lock()
         .map_err(|_| "认证服务已在运行，或服务锁不可用")?;
     // Only the lock owner may retire a socket left by an earlier process.
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_socket() => {
-            fs::remove_file(path).map_err(|_| "无法移除旧 socket")?
-        }
-        Ok(_) => return Err("socket 路径已被其他文件占用"),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err("无法检查 socket 路径"),
-    }
-    let listener = UnixListener::bind(path).map_err(|_| "无法监听本地 socket")?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .map_err(|_| "无法设置 socket 权限")?;
+    let listener = platform::bind_socket(path).map_err(|_| "无法监听本地 socket")?;
     Ok((
         listener,
         SocketOwner {

@@ -31,7 +31,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -400,9 +400,12 @@ impl Runtime {
             return Self::off();
         }
         let sock_path = root.join("claude-desktop-relay.sock");
-        let Ok(listener) = bind_socket(&sock_path) else {
+        let Ok(listener) = crate::platform::bind_socket(&sock_path) else {
             return Self::off();
         };
+        if listener.set_nonblocking(true).is_err() {
+            return Self::off();
+        }
         let remote_settings = home.join(".claude/remote-settings.json");
         let install_state = inspect_install_state_at(Path::new(MANAGED_DIR), &remote_settings);
         let ctx = Arc::new(BrokerContext {
@@ -1067,24 +1070,6 @@ fn run_admin_uninstall(stage_parent: &Path) -> Result<(), String> {
 
 // ------------------------------------------------------------------------ Local Unix socket broker
 
-fn bind_socket(path: &Path) -> Result<UnixListener, &'static str> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_socket() => {
-            fs::remove_file(path).map_err(|_| "无法清理旧桌面无感换号 socket")?;
-        }
-        Ok(_) => return Err("桌面无感换号 socket 路径被占用"),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Err("无法检查桌面无感换号 socket"),
-    }
-    let listener = UnixListener::bind(path).map_err(|_| "无法启动桌面无感换号接口")?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .map_err(|_| "无法保护桌面无感换号 socket")?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|_| "无法设置桌面无感换号 socket")?;
-    Ok(listener)
-}
-
 struct ConnGuard(Arc<BrokerContext>);
 impl Drop for ConnGuard {
     fn drop(&mut self) {
@@ -1382,6 +1367,7 @@ fn unix_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
