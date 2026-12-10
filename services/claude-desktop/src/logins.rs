@@ -20,6 +20,7 @@
 //! keep the bytes Claude wrote. The steps after Claude has quit are told to the [`desktop::Watch`].
 //! The journal has each move on disk before it happens (cc-same wrote it down afterwards).
 //! cc-same's `recover_if_idle` is left out: the service calls [`recover`] through `api::recover`.
+//! So is `Saved::stale`: the window does not guess at a sign-in's age.
 
 use crate::bypass::{self, Carried};
 use crate::ctx::Ctx;
@@ -52,9 +53,6 @@ const JOURNAL: &str = "switch.json";
 const QUIT_TIMEOUT: Duration = Duration::from_secs(60);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// A sign-in unused for this long has probably expired on the server.
-pub const EXPIRES_AFTER_DAYS: f64 = 28.0;
-
 /// Whether switching is available on this system: macOS.
 pub fn supported() -> bool {
     cfg!(target_os = "macos")
@@ -69,13 +67,6 @@ pub struct Saved {
     pub email: Option<String>,
     /// When it was set aside (Unix seconds): when it was last in use.
     pub set_aside_at: f64,
-}
-
-impl Saved {
-    /// Whether it has probably expired: set aside for about four weeks.
-    pub fn stale(&self) -> bool {
-        fsx::now_secs() - self.set_aside_at > EXPIRES_AFTER_DAYS * 86_400.0
-    }
 }
 
 /// Who Claude is signed in to, and who it can switch to.
@@ -838,13 +829,6 @@ mod tests {
         forget(&mac.ctx, ADA).unwrap();
         assert!(list(&mac.ctx).saved.is_empty());
         assert!(!saved_dir(&mac.ctx.paths, ADA).exists());
-    }
-
-    #[test]
-    fn a_sign_in_set_aside_four_weeks_ago_is_stale() {
-        let fresh = Saved { set_aside_at: fsx::now_secs() - 86_400.0, ..Saved::default() };
-        let old = Saved { set_aside_at: fsx::now_secs() - 30.0 * 86_400.0, ..Saved::default() };
-        assert!(!fresh.stale() && old.stale());
     }
 
     #[test]

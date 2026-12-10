@@ -17,7 +17,7 @@ use crate::ctx::{Ctx, FakeDesktop, LogSink};
 use crate::desktop::{self, NotReady, Quitting, Step};
 use crate::fsx;
 use crate::logins;
-use crate::model::{ActionKind, Surface, short};
+use crate::model::{Surface, short};
 use crate::paths::Paths;
 use crate::report::{self, PartitionView, Warning};
 use crate::retention::{self, Kept, Limit};
@@ -169,17 +169,12 @@ fn claude_running(ctx: &Ctx) -> Result<(), Failure> {
 pub struct Overview {
     /// When this was read (Unix seconds).
     pub at: f64,
-    pub engine_version: String,
     pub desktop: DesktopStatus,
     /// Every account: the list by number, then the ones only seen in Claude's session folders.
     pub accounts: Vec<AccountView>,
-    /// The account "Next account" switches to: the next one in the list after the one Claude is
-    /// signed in to that takes part and has a sign-in kept.
-    pub next_account: Option<String>,
     /// Who each way of picking would switch to right now (AuthManager offers all three).
     pub picks: Picks,
     pub sync: SyncStatus,
-    pub config: ConfigView,
     /// Oldest first.
     pub snapshots: Vec<SnapshotInfo>,
     /// How long Claude Code keeps the transcripts behind Desktop's sessions.
@@ -187,13 +182,6 @@ pub struct Overview {
     /// Session folders another tool turned into symlinks, relative to Claude's data folder:
     /// Claude silently stops saving there. [`fix_symlinks`] makes them real (Claude closed).
     pub symlinked_folders: Vec<String>,
-    /// Sessions whose transcript is no longer on disk: they open empty.
-    pub missing_transcripts: Option<MissingTranscripts>,
-    /// Backup folders other tools left beside the session folders (safe to archive by hand).
-    pub leftover_folders: Vec<String>,
-    /// Organizations the synced session lists belong to; with more than one, synced sessions
-    /// appear in all of them.
-    pub organizations: usize,
 }
 
 /// The account each [`Strategy`] picks for "Next account".
@@ -251,10 +239,6 @@ pub struct AccountView {
     /// Takes part in "Next account": in the list and not sitting out.
     pub in_rotation: bool,
     pub login: LoginState,
-    /// When its kept sign-in was last in use (Unix seconds).
-    pub login_saved_at: Option<f64>,
-    /// Kept for about four weeks unused: Claude may ask to sign in again.
-    pub login_stale: bool,
     /// Claude is running signed in to it.
     pub open: bool,
     /// Claude keeps session lists for it (one that just joined may have none yet).
@@ -272,16 +256,6 @@ pub struct AccountView {
     pub bypass: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Fullness {
-    Roomy,
-    /// 80% or more of a window.
-    Nearly,
-    /// A window is used up.
-    Full,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct UsageView {
     /// Percent of the 5-hour window; 0 once the reading is older than the window, unknown when
@@ -293,18 +267,12 @@ pub struct UsageView {
     pub at: f64,
     /// Older than Claude's checks of the open account (30 minutes): show its age.
     pub stale: bool,
-    /// Claude is signed in to the account and running, so the plan is in use.
-    pub in_use: bool,
-    pub fullness: Fullness,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SyncStatus {
     /// The background sync is switched on (`background` in the engine's `config.json`).
     pub background: bool,
-    /// The background sync wrote its heartbeat within the last minute.
-    pub watch_alive: bool,
-    pub watch_heartbeat_at: Option<f64>,
     /// A sync asked for with [`sync_once`] is running.
     pub syncing: bool,
     pub last_sync: Option<LastSyncView>,
@@ -314,8 +282,6 @@ pub struct SyncStatus {
     pub restart_needed: Option<RestartNeeded>,
     /// cc-same's one-line status, as its reason and numbers.
     pub headline: Headline,
-    /// The snapshot taken before the very first change (kept forever).
-    pub baseline_snapshot: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -337,8 +303,6 @@ pub struct PendingView {
     pub sessions: usize,
     /// Changes waiting until Claude lets go of the account it has open (a switch or a quit).
     pub deferred: usize,
-    /// How long changes have been waiting for a sync, as overviews saw it.
-    pub waiting_seconds: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -386,12 +350,6 @@ impl Headline {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct MissingTranscripts {
-    pub missing: usize,
-    pub total: usize,
-}
-
 /// How long a pending change may wait for the background sync before the status says so.
 const SYNC_PATIENCE: Duration = Duration::from_secs(20);
 /// With the background sync running, this few sessions in flight is routine mirroring (the
@@ -407,9 +365,8 @@ pub fn overview(ctx: &Ctx) -> Overview {
         let current = ov.logins.signed_in.as_deref();
         accounts::pick(&ov.roster, current, strategy, can_switch, &ov.usage, now).map(|s| s.account.clone())
     };
-    let next_account = pick(Strategy::Next);
     let picks =
-        Picks { next: next_account.clone(), next_available: pick(Strategy::NextAvailable), best: pick(Strategy::Best) };
+        Picks { next: pick(Strategy::Next), next_available: pick(Strategy::NextAvailable), best: pick(Strategy::Best) };
     let pending_for = {
         let mut since = ctx.caches.pending_since.lock().unwrap();
         if ov.plan.total > 0 {
@@ -419,16 +376,12 @@ pub fn overview(ctx: &Ctx) -> Overview {
             None
         }
     };
-    let heartbeat = ov.heartbeat.as_ref();
-    let watch_alive = heartbeat.is_some_and(|h| h.is_fresh());
+    let watch_alive = ov.heartbeat.as_ref().is_some_and(|h| h.is_fresh());
     let syncing = ctx.caches.syncing.load(Ordering::Relaxed) > 0;
     let headline = headline(&ov, &accounts, syncing, pending_for, ov.config.background && watch_alive);
-    let code: &[PartitionView] = ov.surface(Surface::Code).map(|s| s.partitions.as_slice()).unwrap_or_default();
     let installed = desktop::app_bundle().is_some();
     let sync = SyncStatus {
         background: ov.config.background,
-        watch_alive,
-        watch_heartbeat_at: heartbeat.map(|h| h.heartbeat_at),
         syncing,
         last_sync: ov.last_sync.as_ref().map(|l| LastSyncView {
             at: l.at,
@@ -441,7 +394,6 @@ pub fn overview(ctx: &Ctx) -> Overview {
             changes: ov.plan.total,
             sessions: ov.plan.sessions,
             deferred: ov.plan.deferred.values().sum(),
-            waiting_seconds: pending_for.map(|d| d.as_secs_f64()),
         },
         restart_needed: ov.restart_hint().map(|hint| RestartNeeded {
             sessions: hint.sessions,
@@ -449,11 +401,9 @@ pub fn overview(ctx: &Ctx) -> Overview {
             account_id: ov.app.open_account.clone(),
         }),
         headline,
-        baseline_snapshot: ov.baseline.clone(),
     };
     Overview {
         at: now,
-        engine_version: crate::VERSION.into(),
         desktop: DesktopStatus {
             installed,
             data_found: ctx.paths.user_data.is_dir(),
@@ -465,28 +415,11 @@ pub fn overview(ctx: &Ctx) -> Overview {
             open_org: ov.app.open_org.clone(),
             code_relogin: ov.app.code_relogin,
         },
-        next_account,
         picks,
         sync,
-        config: config_view(&ov.config),
         snapshots: snapshot_infos(ctx, ov.baseline.as_deref()),
         retention: retention_status(&ov.retention),
         symlinked_folders: symlinked_folders(ctx),
-        missing_transcripts: ov.warnings.iter().find_map(|w| match w {
-            Warning::MissingTranscripts { missing, total } => {
-                Some(MissingTranscripts { missing: *missing, total: *total })
-            }
-            _ => None,
-        }),
-        leftover_folders: ov
-            .warnings
-            .iter()
-            .flat_map(|w| match w {
-                Warning::LeftoverFolders { dirs, .. } => dirs.clone(),
-                _ => Vec::new(),
-            })
-            .collect(),
-        organizations: code.iter().filter(|p| !p.excluded).map(|p| p.part.org.as_str()).collect::<BTreeSet<_>>().len(),
         accounts,
     }
 }
@@ -496,19 +429,7 @@ fn usage_view(u: &Usage, now: f64, in_use: bool) -> Option<UsageView> {
     let age = now - u.at;
     let five_hour = if in_use && age > FIVE_HOURS { None } else { u.five_hour_at(now).map(percent) };
     let weekly = u.weekly_at(now).map(percent);
-    let fullness = match five_hour.max(weekly).unwrap_or(0) {
-        100.. => Fullness::Full,
-        80.. => Fullness::Nearly,
-        _ => Fullness::Roomy,
-    };
-    (five_hour.is_some() || weekly.is_some()).then_some(UsageView {
-        five_hour,
-        weekly,
-        at: u.at,
-        stale: age > FRESH,
-        in_use,
-        fullness,
-    })
+    (five_hour.is_some() || weekly.is_some()).then_some(UsageView { five_hour, weekly, at: u.at, stale: age > FRESH })
 }
 
 /// One row per account (cc-same app's `model::accounts`): the accounts in the list by number,
@@ -551,8 +472,6 @@ fn account_rows(ov: &report::Overview, now: f64, bypass: &BTreeSet<String>) -> V
             in_list: slot.is_some(),
             in_rotation: slot.is_some_and(|s| !s.disabled),
             login,
-            login_saved_at: saved.map(|s| s.set_aside_at),
-            login_stale: saved.is_some_and(|s| s.stale()),
             open,
             has_lists: !lists.is_empty(),
             sessions: shown.map_or(0, |p| p.sessions),
@@ -650,8 +569,6 @@ fn symlinked_folders(ctx: &Ctx) -> Vec<String> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SyncResult {
     pub applied: usize,
-    /// Session records written (copied or updated).
-    pub copied_sessions: usize,
     /// Writes that failed, in English (also in the log).
     pub errors: Vec<String>,
     /// Changes waiting until Claude lets go of the account it has open.
@@ -664,7 +581,6 @@ impl SyncResult {
     fn of(out: &Outcome) -> SyncResult {
         SyncResult {
             applied: out.applied_total(),
-            copied_sessions: out.applied.get(&ActionKind::WriteRecord).copied().unwrap_or(0),
             errors: out.errors.clone(),
             deferred: out.deferred,
             restart_needed: !out.seeded_while_loaded.is_empty(),
@@ -696,45 +612,22 @@ pub fn sync_once(ctx: &Ctx) -> Result<SyncResult, Failure> {
     Ok(SyncResult::of(&out))
 }
 
-/// Sessions were just copied into the account Claude has open, for the first time.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct RestartNotice {
-    pub sessions: usize,
-    pub account_ids: Vec<String>,
-}
-
 /// One sync the background sync ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PassSummary {
     pub at: i64,
-    pub claude_running: bool,
     /// The sync ran; `error` says why it did not otherwise.
     pub ok: bool,
     pub error: Option<String>,
     pub result: Option<SyncResult>,
-    /// Tell the user to quit and reopen Claude to see the sessions copied into the account it
-    /// has open (when `notify` is on). Told once per session list.
-    pub restart_notice: Option<RestartNotice>,
 }
 
 fn pass_summary(pass: &Pass) -> PassSummary {
-    let restart_notice = (!pass.restart_notices.is_empty()).then(|| {
-        let mut account_ids: Vec<String> = Vec::new();
-        for key in pass.restart_notices.keys() {
-            let acct = key.split_once('/').map_or(key.as_str(), |(a, _)| a).to_string();
-            if !account_ids.contains(&acct) {
-                account_ids.push(acct);
-            }
-        }
-        RestartNotice { sessions: pass.restart_notices.values().sum(), account_ids }
-    });
     PassSummary {
         at: fsx::now_secs() as i64,
-        claude_running: pass.running,
         ok: pass.result.is_ok(),
         error: pass.result.as_ref().err().cloned(),
         result: pass.result.as_ref().ok().map(SyncResult::of),
-        restart_notice,
     }
 }
 
@@ -747,33 +640,6 @@ pub fn run_watch(ctx: &Ctx, stop: &AtomicBool, mut on_pass: impl FnMut(&PassSumm
 }
 
 // ------------------------------------------------------------------------ settings
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ConfigView {
-    /// Keep syncing in the background while AuthManager's service runs.
-    pub background: bool,
-    /// Tell the user when sessions were copied into the account Claude has open.
-    pub notify: bool,
-    /// Accounts and organizations that appear later join the sync by themselves.
-    pub auto_join_new: bool,
-    /// `<account>` or `<account>/<org>` kept out of the sync.
-    pub exclude: Vec<String>,
-    /// Rolling snapshots kept (the first one is kept forever).
-    pub keep_snapshots: usize,
-    /// Days the trash keeps what a sync removed or replaced.
-    pub trash_days: f64,
-}
-
-fn config_view(cfg: &Config) -> ConfigView {
-    ConfigView {
-        background: cfg.background,
-        notify: cfg.notify,
-        auto_join_new: cfg.auto_join_new,
-        exclude: cfg.exclude.clone(),
-        keep_snapshots: cfg.keep_snapshots,
-        trash_days: cfg.trash_days,
-    }
-}
 
 /// A change to the settings: what is left out stays as it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -793,7 +659,7 @@ pub struct ConfigChange {
 
 /// Change the settings in the engine's `config.json`; the background sync picks them up on its
 /// next look.
-pub fn set_config(ctx: &Ctx, change: &ConfigChange) -> Result<ConfigView, Failure> {
+pub fn set_config(ctx: &Ctx, change: &ConfigChange) -> Result<(), Failure> {
     let mut cfg = Config::load(&ctx.paths)?;
     let before = cfg.clone();
     if let Some(on) = change.background {
@@ -823,27 +689,27 @@ pub fn set_config(ctx: &Ctx, change: &ConfigChange) -> Result<ConfigView, Failur
     if cfg != before || !ctx.paths.config_file().exists() {
         cfg.save(&ctx.paths)?;
     }
-    ctx.set_config(cfg.clone());
-    Ok(config_view(&cfg))
+    ctx.set_config(cfg);
+    Ok(())
 }
 
 /// Switch the background sync on or off (the service starts or stops [`run_watch`]).
-pub fn set_background(ctx: &Ctx, on: bool) -> Result<ConfigView, Failure> {
+pub fn set_background(ctx: &Ctx, on: bool) -> Result<(), Failure> {
     set_config(ctx, &ConfigChange { background: Some(on), ..ConfigChange::default() })
 }
 
 /// Remember whether desktop-only quota reads are on. The keychain key is not written.
-pub fn set_token_quota(ctx: &Ctx, on: bool) -> Result<ConfigView, Failure> {
+pub fn set_token_quota(ctx: &Ctx, on: bool) -> Result<(), Failure> {
     set_config(ctx, &ConfigChange { token_quota: Some(on), ..ConfigChange::default() })
 }
 
 /// Remember whether Claude Desktop Code tab seamless same-Team switching is on.
-pub fn set_code_relay(ctx: &Ctx, on: bool) -> Result<ConfigView, Failure> {
+pub fn set_code_relay(ctx: &Ctx, on: bool) -> Result<(), Failure> {
     set_config(ctx, &ConfigChange { code_relay: Some(on), ..ConfigChange::default() })
 }
 
 /// Remember whether optional Chrome claude.ai login sync is on.
-pub fn set_chrome_sync(ctx: &Ctx, on: bool) -> Result<ConfigView, Failure> {
+pub fn set_chrome_sync(ctx: &Ctx, on: bool) -> Result<(), Failure> {
     set_config(ctx, &ConfigChange { chrome_sync: Some(on), ..ConfigChange::default() })
 }
 
@@ -879,8 +745,6 @@ fn snapshot_infos(ctx: &Ctx, baseline: Option<&str>) -> Vec<SnapshotInfo> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Restored {
     pub snapshot: String,
-    /// The snapshot of how things were just before, to go back to.
-    pub pre_restore_snapshot: String,
 }
 
 /// Put every session list back as it was in snapshot `id` (Claude closed). The current ones go
@@ -890,8 +754,8 @@ pub fn restore_snapshot(ctx: &Ctx, id: &str) -> Result<Restored, Failure> {
         return Err(Failure::new(FailureReason::NoSuchSnapshot, format!("no such snapshot: {id}")));
     }
     claude_running(ctx)?;
-    let pre = snapshot::restore(ctx, id)?;
-    Ok(Restored { snapshot: id.to_string(), pre_restore_snapshot: pre })
+    snapshot::restore(ctx, id)?;
+    Ok(Restored { snapshot: id.to_string() })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -912,32 +776,14 @@ pub fn fix_symlinks(ctx: &Ctx) -> Result<SymlinksFixed, Failure> {
 
 // ------------------------------------------------------------------------ transcript retention
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RetentionLimit {
-    /// `desktopSessionCleanupPeriodDays` in the user's Claude Code settings.
-    DesktopSetting,
-    /// The organization's managed settings.
-    Organization,
-    /// A Claude Code before 2.1.248, which applies `cleanupPeriodDays` to every transcript.
-    OlderClaudeCode,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RetentionStatus {
     /// Days after which Claude Code deletes a Desktop session's transcript; none: never.
     pub desktop_days: Option<f64>,
-    pub limited_by: Option<RetentionLimit>,
-    /// `cleanupPeriodDays` in effect, for terminal sessions and other data.
-    pub cleanup_days: f64,
-    /// The newest Claude Code Claude Desktop has installed.
-    pub claude_code: Option<String>,
     /// Desktop sessions lose their transcripts within a year: worth a reminder.
     pub short: bool,
     /// [`keep_transcripts`] can lift the limit (not one the organization sets).
     pub can_keep: bool,
-    /// Keeping them sets `cleanupPeriodDays` to ten years (an older Claude Code).
-    pub keep_sets_ten_years: bool,
     /// [`undo_retention`] can put back what we changed.
     pub can_undo: bool,
 }
@@ -945,16 +791,8 @@ pub struct RetentionStatus {
 fn retention_status(r: &retention::Retention) -> RetentionStatus {
     RetentionStatus {
         desktop_days: r.desktop_days,
-        limited_by: r.limited_by.map(|l| match l {
-            Limit::DesktopSetting => RetentionLimit::DesktopSetting,
-            Limit::Organization => RetentionLimit::Organization,
-            Limit::OlderClaudeCode => RetentionLimit::OlderClaudeCode,
-        }),
-        cleanup_days: r.cleanup_days,
-        claude_code: r.claude_code.clone(),
         short: r.is_short(),
         can_keep: r.limited_by.is_some_and(|l| l != Limit::Organization),
-        keep_sets_ten_years: r.limited_by == Some(Limit::OlderClaudeCode),
         can_undo: r.undo.is_some(),
     }
 }
@@ -1151,8 +989,6 @@ pub struct SwitchProgress {
     pub adding: bool,
     /// The account the switch heads for (none when adding).
     pub target: Option<String>,
-    /// Stopping now changes nothing (Claude is being asked to quit).
-    pub can_stop: bool,
     /// Done: the account set aside (Claude was signed in to it) and the one Claude is signed in
     /// to now (none after adding).
     pub from: Option<String>,
@@ -1171,12 +1007,10 @@ pub struct SwitchProgress {
 
 impl SwitchProgress {
     fn at(stage: SwitchStage, adding: bool, target: Option<String>) -> SwitchProgress {
-        use SwitchStage as S;
         SwitchProgress {
             stage,
             adding,
             target,
-            can_stop: matches!(stage, S::WaitingForQuit | S::Confirming | S::AfterWork),
             from: None,
             to: None,
             launched: false,
@@ -1377,7 +1211,6 @@ mod tests {
         assert_eq!(ov.sync.headline.kind, HeadlineKind::InSync);
         let json = serde_json::to_string(&ov).unwrap();
         assert!(!json.contains("secret-token"));
-        assert!(json.contains("\"next_account\""));
     }
 
     #[test]

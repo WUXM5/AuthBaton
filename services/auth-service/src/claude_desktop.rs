@@ -225,7 +225,7 @@ impl Runtime {
         match command.action {
             "background" => {
                 let on = command.enabled.ok_or("缺少后台同步开关")?;
-                quick(api::set_background(&shared.ctx, on).map(drop))?;
+                quick(api::set_background(&shared.ctx, on))?;
                 self.watch_retry = None;
                 self.follow_background(&shared);
             }
@@ -234,7 +234,7 @@ impl Runtime {
                 if on {
                     confirmed(command.confirm)?;
                 }
-                quick(api::set_token_quota(&shared.ctx, on).map(drop))?;
+                quick(api::set_token_quota(&shared.ctx, on))?;
                 self.quota.set_enabled(on);
             }
             "token_quota_retry" => {
@@ -1394,7 +1394,6 @@ mod tests {
             stage,
             adding,
             target: None,
-            can_stop: false,
             from: None,
             to: None,
             launched,
