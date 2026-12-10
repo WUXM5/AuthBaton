@@ -62,7 +62,8 @@ struct AgMenuSwitchList: View {
 
     var body: some View {
         let order = status.relay.queue
-        let others = status.accounts.filter { !$0.current }.enumerated()
+        // As in Codex and Claude's lists, a source's account kept only for its cards cannot be switched to.
+        let others = status.accounts.filter { !$0.current && status.managed($0).external?.allowsSwitch != false }.enumerated()
             .sorted { (order.firstIndex(of: $0.element.id) ?? order.count + $0.offset) < (order.firstIndex(of: $1.element.id) ?? order.count + $1.offset) }
             .map(\.element)
         if !others.isEmpty {

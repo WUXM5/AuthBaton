@@ -4100,6 +4100,13 @@ extension NSWindow {
         for _ in 0..<10 where main.attachedSheet == nil { Driver.settle(0.2) }
         check.visible("退出登录", "移除桌面在用的号写明桌面会退出登录")
         for _ in 0..<3 where main.attachedSheet != nil { Driver.escape(main.attachedSheet!) }
+        print("  → 菜单栏")
+        main.orderOut(nil)
+        let panel = open(MenuBarPanel(openWindow: {}), size: NSSize(width: 306, height: 1000))
+        check.expect(Driver.visible("换Antigravity账号") && Driver.visible("vega@example.com"), "菜单栏列出可换上本机的外部号 vega")
+        check.expect(!Driver.visible("sol@example.com", wait: 0.4), "「可用重置卡」的 sol 换不上，菜单栏不列")
+        panel.orderOut(nil)
+        main.orderFrontRegardless()
     }
     section(69, "用量页（12-09）：范围「全部」不带起点、按月画；点账号行只看这个账号；按模型里没价格的「补价格」打开价格表，填了点完成才发 pricing_update") {
         main.setContentSize(NSSize(width: 1020, height: 1300))
