@@ -154,12 +154,6 @@ struct PageHeader<Trailing: View>: View {
     }
 }
 
-extension PageHeader where Trailing == EmptyView {
-    init(title: String, subtitle: Text? = nil, provider: String? = nil) {
-        self.init(title: title, subtitle: subtitle, provider: provider) { EmptyView() }
-    }
-}
-
 // Every page: a header, then its content in the page column.
 struct PageScaffold<Trailing: View, Content: View>: View {
     let title: String
