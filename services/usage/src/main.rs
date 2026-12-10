@@ -132,11 +132,6 @@ fn query(db: &Database, request: Value) -> Result<Value, AppError> {
             }))
         }
         "summary" => to_value(serde_json::to_value(db.get_usage_summary(start, end, app, account, model)?)),
-        "summary_by_app" => to_value(serde_json::to_value(db.get_usage_summary_by_app(start, end, account, model)?)),
-        "trends" => to_value(serde_json::to_value(db.get_daily_trends(start, end, app, account, model)?)),
-        "first_date" => to_value(serde_json::to_value(db.get_first_usage_date(app, account, model)?)),
-        "accounts" => to_value(serde_json::to_value(db.get_provider_stats(start, end, app, account, model)?)),
-        "models" => to_value(serde_json::to_value(db.get_model_stats(start, end, app, account, model)?)),
         "logs" => {
             let filters = LogFilters {
                 app_type: scope.app.clone(),
@@ -150,11 +145,6 @@ fn query(db: &Database, request: Value) -> Result<Value, AppError> {
             let page_size = field("pageSize").as_u64().unwrap_or(50).clamp(1, 500) as u32;
             to_value(serde_json::to_value(db.get_request_logs(&filters, page, page_size)?))
         }
-        "detail" => {
-            let id = field("requestId");
-            let id = id.as_str().ok_or_else(|| AppError::InvalidInput("missing requestId".into()))?;
-            to_value(serde_json::to_value(db.get_request_detail(id)?))
-        }
         "pricing" => Ok(json!({
             "models": model_pricing::list_model_pricing(db)?,
             "syncedAt": usage::authbaton::prices_synced(db)?,
@@ -164,13 +154,6 @@ fn query(db: &Database, request: Value) -> Result<Value, AppError> {
                 .map_err(|e| AppError::InvalidInput(format!("entry: {e}")))?;
             to_value(serde_json::to_value(model_pricing::update_model_pricing(db, entry)?))
         }
-        "pricing_delete" => {
-            let id = field("modelId");
-            let id = id.as_str().ok_or_else(|| AppError::InvalidInput("missing modelId".into()))?;
-            model_pricing::delete_model_pricing(db, id)?;
-            Ok(Value::Null)
-        }
-        "last_sync" => to_value(serde_json::to_value(usage::authbaton::last_sync(db)?)),
         other => Err(AppError::InvalidInput(format!("unknown op {other}"))),
     }
 }
