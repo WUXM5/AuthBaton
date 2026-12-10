@@ -4142,6 +4142,7 @@ extension NSWindow {
         main.orderOut(nil)
         let panel = open(MenuBarPanel(openWindow: {}), size: NSSize(width: 306, height: 1000))
         check.expect(Driver.visible("换Antigravity账号") && Driver.visible("vega@example.com"), "菜单栏列出可换上本机的外部号 vega")
+        check.expect(Driver.visible("lab-center"), "和 Codex / Claude 的一样，外部号名字下面带来源签")
         check.expect(!Driver.visible("sol@example.com", wait: 0.4), "「可用重置卡」的 sol 换不上，菜单栏不列")
         panel.orderOut(nil)
         main.orderFrontRegardless()

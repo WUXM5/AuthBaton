@@ -124,18 +124,21 @@ struct MenuBarPanel: View {
                     ringCard(provider, current: directory.current(provider), shown: count > 1 && provider == shown, size: count > 2 ? 50 : 65)
                 }
                 if let antigravity {
-                    AgMenuRing(status: antigravity, shown: count > 1 && shown == "antigravity", size: count > 2 ? 50 : 65, openWindow: openWindow)
+                    ringCard("antigravity", current: antigravity.currentAccount.map { antigravity.managed($0) },
+                             shown: count > 1 && shown == "antigravity", size: count > 2 ? 50 : 65)
                 }
             }
         }
     }
 
-    // shown: the tool whose number the menu bar carries, ringed and tagged.
+    // shown: the tool whose number the menu bar carries, ringed and tagged. Antigravity's (v0.43) is its account as the
+    // shared views read one; its long name gets the room a small card can spare, and it carries no cloud mark here.
     private func ringCard(_ provider: String, current: ManagedAccount?, shown: Bool, size: CGFloat = 65) -> some View {
         let windows = Array((current?.primaryWindows ?? []).prefix(2))
         let compact = size < 60
+        let antigravity = provider == "antigravity" ? directory?.antigravity : nil
         return Button {
-            AppNavigation.shared.show(provider == "codex" ? .codex : .claude)
+            AppNavigation.shared.show(provider == "codex" ? .codex : antigravity != nil ? .antigravity : .claude)
             openWindow()
         } label: {
             VStack(spacing: 0) {
@@ -143,22 +146,25 @@ struct MenuBarPanel: View {
                     Icon(.provider(provider), size: 12)
                     Text(compact && provider == "claude" ? "Claude" : GlyphTile.name(provider))
                         .font(.system(size: compact ? 10 : 11, weight: .semibold)).foregroundStyle(Palette.ink2).lineLimit(1)
+                        .minimumScaleFactor(antigravity != nil ? 0.8 : 1)
                     Spacer(minLength: 0)
                     if shown && !compact { Pill("菜单栏", style: .brand, small: true).fixedSize().help("菜单栏显示的是它；右键菜单栏图标可以改") }
                 }
                 Ring(values: windows.map(\.remaining), size: size).padding(.top, 7)
                 HStack(spacing: 5) {
                     if let current { Seal(current.displayName, style: current.external != nil ? .external : .inUse, size: 15) }
-                    Text(accountName: current?.displayName ?? "没有在用的账号").font(.system(size: 11, weight: .semibold)).lineLimit(1)
-                    if let current { CloudBadge(account: current, size: 10) }
+                    Text(accountName: current?.displayName ?? (antigravity?.unknownLogin != nil ? "没存的登录" : "没有在用的账号"))
+                        .font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                    if let current, antigravity == nil { CloudBadge(account: current, size: 10) }
                 }
                 .padding(.top, 7)
                 // An external source's account: its source under the name.
                 if let external = current?.external { ExternalTag(text: external.name, trouble: external.trouble).padding(.top, 3) }
-                Text(caption(current, windows)).font(.system(size: 10)).foregroundStyle(Palette.ink3).monospacedDigit().lineLimit(1)
+                Text(antigravity?.ringCaption(compact: compact) ?? caption(current, windows))
+                    .font(.system(size: 10)).foregroundStyle(Palette.ink3).monospacedDigit().lineLimit(1)
                     .padding(.top, 2)
             }
-            .padding(10)
+            .padding(antigravity != nil && compact ? 8 : 10)
             .frame(maxWidth: .infinity)
             .loopCard(radius: 14)
             .overlay { if shown { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.brand.opacity(0.55), lineWidth: 1.2) } }
@@ -566,7 +572,9 @@ struct MenuBarPanel: View {
 }
 
 // An account that can take over: its seal, name and lowest remaining; a click opens the confirmation below it.
-private struct SwitchRow: View {
+// Antigravity's (v0.43) is its account as the shared views read one. Its rows keep their own words: a login Google
+// refuses is all they flag, and they carry no cloud mark.
+struct SwitchRow: View {
     let account: ManagedAccount
     let open: Bool
     // Where the rules take Claude Code next.
@@ -575,18 +583,21 @@ private struct SwitchRow: View {
     @State private var hovering = false
 
     var body: some View {
+        let antigravity = account.provider == "antigravity"
+        let refused = antigravity && account.state == "reauth"
+        let meaning = antigravity ? "在用的号见底后换到这个号" : PointerRank.meaning
         Button(action: action) {
             HStack(spacing: 9) {
-                Seal(account.displayName, style: account.external != nil ? .external : .standby, size: 19)
+                Seal(account.displayName, style: refused ? .out : account.external != nil ? .external : .standby, size: 19)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 9) {
                         Text(accountName: account.displayName).font(.system(size: 12)).lineLimit(1)
-                        CloudBadge(account: account, size: 11)
+                        if !antigravity { CloudBadge(account: account, size: 11) }
                     }
                     // An external source's account: its source under the name.
                     if let external = account.external { ExternalTag(text: external.name, trouble: external.trouble) }
                 }
-                if next { PointerMark().fill(Palette.brand).frame(width: 6, height: 7.5).help(PointerRank.meaning) }
+                if next { PointerMark().fill(Palette.brand).frame(width: 6, height: 7.5).help(meaning) }
                 if account.needsAction { Circle().fill(Palette.attentionDot).frame(width: 5, height: 5) }
                 Spacer(minLength: 3.5)
                 if let lowest = account.lowestPrimary {
@@ -594,7 +605,8 @@ private struct SwitchRow: View {
                     Text("\(lowest)%").font(.system(size: 11)).foregroundStyle(Palette.ink2).monospacedDigit()
                         .lineLimit(1).frame(width: 34, alignment: .trailing)
                 } else {
-                    Text(account.quotaCaption ?? "—").font(.system(size: 10)).foregroundStyle(Palette.ink3).lineLimit(1)
+                    Text(antigravity ? (refused ? "要重新登录" : "—") : account.quotaCaption ?? "—")
+                        .font(.system(size: 10)).foregroundStyle(Palette.ink3).lineLimit(1)
                 }
             }
             .padding(.horizontal, 7).padding(.vertical, account.external != nil ? 5 : 0)
@@ -604,7 +616,7 @@ private struct SwitchRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .accessibilityLabel("换上 \(account.displayName)" + (account.lowestPrimary.map { "，剩余 \($0)%" } ?? "") + (next ? "，\(PointerRank.meaning)" : ""))
+        .accessibilityLabel("换上 \(account.displayName)" + (account.lowestPrimary.map { "，剩余 \($0)%" } ?? "") + (next ? "，\(meaning)" : ""))
     }
 }
 
