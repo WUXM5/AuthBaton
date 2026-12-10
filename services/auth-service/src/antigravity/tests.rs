@@ -23,6 +23,8 @@ struct Fake {
     login_as: Mutex<Option<Value>>,
     cancelled: AtomicBool,
     claim_failures: Mutex<u32>,
+    /// No private server starts.
+    isolate_down: AtomicBool,
 }
 
 struct FakeSystem(Arc<Fake>);
@@ -228,6 +230,9 @@ impl System for FakeSystem {
         self.0.call(at.port, method, body)
     }
     fn isolate(&self, credential: Option<&Value>) -> Result<Box<dyn Isolated>> {
+        if self.0.isolate_down.load(Ordering::Acquire) {
+            return Err("无法启动 Antigravity 语言服务");
+        }
         let port = 100 + self.0.next_port.fetch_add(1, Ordering::AcqRel);
         self.0
             .files
@@ -792,6 +797,73 @@ fn the_relay_uses_a_card_first_once_and_with_one_request_id_across_retries() {
     assert_eq!(row["latch"], Value::Null);
     assert_eq!(row["quota"]["groups"][0]["windows"][0]["remaining"], 100.0);
     assert_eq!(snapshot["records"][0]["kind"], "reset");
+}
+
+/// nova, alone in the relay and only ever reset, at its line with one card.
+fn low_with_a_card(lab: &mut Lab) -> String {
+    let (nova, _) = lab.two_accounts();
+    lab.rule(&nova, true, Order::ResetOnly, 5);
+    lab.relay(true);
+    let card = json!([{"resetId":"r-1","displayLabel":"Weekly reset","remainingCount":1,"claimable":true}]);
+    lab.set_quota(
+        "nova@example.com",
+        quota(0.02, Some("2026-12-07T16:00:00Z"), 0.5, card),
+    );
+    nova
+}
+
+fn latch(lab: &Lab, id: &str, now: u64) -> Value {
+    let snapshot = lab.snapshot(now);
+    let accounts = snapshot["accounts"].as_array().unwrap();
+    accounts.iter().find(|a| a["id"] == id).unwrap()["latch"].clone()
+}
+
+#[test]
+fn a_reset_that_never_went_out_spends_nothing_and_is_asked_for_again() {
+    let mut lab = Lab::new();
+    let nova = low_with_a_card(&mut lab);
+    // No private server starts: the request cannot go out.
+    lab.fake.isolate_down.store(true, Ordering::Release);
+    lab.command("refresh", Some(&nova), false).unwrap();
+    let mut at = NOW + 60;
+    lab.settle(at);
+    assert!(lab.fake.methods(None, "ClaimBankedQuotaReset").is_empty());
+    assert_eq!(latch(&lab, &nova, at), Value::Null, "the card is not spent");
+    assert!(
+        store::load(&lab.root).unwrap().claims.is_empty(),
+        "no outcome to wait for"
+    );
+    // However often that happens, the card is used once the request can go out.
+    for _ in 0..CLAIM_ATTEMPTS {
+        at += QUOTA_RETRY;
+        lab.settle(at);
+    }
+    assert!(lab.fake.methods(None, "ClaimBankedQuotaReset").is_empty());
+    lab.fake.isolate_down.store(false, Ordering::Release);
+    at += QUOTA_RETRY;
+    lab.settle(at);
+    assert_eq!(lab.fake.methods(None, "ClaimBankedQuotaReset").len(), 1);
+    assert_eq!(latch(&lab, &nova, at), Value::Null, "back above the line");
+}
+
+#[test]
+fn a_reset_whose_outcome_stays_unknown_is_the_episode_s_one() {
+    let mut lab = Lab::new();
+    let nova = low_with_a_card(&mut lab);
+    *lab.fake.claim_failures.lock().unwrap() = u32::from(CLAIM_ATTEMPTS);
+    lab.command("refresh", Some(&nova), false).unwrap();
+    let mut at = NOW + 60;
+    lab.settle(at);
+    for _ in 0..CLAIM_ATTEMPTS + 1 {
+        at += QUOTA_RETRY;
+        lab.settle(at);
+    }
+    // Sent with one request ID until given up; it may have gone through, so no other card follows.
+    let sends = lab.fake.methods(None, "ClaimBankedQuotaReset");
+    assert_eq!(sends.len(), usize::from(CLAIM_ATTEMPTS));
+    assert!(sends.iter().all(|s| s["requestId"] == sends[0]["requestId"]));
+    assert!(store::load(&lab.root).unwrap().claims.is_empty());
+    assert_eq!(latch(&lab, &nova, at), "reset");
 }
 
 #[test]

@@ -4,7 +4,7 @@
 //! model groups (Gemini; Claude and GPT). The relay goes by Gemini alone, the plan's own models
 //! (12-08): the other groups are shown and never make an account low, pick a target or move the
 //! queue.
-use super::store::{Account, Latch, Rule};
+use super::store::{Account, Rule};
 use super::summary::Summary;
 use crate::auto_order::{self, Input, Pace, Rates};
 use crate::automation::{Action, decide};
@@ -133,19 +133,10 @@ pub fn queue(
         .collect()
 }
 
-/// After a switch away the old account keeps `Switched`; after a reset, `Reset`.
-pub fn latch_after(action: &Action) -> Option<Latch> {
-    match action {
-        Action::Reset(_) => Some(Latch::Reset),
-        Action::Switch(_) => Some(Latch::Switched),
-        Action::None => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::antigravity::store::Warmup;
+    use crate::antigravity::store::{Latch, Warmup};
     use crate::antigravity::summary::{self, Banked, Group, Span, Window};
     use crate::automation::Order;
 

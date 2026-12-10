@@ -870,8 +870,7 @@ fn plan(shared: &Shared, now: u64, habits: impl FnOnce() -> Habits) -> Option<Jo
         }
     }
     if state.relay.enabled && !look.agy && now >= live.relay_after {
-        if let Some(job) = relay_job(&mut state, live, &look, now) {
-            save(shared, &state, live);
+        if let Some(job) = relay_job(&state, live, &look, now) {
             return Some(job);
         }
         // 可用重置卡: only the person spends its cards.
@@ -1012,7 +1011,7 @@ fn candidates<'a>(state: &'a State, live: &'a Live, queue: &[String]) -> Vec<rel
         .collect()
 }
 
-fn relay_job(state: &mut State, live: &Live, look: &Look, now: u64) -> Option<Job> {
+fn relay_job(state: &State, live: &Live, look: &Look, now: u64) -> Option<Job> {
     let Signed::Known(id) = &look.signed else {
         return None;
     };
@@ -1032,14 +1031,11 @@ fn relay_job(state: &mut State, live: &Live, look: &Look, now: u64) -> Option<Jo
         )
     };
     match action {
-        Action::Reset(card) => {
-            state.account_mut(id).ok()?.latch = relay::latch_after(&Action::Reset(card.clone()));
-            Some(Job::Claim {
-                account: id.clone(),
-                reset: card,
-                trigger: "relay".into(),
-            })
-        }
+        Action::Reset(card) => Some(Job::Claim {
+            account: id.clone(),
+            reset: card,
+            trigger: "relay".into(),
+        }),
         Action::Switch(to) => Some(Job::Switch { to, by: By::Auto }),
         Action::None => None,
     }
@@ -1792,10 +1788,12 @@ fn claim(shared: &Shared, account: &str, reset: &str, trigger: &str, now: u64) -
             }
         }
     };
-    let sent = (|| {
+    let mut sent = false;
+    let outcome = (|| {
         let (email, given) = credential(shared, account)?;
         let mut server = system.isolate(Some(&given))?;
         take(system, &mut *server, &email, &given)?;
+        sent = true;
         let reply = system.call(
             &server.endpoint(),
             "ClaimBankedQuotaReset",
@@ -1807,7 +1805,14 @@ fn claim(shared: &Shared, account: &str, reset: &str, trigger: &str, now: u64) -
     })();
     let mut state = shared.state.lock().unwrap();
     let mut live = shared.live.lock().unwrap();
-    let result = match sent {
+    // The relay's one reset of a low episode is one that went out, whatever came of it.
+    if sent
+        && trigger == "relay"
+        && let Ok(a) = state.account_mut(account)
+    {
+        a.latch = Some(Latch::Reset);
+    }
+    let result = match outcome {
         Ok(reply) => {
             state
                 .claims
@@ -1846,16 +1851,21 @@ fn claim(shared: &Shared, account: &str, reset: &str, trigger: &str, now: u64) -
     {
         a.needs_login = true;
     }
-    if let Some(entry) = state
-        .claims
-        .iter_mut()
-        .find(|c| c.account == account && c.reset_id == reset)
-    {
+    let mine = |c: &Claim| c.account == account && c.reset_id == reset;
+    if !sent && state.claims.iter().any(|c| mine(c) && c.attempts == 0) {
+        // It never went out: no outcome to wait for and no card spent. The rule that asked for it
+        // looks again after a while.
+        state.claims.retain(|c| !mine(c));
+        if trigger == "expiring" {
+            live.tried.remove(reset);
+        }
+        if trigger != "person" {
+            live.relay_after = now + QUOTA_RETRY;
+        }
+    } else if let Some(entry) = state.claims.iter_mut().find(|c| mine(c)) {
         entry.attempts += 1;
         if entry.attempts >= CLAIM_ATTEMPTS {
-            state
-                .claims
-                .retain(|c| !(c.account == account && c.reset_id == reset));
+            state.claims.retain(|c| !mine(c));
         }
     }
     live.claim_after = now + QUOTA_RETRY;
