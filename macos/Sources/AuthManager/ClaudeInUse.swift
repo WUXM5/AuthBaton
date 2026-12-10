@@ -117,7 +117,7 @@ struct ClaudeStage: View {
     private var spare: ClaudeEntry? {
         entries.filter { candidate in
             guard let account = candidate.cli, !candidate.inCode, directory.rule(for: account.id)?.participate != true,
-                  directory.primaryAction(for: account) == .switchTo, account.weekSpent == nil else { return false }
+                  directory.primaryAction(for: account) == .switchTo else { return false }
             return (account.lowestPrimary ?? 0) > 0
         }
         .max { ($0.cli?.lowestPrimary ?? 0) < ($1.cli?.lowestPrimary ?? 0) }

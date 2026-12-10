@@ -172,7 +172,7 @@ struct ClaudeHomePage: View {
                 // source looks after everything about it.
                 let own = entries.filter { $0.cli?.hasPage != false }
                 if let detail = nav.claudeDetail, let entry = ClaudeEntry.find(detail, in: own) {
-                    ClaudeAccountPage(entry: entry, entries: own, use: use, directory: directory, open: { present($0, directory) },
+                    ClaudeAccountPage(entry: entry, entries: own, use: use, directory: directory, open: present,
                                       switchTo: { perform($0, $1, directory: directory, use: use) })
                 } else {
                     overview(directory, use: use, entries: entries)
@@ -210,7 +210,7 @@ struct ClaudeHomePage: View {
     private var scope: SwitchScope { SwitchScope.remembered(scopeSetting, service.directory) }
 
     // Sheets from cards, rows and the desktop's bar.
-    private func present(_ item: ClaudeSheet, _ directory: AccountDirectory) {
+    private func present(_ item: ClaudeSheet) {
         sheet = item
     }
 
@@ -363,7 +363,6 @@ struct ClaudeHomePage: View {
     // In use on top, the relay queue below, the accounts outside it in a drawer at the bottom.
     @ViewBuilder private func layers(_ directory: AccountDirectory, use: ClaudeUse, entries: [ClaudeEntry]) -> some View {
         let sides = ClaudeUse.sides(use, directory)
-        let present = { (item: ClaudeSheet) in self.present(item, directory) }
         let switchTo = { (entry: ClaudeEntry, scope: SwitchScope?) in perform(entry, scope, directory: directory, use: use) }
         // Claude 桌面's chat / work stays on one account while Code relays: it is a bar of its own, not a slot (11-25).
         if sides.desk && sides.code, let status = directory.claudeDesktop {
