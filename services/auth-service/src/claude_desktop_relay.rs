@@ -1693,27 +1693,7 @@ mod tests {
     #[test]
     fn without_fallbacks_a_429_gets_no_other_account_and_nothing_switches() {
         let dir = temp_dir("no-fallback");
-        let ctx = BrokerContext {
-            state: RwLock::new(SharedState {
-                enabled: true,
-                install_state: InstallState::Installed,
-                desktop_org_uuid: Some("org-same".into()),
-                active: Some(RelayAccount {
-                    id: "acct-a".into(),
-                    label: "主号 A".into(),
-                    account_uuid: "uuid-a".into(),
-                    org_uuid: "org-same".into(),
-                    access_token: "synthetic-secret-a".into(),
-                }),
-                ..SharedState::default()
-            }),
-            events: Mutex::new(VecDeque::new()),
-            relayed_count: AtomicU64::new(0),
-            active_conns: AtomicUsize::new(0),
-            waiting: AtomicUsize::new(0),
-            log_path: dir.join("relay.log"),
-            log_lock: Mutex::new(()),
-        };
+        let ctx = relay_ctx(&dir, vec![]);
         let lease = exchange(&ctx, "/v1/lease", &json!({"exclude": []}));
         assert_eq!(lease["id"], "acct-a");
         assert_eq!(lease["has_fallback"], false);
