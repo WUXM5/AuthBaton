@@ -344,17 +344,7 @@ struct ClaudeHomePage: View {
             Button { useSetting = "auto" } label: {
                 if ClaudeUse(rawValue: useSetting) == nil { Label("按这台 Mac 自动判断", systemImage: "checkmark") } else { Text("按这台 Mac 自动判断") }
             }
-        } label: {
-            HStack(spacing: 5) {
-                Text(use.title)
-                Icon(.chevronDown, size: 9, color: Palette.ink3, weight: 2.4)
-            }
-            .font(.system(size: 12)).foregroundStyle(Palette.ink2)
-            .padding(.horizontal, 11).frame(height: 27)
-            .background(Capsule().fill(Palette.card))
-            .overlay(Capsule().strokeBorder(Palette.ring, lineWidth: 1))
-            .contentShape(Capsule())
-        }
+        } label: { UseMenuLabel(title: use.title) }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .help("只用一边时，页面只显示那一边；两边都用时，换上可以一起换或只换一边")
         .accessibilityLabel("使用方式：\(use.menuTitle)")
@@ -416,6 +406,11 @@ struct ClaudeHomePage: View {
             Icon(.plus, size: 12, color: .white, weight: 2)
             Text("添加账号")
         }
+        // A menu's label does not take a button style: the primary pill, drawn by hand.
+        let menuLabel = label.font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+            .padding(.horizontal, 12).frame(height: 27)
+            .background(Capsule().fill(Palette.solid))
+            .contentShape(Capsule())
         switch use {
         case .code:
             Button { sheet = .account(.login(provider: "claude", accountID: nil)) } label: { label }
@@ -425,12 +420,7 @@ struct ClaudeHomePage: View {
                 Menu {
                     Button("添加 Code 模式账号（无感换号 / CLI 共用）…") { sheet = .account(.login(provider: "claude", accountID: nil)) }.disabled(codeLocked)
                     Button("在 Claude 桌面登录新账号（Chat / Cowork）…") { sheet = .desktop(.add) }.disabled(deskLocked)
-                } label: {
-                    label.font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                        .padding(.horizontal, 12).frame(height: 27)
-                        .background(Capsule().fill(Palette.solid))
-                        .contentShape(Capsule())
-                }
+                } label: { menuLabel }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             } else {
                 Button { sheet = .desktop(.add) } label: { label }
@@ -441,12 +431,7 @@ struct ClaudeHomePage: View {
             Menu {
                 Button("登录到 AuthBaton（Code 模式 / CLI 共用）…") { sheet = .account(.login(provider: "claude", accountID: nil)) }.disabled(codeLocked)
                 Button("在 Claude 桌面登录新账号…") { sheet = .desktop(.add) }.disabled(deskLocked)
-            } label: {
-                label.font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 12).frame(height: 27)
-                    .background(Capsule().fill(Palette.solid))
-                    .contentShape(Capsule())
-            }
+            } label: { menuLabel }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         }
     }
