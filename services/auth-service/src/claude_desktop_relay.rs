@@ -30,7 +30,6 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -1101,17 +1100,6 @@ fn accept_loop(listener: UnixListener, ctx: Arc<BrokerContext>, stop: Arc<Atomic
     }
 }
 
-fn same_user(stream: &UnixStream) -> io::Result<()> {
-    let (mut uid, mut gid) = (0, 0);
-    // SAFETY: getpeereid only writes the two out-parameters for this connected socket.
-    if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0
-        || uid != unsafe { libc::geteuid() }
-    {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(())
-}
-
 /// The Mod also names the request's `model`, which nothing here reads.
 #[derive(Deserialize, Default)]
 struct LeaseRequest {
@@ -1176,7 +1164,7 @@ fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    same_user(&stream)?;
+    crate::platform::same_user(&stream)?;
 
     let (status, payload) = match read_request(&mut stream) {
         Ok((Route::Lease, body)) => {

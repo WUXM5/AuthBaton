@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -184,7 +183,7 @@ fn serve(stream: &mut UnixStream, handler: &mut impl Handler) -> io::Result<Opti
     // An accepted socket inherits the listener's non-blocking flag on macOS.
     stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(Duration::from_millis(400)))?;
-    same_user(stream)?;
+    crate::platform::same_user(stream)?;
     let request = Deadline {
         stream,
         until: Instant::now() + Duration::from_secs(1),
@@ -279,17 +278,6 @@ fn read_request(stream: impl Read) -> Result<(Route, Vec<u8>), &'static str> {
     let mut body = vec![0; length];
     reader.read_exact(&mut body).map_err(|_| BAD)?;
     Ok((route, body))
-}
-
-fn same_user(stream: &UnixStream) -> io::Result<()> {
-    let (mut uid, mut gid) = (0, 0);
-    // SAFETY: getpeereid only writes the two out-parameters for this connected socket.
-    if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0
-        || uid != unsafe { libc::geteuid() }
-    {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(())
 }
 
 #[cfg(test)]

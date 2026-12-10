@@ -23,7 +23,6 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -746,7 +745,7 @@ fn accept_loop(listener: UnixListener, ctx: Arc<Context>) {
                 if ctx.stop.load(Ordering::Acquire) {
                     break;
                 }
-                if !same_uid(&stream) {
+                if crate::platform::same_user(&stream).is_err() {
                     continue;
                 }
                 let _ = stream.set_nonblocking(false);
@@ -1159,14 +1158,6 @@ fn bind_private_socket(path: &Path) -> io::Result<UnixListener> {
     let listener = crate::platform::bind_socket(path)?;
     listener.set_nonblocking(true)?;
     Ok(listener)
-}
-
-fn same_uid(stream: &UnixStream) -> bool {
-    let mut uid: libc::uid_t = 0;
-    let mut gid: libc::gid_t = 0;
-    // SAFETY: valid open unix domain socket fd and valid out pointers.
-    let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
-    rc == 0 && uid == unsafe { libc::geteuid() }
 }
 
 fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
