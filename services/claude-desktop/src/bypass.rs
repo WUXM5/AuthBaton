@@ -67,8 +67,6 @@ fn turn_on(ctx: &Ctx, account: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::paths::Paths;
-    use crate::{Config, FakeDesktop, LogSink};
     use std::fs;
 
     const ADA: &str = "5a1d3c07-8f2e-4b6a-9c1d-2e3f4a5b6c7d";
@@ -76,13 +74,11 @@ mod tests {
 
     fn mac(settings: Option<&str>) -> (crate::testing::TempDir, Ctx) {
         let tmp = crate::testing::tempdir().unwrap();
-        let paths = Paths::new(tmp.path().join("Claude"), tmp.path().join("state"));
-        fs::create_dir_all(&paths.user_data).unwrap();
+        let ctx = crate::testing::ctx(&tmp, false);
         if let Some(text) = settings {
-            fs::write(paths.desktop_settings(), text).unwrap();
+            fs::write(ctx.paths.desktop_settings(), text).unwrap();
         }
-        let fake = FakeDesktop { running: Some(false), active: None };
-        (tmp, Ctx::new(paths, Config::default(), fake, LogSink::Silent))
+        (tmp, ctx)
     }
 
     fn settings(gate: &str) -> String {

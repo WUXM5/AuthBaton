@@ -71,11 +71,27 @@ pub use paths::Paths;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Temporary folders for unit tests (cc-same used the tempfile crate).
+/// Temporary folders for unit tests (cc-same used the tempfile crate), and the engine over one.
 #[cfg(test)]
 pub(crate) mod testing {
+    use crate::{Config, Ctx, FakeDesktop, LogSink, Paths};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// The engine with every location inside `tmp`, none of them this Mac's real ones, and a
+    /// stand-in for Claude that is `running` or not.
+    pub fn ctx(tmp: &TempDir, running: bool) -> Ctx {
+        let root = tmp.path();
+        let mut paths = Paths::new(root.join("Claude"), root.join("state"));
+        paths.claude_json = root.join(".claude.json");
+        paths.claude_settings = root.join(".claude/settings.json");
+        paths.managed_settings = root.join("managed");
+        paths.projects = vec![root.join(".claude/projects")];
+        paths.desktop_logs = root.join("Logs");
+        std::fs::create_dir_all(&paths.user_data).unwrap();
+        std::fs::create_dir_all(&paths.desktop_logs).unwrap();
+        Ctx::new(paths, Config::default(), FakeDesktop { running: Some(running), active: None }, LogSink::Silent)
+    }
 
     pub struct TempDir(PathBuf);
 

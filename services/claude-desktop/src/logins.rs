@@ -488,7 +488,6 @@ pub fn recover(paths: &Paths) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Config, FakeDesktop, LogSink};
     use std::sync::Arc;
 
     const ADA: &str = "5a1d3c07-8f2e-4b6a-9c1d-2e3f4a5b6c7d";
@@ -503,15 +502,7 @@ mod tests {
         /// Claude's data folder signed in to `account`, with every piece marked by its owner.
         fn new(account: &str) -> Mac {
             let tmp = crate::testing::tempdir().unwrap();
-            let mut paths = Paths::new(tmp.path().join("Claude"), tmp.path().join("state"));
-            // Never the real ones.
-            paths.claude_json = tmp.path().join(".claude.json");
-            paths.claude_settings = tmp.path().join(".claude/settings.json");
-            paths.projects = vec![tmp.path().join(".claude/projects")];
-            paths.desktop_logs = tmp.path().join("Logs");
-            fs::create_dir_all(&paths.user_data).unwrap();
-            let fake = FakeDesktop { running: Some(false), active: None };
-            let ctx = Arc::new(Ctx::new(paths, Config::default(), fake, LogSink::Silent));
+            let ctx = Arc::new(crate::testing::ctx(&tmp, false));
             let mac = Mac { _tmp: tmp, ctx };
             mac.sign_in(account);
             fs::write(mac.data().join("bridge-state.json"), "{}").unwrap();

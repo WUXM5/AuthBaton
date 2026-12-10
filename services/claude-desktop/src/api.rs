@@ -1174,7 +1174,6 @@ pub fn recover(ctx: &Ctx) -> Recovery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Config, FakeDesktop, LogSink};
     use std::fs;
 
     const ADA: &str = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -1182,22 +1181,10 @@ mod tests {
     const ADA_ORG: &str = "0a0a0a0a-0000-4000-8000-000000000001";
     const BOB_ORG: &str = "0b0b0b0b-0000-4000-8000-000000000002";
 
-    fn ctx(tmp: &crate::testing::TempDir) -> Ctx {
-        let mut paths = Paths::new(tmp.path().join("Claude"), tmp.path().join("state"));
-        paths.claude_json = tmp.path().join(".claude.json");
-        paths.claude_settings = tmp.path().join(".claude/settings.json");
-        paths.managed_settings = tmp.path().join("managed");
-        paths.projects = vec![tmp.path().join(".claude/projects")];
-        paths.desktop_logs = tmp.path().join("Logs");
-        fs::create_dir_all(&paths.user_data).unwrap();
-        let fake = FakeDesktop { running: Some(false), active: None };
-        Ctx::new(paths, Config::default(), fake, LogSink::Silent)
-    }
-
     #[test]
     fn the_overview_reads_two_accounts_without_credentials() {
         let tmp = crate::testing::tempdir().unwrap();
-        let ctx = ctx(&tmp);
+        let ctx = crate::testing::ctx(&tmp, false);
         let sessions = ctx.paths.surface_root(Surface::Code);
         fs::create_dir_all(sessions.join(ADA).join(ADA_ORG)).unwrap();
         fs::create_dir_all(sessions.join(BOB).join(BOB_ORG)).unwrap();
@@ -1216,7 +1203,7 @@ mod tests {
     #[test]
     fn names_resolve_to_accounts_or_say_why_not() {
         let tmp = crate::testing::tempdir().unwrap();
-        let ctx = ctx(&tmp);
+        let ctx = crate::testing::ctx(&tmp, false);
         let sessions = ctx.paths.surface_root(Surface::Code);
         fs::create_dir_all(sessions.join(BOB).join(BOB_ORG)).unwrap();
         fs::write(ctx.paths.desktop_config(), serde_json::json!({ "lastKnownAccountUuid": ADA }).to_string()).unwrap();

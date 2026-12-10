@@ -982,11 +982,7 @@ mod tests {
     impl Logs {
         fn new(running: bool) -> Logs {
             let dir = crate::testing::tempdir().unwrap();
-            let mut paths = crate::paths::Paths::new(dir.path().join("Claude"), dir.path().join("state"));
-            paths.desktop_logs = dir.path().join("Logs");
-            fs::create_dir_all(&paths.desktop_logs).unwrap();
-            let fake = crate::ctx::FakeDesktop { running: Some(running), active: None };
-            let ctx = Ctx::new(paths, crate::config::Config::default(), fake, crate::ctx::LogSink::Silent);
+            let ctx = crate::testing::ctx(&dir, running);
             Logs { _dir: dir, ctx }
         }
 
