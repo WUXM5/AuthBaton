@@ -345,11 +345,11 @@ extension AntigravityStatus {
     }
 
     // This snapshot as the relay's shared views read a tool (CodexStage, CodexRelayDeck, CodexDrawer): its accounts,
-    // and their rules in the order the relay goes through them now, then the accounts that sit out. Its switch, its
-    // order and its next account stay in `antigravity`, where AccountDirectory's relay readings look for them.
+    // and their rules in the order the person left them, as Codex and Claude's are saved. Its switch, the order the
+    // relay goes through them now and its next account stay in `antigravity`, where AccountDirectory's relay readings
+    // look for them.
     var directory: AccountDirectory {
-        let order = relay.queue + accounts.map(\.id).filter { !relay.queue.contains($0) }
-        let rules = order.compactMap { account($0) }.map {
+        let rules = accounts.map {
             CodexStrategyConfig.Rule(id: $0.id, order: $0.rule.order, participate: $0.rule.participate, below: $0.rule.below)
         }
         let strategy = CodexStrategyStatus(config: CodexStrategyConfig(accounts: rules, tool: "antigravity"), phase: nil, busy: running,
@@ -367,6 +367,6 @@ extension AntigravityStatus {
             return account(rule.id)?.rule == next ? nil : (rule.id, next)
         }
         let order = config.accounts.map(\.id)
-        return (rules, order == directory.strategy?.config.accounts.map(\.id) ? nil : order)
+        return (rules, order == accounts.map(\.id) ? nil : order)
     }
 }

@@ -21,7 +21,10 @@ enum RelayRules {
         if config.tool == "antigravity" {
             guard let changes = service.directory?.antigravity?.changes(to: config) else { return }
             for change in changes.rules { await service.antigravity("rule", account: change.id, rule: change.rule) }
-            if let order = changes.order { await service.antigravity("order", ids: order, drag: drag) }
+            // A drag onto the order saved before is still one: the service holds the person's order from it.
+            if let order = changes.order ?? (drag == true ? config.accounts.map(\.id) : nil) {
+                await service.antigravity("order", ids: order, drag: drag)
+            }
             if holdUntil == 0 { await service.antigravity("resume") }
             return
         }
@@ -97,6 +100,8 @@ extension AccountDirectory {
     // part follow the service's order, each in a place one of them had; the rest keep theirs. Nothing is ranked here.
     func relayOrder(_ provider: String) -> [String] {
         let saved = relayRules(provider).map(\.id)
+        // Antigravity's queue comes ranked, its relay on or off; the accounts that sit out follow it.
+        if provider == "antigravity", let queue = antigravity?.relay.queue { return queue + saved.filter { !queue.contains($0) } }
         guard relayOn(provider), let ranked = queue(provider)?.accounts.map(\.id) else { return saved }
         let joined = saved.filter { rule(for: $0)?.participate == true }
         guard Set(ranked) == Set(joined), ranked.count == joined.count else { return saved }

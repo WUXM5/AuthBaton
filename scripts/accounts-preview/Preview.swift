@@ -3918,6 +3918,44 @@ extension NSWindow {
         check.expect(!Driver.visible("队列里都见底了", wait: 0.6), "没有下一个号、服务没说队列见底：不写「队列里都见底了」")
         publishRelay { $0["next"] = NSNull(); $0["depleted"] = true }
         check.visible("队列里都见底了", "服务说队列见底才写")
+        print("  → 自动排序时拖动后撤销")
+        // `accounts` keeps the person's order; `queue` is the relay's, which follows the week resets until a drag holds it.
+        @MainActor func publishOrder(_ ids: [String], queue: [String], hold: Any) {
+            publish("antigravity", "antigravity") { status in
+                let accounts = status["accounts"] as! [[String: Any]]
+                status["accounts"] = ids.map { id in accounts.first { $0["id"] as? String == id }! }
+                var relay = status["relay"] as! [String: Any]
+                relay["queue"] = queue
+                relay["hold_until"] = hold
+                status["relay"] = relay
+            }
+        }
+        let kept = ["ag-nova", "ag-orbit", "ag-vega", "ag-sol", "ag-lab"], ranked = ["ag-lab", "ag-sol", "ag-vega", "ag-orbit", "ag-nova"]
+        publishOrder(kept, queue: ranked, hold: NSNull())
+        let before = state.directory!.antigravity!.directory
+        check.expect(before.relayOrder("antigravity") == ranked, "队列按服务排的顺序显示")
+        // A drop offers the saved order and the hold from before it, as the queue does.
+        RelayUndo.shared.offer("orbit 已移到第 1 位", provider: "antigravity", order: before.relayRules("antigravity").map(\.id),
+                               holdUntil: before.queue("antigravity")?.holdUntil)
+        // The service took the drag: the order on screen is the person's now, held for 10 hours.
+        let dragged = ["ag-orbit", "ag-lab", "ag-sol", "ag-vega", "ag-nova"]
+        publishOrder(dragged, queue: dragged, hold: Fixture.now + 36000)
+        state.calls.removeAll()
+        // OCR reads this page's 撤销 as 撒销; this is what the button does.
+        RelayUndo.shared.undo(state)
+        for _ in 0..<10 where state.calls.count < 2 { Driver.settle(0.2) }
+        let undone = state.calls.first { $0.contains("\"antigravity_action\":\"order\"") } ?? ""
+        check.expect(undone.contains("\"ids\":[\"ag-nova\",\"ag-orbit\",\"ag-vega\",\"ag-sol\",\"ag-lab\"]") && !undone.contains("\"drag\":true"),
+                     "撤销发回拖动前存的手动顺序，不是那时的自动顺序")
+        check.expect(state.calls.last?.contains("\"antigravity_action\":\"resume\"") == true, "拖动前没有保持：撤销后结束保持")
+        // The queue as the relay ranks it, dragged into the order saved before: still a drag, which the service holds.
+        publishOrder(kept, queue: ranked, hold: NSNull())
+        state.calls.removeAll()
+        let config = state.directory!.antigravity!.directory.relayConfig("antigravity", order: kept)
+        Task { await RelayRules.save(config, state, provider: "antigravity", drag: true) }
+        for _ in 0..<10 where state.calls.isEmpty { Driver.settle(0.2) }
+        check.expect(state.calls.contains { $0.contains("\"antigravity_action\":\"order\"") && $0.contains("\"drag\":true") },
+                     "把自动排的队列拖成原来存的顺序也照发，由服务保持")
     }
     section(67, "右键菜单（12-08）：在账号的行或卡片上右击，弹出它「…」里的那几项；Codex、Claude、Antigravity 都一样，选了就照做") {
         main.setContentSize(NSSize(width: 1020, height: 1300))
