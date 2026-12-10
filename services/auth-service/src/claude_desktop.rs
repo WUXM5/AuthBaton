@@ -27,6 +27,7 @@ const REFRESH_BUSY: Duration = Duration::from_secs(1);
 const WATCH_RETRY: Duration = Duration::from_secs(30);
 
 /// One action from the window (`accounts.claude_desktop`).
+#[derive(Default)]
 pub struct Command<'a> {
     pub action: &'a str,
     pub account: Option<&'a str>,
@@ -956,11 +957,8 @@ mod tests {
             self.runtime.command(Command {
                 action,
                 account,
-                label: None,
-                enabled: None,
-                number: None,
-                snapshot: None,
                 confirm,
+                ..Default::default()
             })
         }
     }
@@ -1007,12 +1005,7 @@ mod tests {
             Runtime::off()
                 .command(Command {
                     action: "sync",
-                    account: None,
-                    label: None,
-                    enabled: None,
-                    number: None,
-                    snapshot: None,
-                    confirm: false
+                    ..Default::default()
                 })
                 .is_err()
         );
@@ -1078,10 +1071,7 @@ mod tests {
                 action: "alias",
                 account: Some(&ada),
                 label: Some("work"),
-                enabled: None,
-                number: None,
-                snapshot: None,
-                confirm: false,
+                ..Default::default()
             })
             .unwrap();
         let snapshot = fixture.runtime.snapshot(|_| None);
@@ -1103,10 +1093,7 @@ mod tests {
             action: "alias",
             account: Some(&ada),
             label: Some("Not Valid!"),
-            enabled: None,
-            number: None,
-            snapshot: None,
-            confirm: false,
+            ..Default::default()
         });
         assert_eq!(
             refused,
@@ -1202,12 +1189,8 @@ mod tests {
             .runtime
             .command(Command {
                 action: "background",
-                account: None,
-                label: None,
                 enabled: Some(true),
-                number: None,
-                snapshot: None,
-                confirm: false,
+                ..Default::default()
             })
             .unwrap();
         assert!(fixture.runtime.watch.is_some());
@@ -1220,12 +1203,8 @@ mod tests {
             .runtime
             .command(Command {
                 action: "background",
-                account: None,
-                label: None,
                 enabled: Some(false),
-                number: None,
-                snapshot: None,
-                confirm: false,
+                ..Default::default()
             })
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1254,12 +1233,8 @@ mod tests {
         );
         let rejected = fixture.runtime.command(Command {
             action: "token_quota",
-            account: None,
-            label: None,
             enabled: Some(true),
-            number: None,
-            snapshot: None,
-            confirm: false,
+            ..Default::default()
         });
         assert_eq!(rejected, Err("需要确认后才能执行"));
         let config = fs::read(fixture.root.join("state/config.json"))
@@ -1271,12 +1246,9 @@ mod tests {
             .runtime
             .command(Command {
                 action: "token_quota",
-                account: None,
-                label: None,
                 enabled: Some(true),
-                number: None,
-                snapshot: None,
                 confirm: true,
+                ..Default::default()
             })
             .unwrap();
         let snapshot = fixture.runtime.snapshot(|_| Some("linked".into()));
@@ -1293,12 +1265,8 @@ mod tests {
             .runtime
             .command(Command {
                 action: "token_quota",
-                account: None,
-                label: None,
                 enabled: Some(false),
-                number: None,
-                snapshot: None,
-                confirm: false,
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(
