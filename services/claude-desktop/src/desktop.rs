@@ -314,7 +314,6 @@ impl QuitLog {
 /// The latest word on a quit in some of Claude's log: its quit guard vetoing the quit to ask,
 /// then deferring it when the answer is to wait.
 fn quit_news(text: &[u8]) -> Option<Quitting> {
-    let has = |line: &[u8], needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
     text.split(|b| *b == b'\n').fold(None, |news, line| {
         if has(line, b"vetoed by before-quit interceptor") {
             Some(Quitting::Confirming)
@@ -524,6 +523,7 @@ pub fn desktop_version() -> Option<String> {
 
 mod process {
     //! A tiny process-table reader, just enough to spot Claude Desktop.
+    use super::has;
 
     /// Claude Desktop's main executable.
     const MAIN: &[u8] = b"Claude.app/Contents/MacOS/Claude";
@@ -558,10 +558,6 @@ mod process {
         Some(found)
     }
 
-    fn contains(hay: &[u8], needle: &[u8]) -> bool {
-        hay.windows(needle.len()).any(|w| w == needle)
-    }
-
     /// AuthManager: the executable of `pid`.
     fn path_of(pid: i32) -> Option<Vec<u8>> {
         let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
@@ -591,11 +587,11 @@ mod process {
         if path.ends_with(MAIN) {
             return true;
         }
-        if !contains(path, BUNDLE) || path.ends_with(UPDATER) {
+        if !has(path, BUNDLE) || path.ends_with(UPDATER) {
             return false;
         }
         match parent_of(pid) {
-            Some(parent) if parent > 1 => path_of(parent).is_none_or(|p| contains(&p, BUNDLE)),
+            Some(parent) if parent > 1 => path_of(parent).is_none_or(|p| has(&p, BUNDLE)),
             _ => true,
         }
     }
@@ -754,7 +750,7 @@ mod process {
         #[test]
         #[ignore]
         fn live_claude_processes() {
-            for pid in pids(|_, p| contains(p, BUNDLE)).unwrap() {
+            for pid in pids(|_, p| has(p, BUNDLE)).unwrap() {
                 let path = path_of(pid).unwrap_or_default();
                 let waits = claudes(pid, &path);
                 println!("{pid} parent {:?} waited for {waits}: {}", parent_of(pid), String::from_utf8_lossy(&path));
