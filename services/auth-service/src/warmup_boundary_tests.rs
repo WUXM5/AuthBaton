@@ -2,7 +2,7 @@
 //! service records, who takes part and in what order, a day kept once it started, and sending within
 //! a day's span. Synthetic accounts only; the warm-up launcher is a stand-in.
 use super::*;
-use crate::automation::{Config, Enabled, Order, Rule};
+use crate::automation::{Config, Enabled, Order};
 use crate::habit::{self, Snap, Span};
 use crate::warmup::Plan;
 
@@ -42,12 +42,7 @@ fn relay(m: &mut Accounts, on: bool, ids: &[&str]) {
             },
             accounts: ids
                 .iter()
-                .map(|id| Rule {
-                    id: (*id).into(),
-                    order: Order::SwitchOnly,
-                    participate: true,
-                    below: 5,
-                })
+                .map(|id| rule(id, Order::SwitchOnly, 5))
                 .collect(),
         },
         true,
@@ -543,12 +538,7 @@ fn use_is_recorded_from_readings_reports_and_switches_at_the_five_hour_line() {
             },
             accounts: ["a", "b"]
                 .iter()
-                .map(|id| Rule {
-                    id: (*id).into(),
-                    order: Order::SwitchOnly,
-                    participate: true,
-                    below: 5,
-                })
+                .map(|id| rule(id, Order::SwitchOnly, 5))
                 .collect(),
         },
         true,

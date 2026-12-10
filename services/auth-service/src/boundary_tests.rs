@@ -202,6 +202,16 @@ fn account(id: &str, bundle: &Bundle, native: bool) -> Account {
     }
 }
 
+/// The rule of an account that takes part in the relay.
+fn rule(id: &str, order: crate::automation::Order, below: u8) -> crate::automation::Rule {
+    crate::automation::Rule {
+        id: id.into(),
+        order,
+        participate: true,
+        below,
+    }
+}
+
 fn finish_account_job(manager: &mut Accounts) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while manager

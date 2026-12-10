@@ -44,18 +44,8 @@ fn setup(f: &Fixture) -> Accounts {
         Config {
             enabled: crate::automation::Enabled::both(true),
             accounts: vec![
-                Rule {
-                    id: "a".into(),
-                    order: Order::SwitchOnly,
-                    participate: true,
-                    below: 2,
-                },
-                Rule {
-                    id: "b".into(),
-                    order: Order::SwitchOnly,
-                    participate: true,
-                    below: 2,
-                },
+                rule("a", Order::SwitchOnly, 2),
+                rule("b", Order::SwitchOnly, 2),
             ],
         },
         true,
@@ -578,12 +568,7 @@ fn v7_migration_keeps_each_accounts_earliest_trigger_as_its_single_line() {
         ("c", Order::ResetFirst),
         ("d", Order::SwitchFirst),
     ] {
-        rules.push(Rule {
-            id: id.into(),
-            order,
-            participate: true,
-            below: 0,
-        });
+        rules.push(rule(id, order, 0));
         if !m.db.accounts.iter().any(|a| a.id == id) {
             let mut extra = m.db.accounts[1].clone();
             extra.id = id.into();
@@ -1133,12 +1118,7 @@ fn claude_reset_only_spends_one_grant_per_episode_and_codex_never_switches_to_cl
     claude_quota(&mut m, &c, claude_high);
     let mut config = m.db.automation.config.clone();
     config.accounts[1].participate = false;
-    config.accounts.push(Rule {
-        id: "c".into(),
-        order: Order::ResetOnly,
-        participate: true,
-        below: 2,
-    });
+    config.accounts.push(rule("c", Order::ResetOnly, 2));
     m.configure_strategy(config.clone(), true).unwrap();
     // A depleted Codex account never switches to a Claude account, however much it has left.
     let usage = m.quota.automation_observation("a", now()).unwrap();
@@ -1376,16 +1356,13 @@ fn depleted_claude_switches_in_place_beside_running_clients() {
         );
         m.quota.stop(now());
     }
-    let rule = |id: &str| Rule {
-        id: id.into(),
-        order: Order::SwitchOnly,
-        participate: true,
-        below: 2,
-    };
     m.configure_strategy(
         Config {
             enabled: crate::automation::Enabled::both(true),
-            accounts: vec![rule("c"), rule("d")],
+            accounts: vec![
+                rule("c", Order::SwitchOnly, 2),
+                rule("d", Order::SwitchOnly, 2),
+            ],
         },
         true,
     )
@@ -1497,18 +1474,8 @@ fn a_failed_fallback_switch_keeps_the_episodes_reset_latch() {
         Config {
             enabled: crate::automation::Enabled::both(true),
             accounts: vec![
-                Rule {
-                    id: "c".into(),
-                    order: Order::ResetFirst,
-                    participate: true,
-                    below: 2,
-                },
-                Rule {
-                    id: "d".into(),
-                    order: Order::SwitchOnly,
-                    participate: true,
-                    below: 2,
-                },
+                rule("c", Order::ResetFirst, 2),
+                rule("d", Order::SwitchOnly, 2),
             ],
         },
         true,
@@ -1597,19 +1564,13 @@ fn the_fable_week_moves_the_claude_login_only_while_claude_code_uses_fable() {
     assert_eq!(m.quota.fable_remaining("c", now()), Some(2.0));
     assert_eq!(m.quota.fable_remaining("e", now()), Some(50.0));
     // c resets first: a card is usable, its main quota is 60% left, its Fable week 2%.
-    let rule = |id: &str, order| Rule {
-        id: id.into(),
-        order,
-        participate: true,
-        below: 3,
-    };
     m.configure_strategy(
         Config {
             enabled: crate::automation::Enabled::both(true),
             accounts: vec![
-                rule("c", Order::ResetFirst),
-                rule("d", Order::SwitchOnly),
-                rule("e", Order::SwitchOnly),
+                rule("c", Order::ResetFirst, 3),
+                rule("d", Order::SwitchOnly, 3),
+                rule("e", Order::SwitchOnly, 3),
             ],
         },
         true,
@@ -1808,12 +1769,7 @@ fn a_claim_the_server_keeps_refusing_waits_longer_each_time() {
     let mut config = m.db.automation.config.clone();
     config.accounts[0].participate = false;
     config.accounts[1].participate = false;
-    config.accounts.push(Rule {
-        id: "c".into(),
-        order: Order::ResetOnly,
-        participate: true,
-        below: 2,
-    });
+    config.accounts.push(rule("c", Order::ResetOnly, 2));
     m.configure_strategy(config, true).unwrap();
     m.desktop.connected = false;
     let mut waits = vec![];
@@ -1989,12 +1945,7 @@ fn a_claude_grant_lapsing_within_30_minutes_is_claimed_before_the_line() {
     let mut config = m.db.automation.config.clone();
     config.accounts[0].participate = false;
     config.accounts[1].participate = false;
-    config.accounts.push(Rule {
-        id: "c".into(),
-        order: Order::SwitchFirst,
-        participate: true,
-        below: 3,
-    });
+    config.accounts.push(rule("c", Order::SwitchFirst, 3));
     m.configure_strategy(config, true).unwrap();
     // 90% of the week left, far above the 3% line; the grant ends in 20 minutes.
     claude_quota(&mut m, &c, lapsing);
@@ -2164,12 +2115,7 @@ fn claude_pair(f: &Fixture, m: &mut Accounts) {
 }
 fn switch_only(ids: &[&str]) -> Vec<Rule> {
     ids.iter()
-        .map(|id| Rule {
-            id: (*id).into(),
-            order: Order::SwitchOnly,
-            participate: true,
-            below: 2,
-        })
+        .map(|id| rule(id, Order::SwitchOnly, 2))
         .collect()
 }
 fn signed_in(m: &Accounts, provider: &str) -> String {

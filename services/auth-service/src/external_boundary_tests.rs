@@ -226,12 +226,7 @@ fn sync(m: &mut Accounts) {
     m.external_tick();
 }
 fn relay_rule(id: &str) -> crate::automation::Rule {
-    crate::automation::Rule {
-        id: id.into(),
-        order: crate::automation::Order::SwitchFirst,
-        participate: true,
-        below: 5,
-    }
+    rule(id, crate::automation::Order::SwitchFirst, 5)
 }
 
 #[test]
@@ -1549,7 +1544,7 @@ fn antigravity_accounts_get_no_rows_keep_a_mode_each_and_their_whole_login_is_ha
 
 #[test]
 fn a_row_the_directory_gives_no_ids_for_waits_for_its_lease_before_a_rule_acts_on_it() {
-    use crate::automation::{Config, Order, Rule};
+    use crate::automation::{Config, Order};
     fn low(request: &crate::codex_api::Request) -> crate::codex_api::Response {
         let mut response = codex_reading(request);
         if let crate::codex_api::Request::Usage = request {
@@ -1573,12 +1568,7 @@ fn a_row_the_directory_gives_no_ids_for_waits_for_its_lease_before_a_rule_acts_o
     m.configure_strategy(
         Config {
             enabled: crate::automation::Enabled::both(true),
-            accounts: vec![Rule {
-                id: nova.clone(),
-                order: Order::ResetFirst,
-                participate: true,
-                below: 5,
-            }],
+            accounts: vec![rule(&nova, Order::ResetFirst, 5)],
         },
         true,
     )

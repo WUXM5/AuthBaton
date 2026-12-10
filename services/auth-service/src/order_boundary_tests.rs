@@ -26,14 +26,7 @@ fn claude_accounts(f: &Fixture, m: &mut Accounts, ids: &[(&str, &str)]) {
     m.save().unwrap();
 }
 fn rules(ids: &[(&str, Order)]) -> Vec<Rule> {
-    ids.iter()
-        .map(|(id, order)| Rule {
-            id: (*id).into(),
-            order: *order,
-            participate: true,
-            below: 3,
-        })
-        .collect()
+    ids.iter().map(|(id, order)| rule(id, *order, 3)).collect()
 }
 fn relay(m: &mut Accounts, codex: bool, claude: bool, accounts: Vec<Rule>) {
     m.configure_strategy(
