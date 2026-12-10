@@ -30,22 +30,14 @@ struct CloudBadge: View {
             TurningRing(size: size + 1)
                 .help(account.health.title)
                 .accessibilityLabel(account.health.title)
-        } else if account.cloudRenewed {
+        } else if account.cloudRenewed || account.cloudSynced {
             CloudShape().fill(account.cloudTrouble != nil ? Palette.attention : Palette.ink3)
                 .frame(width: size, height: size)
                 .padding(2)
                 .contentShape(Rectangle())
                 .help(Self.help(account, service.directory))
                 .accessibilityElement()
-                .accessibilityLabel(account.cloudTrouble != nil ? "云端续期出错" : "由认证中心续期")
-        } else if account.cloudSynced {
-            CloudShape().fill(Palette.ink3)
-                .frame(width: size, height: size)
-                .padding(2)
-                .contentShape(Rectangle())
-                .help(Self.help(account, service.directory))
-                .accessibilityElement()
-                .accessibilityLabel("已同步到个人云端")
+                .accessibilityLabel(account.cloudTrouble != nil ? "云端续期出错" : account.cloudRenewed ? "由认证中心续期" : "已同步到个人云端")
         }
     }
 
