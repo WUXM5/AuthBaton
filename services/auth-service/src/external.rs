@@ -303,15 +303,7 @@ fn post(
     body: &Value,
 ) -> Reply {
     let url = format!("{site_url}{path}");
-    let quote = |s: &str| {
-        format!(
-            "\"{}\"",
-            s.replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('\n', "\\n")
-                .replace('\r', "\\r")
-        )
-    };
+    let quote = crate::network::config_quote;
     let mut headers = vec![
         format!("CF-Access-Client-Id: {}", access.0),
         format!("CF-Access-Client-Secret: {}", access.1),

@@ -1,4 +1,5 @@
 use crate::credentials::{Bundle, NativeStore};
+use crate::network::config_quote;
 use crate::platform::{Platform, Result, private_dir, read_json, write_json};
 use crate::status::now;
 use serde::{Deserialize, Serialize};
@@ -491,16 +492,6 @@ pub fn merge_refresh(bundle: &Bundle, response: &Value, time: u64) -> Result<Bun
     }
     result.metadata()?;
     Ok(result)
-}
-fn config_quote(value: &str) -> String {
-    format!(
-        "\"{}\"",
-        value
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n")
-            .replace('\r', "\\r")
-    )
 }
 pub fn http(
     url: &str,

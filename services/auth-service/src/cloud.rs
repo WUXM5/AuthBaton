@@ -592,15 +592,7 @@ pub fn http(endpoint: &str, action: &str, token: Option<&str>, body: Value) -> R
     if !action.bytes().all(|b| b.is_ascii_lowercase() || b == b'.') {
         return Err("云端操作无效");
     }
-    let quote = |s: &str| {
-        format!(
-            "\"{}\"",
-            s.replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('\n', "\\n")
-                .replace('\r', "\\r")
-        )
-    };
+    let quote = crate::network::config_quote;
     let mut config = format!(
         "url = {}\nrequest = \"POST\"\nheader = \"Content-Type: application/json\"\ndata = {}\n",
         quote(&format!("{endpoint}/v1/{action}")),

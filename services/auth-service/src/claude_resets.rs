@@ -356,7 +356,7 @@ pub enum Request {
 pub type Transport = fn(&Access, &Request) -> Result<(u16, Value)>;
 
 fn request_config(access: &Access, request: &Request) -> String {
-    let quote = |value: &str| format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""));
+    let quote = crate::network::config_quote;
     let url = match request {
         Request::Status => STATUS_URL.into(),
         Request::Claim { .. } => format!(
