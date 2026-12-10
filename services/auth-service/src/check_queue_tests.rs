@@ -28,7 +28,6 @@ fn slow_auth_read_keeps_rpc_responsive_and_queues_other_accounts_in_order() {
             &serde_json::to_vec(&json!({"version":1,"id":"test","method":method,"params":params}))
                 .unwrap(),
             &sources,
-            None,
             &mut login,
             &mut shutdown,
             &mut accounts,

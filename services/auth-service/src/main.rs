@@ -227,7 +227,6 @@ fn npm_claude(home: &Path) -> Vec<PathBuf> {
 fn response(
     input: &[u8],
     sources: &Sources,
-    _codex: Option<&Path>,
     login: &mut login::LoginManager,
     shutdown: &mut bool,
     accounts: &mut Option<accounts::Accounts>,
@@ -538,7 +537,6 @@ fn bind_socket(path: &Path) -> Result<(UnixListener, SocketOwner), &'static str>
 fn handle(
     stream: &mut UnixStream,
     sources: &Sources,
-    codex: Option<&Path>,
     login: &mut login::LoginManager,
     shutdown: &mut bool,
     accounts: &mut Option<accounts::Accounts>,
@@ -569,7 +567,7 @@ fn handle(
             break;
         }
     }
-    let output = response(&input, sources, codex, login, shutdown, accounts);
+    let output = response(&input, sources, login, shutdown, accounts);
     serde_json::to_writer(&mut *stream, &output)?;
     stream.write_all(b"\n")
 }
@@ -613,7 +611,7 @@ fn run() -> Result<(), &'static str> {
                 root,
                 &home,
                 sources.clone(),
-                codex.clone(),
+                codex,
             )?);
             let mut shutdown = false;
             let pi = pi_broker::Listener::bind(root)?;
@@ -631,7 +629,6 @@ fn run() -> Result<(), &'static str> {
                         let _ = handle(
                             &mut stream,
                             &sources,
-                            codex.as_deref(),
                             &mut login,
                             &mut shutdown,
                             &mut accounts,
@@ -688,7 +685,6 @@ mod tests {
             let result = response(
                 request,
                 &unused_sources(),
-                None,
                 &mut login::LoginManager::new(),
                 &mut false,
                 &mut None,
@@ -807,7 +803,6 @@ mod tests {
         let _ = handle(
             &mut stream,
             &unused_sources(),
-            None,
             &mut login::LoginManager::new(),
             &mut false,
             &mut None,
