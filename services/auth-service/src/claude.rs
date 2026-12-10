@@ -185,6 +185,18 @@ impl<'a> Coordinator<'a> {
     }
 }
 
+/// The token request that renews `credential`, the same for the default login and a saved copy.
+pub fn refresh_body(credential: &Value) -> Value {
+    let scopes = credential["scopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    json!({"grant_type":"refresh_token","refresh_token":credential["refreshToken"],"client_id":credential["clientId"].as_str().unwrap_or("9d1c250a-e61b-44d9-88ed-5944d1962f5e"),"scope":scopes})
+}
+
 /// Recovery is deliberately HTTP-free, including after a service restart.
 pub fn retry(
     native: &NativeStore,
@@ -258,15 +270,7 @@ pub fn prepare(work: &Work, force_refresh: bool) -> Outcome {
             storage.check()?;
             coordinator.locks.check()?;
         }
-        let credential = &current.credential;
-        let scopes = credential["scopes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join(" ");
-        let body = json!({"grant_type":"refresh_token","refresh_token":credential["refreshToken"],"client_id":credential["clientId"].as_str().unwrap_or("9d1c250a-e61b-44d9-88ed-5944d1962f5e"),"scope":scopes});
+        let body = refresh_body(&current.credential);
         coordinator.record(&current, None)?;
         // An aborted attempt remains explicitly recoverable; never silently regrant.
         outcome.state = "uncertain".into();

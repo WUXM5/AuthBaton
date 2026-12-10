@@ -263,15 +263,7 @@ impl Work {
                 .and_then(|m| m.expires_at)
                 .is_none_or(|t| t <= now() + 600)
         {
-            let credential = &current.credential;
-            let scopes = credential["scopes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(" ");
-            let body = json!({"grant_type":"refresh_token","refresh_token":credential["refreshToken"],"client_id":credential["clientId"].as_str().unwrap_or("9d1c250a-e61b-44d9-88ed-5944d1962f5e"),"scope":scopes});
+            let body = crate::claude::refresh_body(&current.credential);
             if self.cancel.load(Ordering::Acquire) {
                 result.message = "检查已停止".into();
                 return result;
