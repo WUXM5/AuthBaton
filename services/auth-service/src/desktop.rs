@@ -420,10 +420,9 @@ pub fn desktop_running() -> Result<bool> {
         .args(["-axo", "comm="])
         .output()
         .map_err(|_| "无法检查桌面进程")?;
-    Ok(String::from_utf8_lossy(&output.stdout).lines().any(|s| {
-        s.trim() == "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
-            || s.trim() == "/Applications/Codex.app/Contents/MacOS/Codex"
-    }))
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|s| DESKTOP_EXECUTABLES.contains(&s.trim())))
 }
 // A desktop started without the debug port: its pid and seconds since it started.
 pub type Undebugged = Option<(u32, u64)>;
@@ -663,13 +662,7 @@ pub fn other_codex_clients() -> bool {
         .collect();
     let desktops: Vec<_> = rows
         .iter()
-        .filter(|(_, _, name)| {
-            matches!(
-                *name,
-                "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
-                    | "/Applications/Codex.app/Contents/MacOS/Codex"
-            )
-        })
+        .filter(|(_, _, name)| DESKTOP_EXECUTABLES.contains(name))
         .map(|r| r.0)
         .collect();
     rows.iter().any(|(pid, _, name)| {
