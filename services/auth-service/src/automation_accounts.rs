@@ -109,6 +109,8 @@ impl Accounts {
             "last_at":store.last_at,
             "next_claude":self.next_target("claude"),
             "next_codex":self.next_target("codex"),
+            "depleted_claude":self.relay_depleted("claude"),
+            "depleted_codex":self.relay_depleted("codex"),
             "queue":{"claude":self.queue_snapshot("claude"),"codex":self.queue_snapshot("codex")},
             "account_states":store.config.accounts.iter().filter_map(|r|self.automation.account_messages.get(&r.id).map(|message|json!({"id":r.id,"message":message}))).collect::<Vec<_>>(),
             "run":store.run.as_ref().map(|r|json!({"id":r.id,"source":r.source,"target":r.target,"created_at":r.created_at,
@@ -264,22 +266,27 @@ impl Accounts {
         }
         (automation::decide(rule.order, reset, target), kept)
     }
-    /// Where the rules would move the default login from `current`: the first account in relay order
-    /// (the queue's order while it follows the weeks, else the person's) that takes part, is not
-    /// `current`, is ready and is above its own line. The one rule both the switch and the page's
-    /// next account use.
-    fn relay_target(&self, current: &Account, fable: bool) -> Option<String> {
+    /// The accounts the rules could move the default login to from `current`, in relay order (the
+    /// queue's order while it follows the weeks, else the person's): each that takes part, is not
+    /// `current` and is ready, with whether it is above its own line, or none while it has no
+    /// fresh reading. The one walk the switch, the page's next account and its word that the
+    /// queue is depleted go by.
+    fn relay_candidates<'a>(
+        &'a self,
+        current: &'a Account,
+        fable: bool,
+    ) -> impl Iterator<Item = (String, Option<bool>)> + 'a {
         let rules = &self.db.automation.config.accounts;
         self.relay_order(&current.provider)
             .into_iter()
             .filter(|id| *id != current.id)
-            .find_map(|id| {
+            .filter_map(move |id| {
                 let r = rules.iter().find(|r| r.id == id)?;
                 let account = self.db.accounts.iter().find(|a| a.id == r.id)?;
                 if !self.strategy_account_ready(account) {
                     return None;
                 }
-                let usage = self.quota.automation_observation(&account.id, now())?;
+                let usage = self.quota.automation_observation(&account.id, now());
                 // While Fable is in use, a target must have its Fable week above its line
                 // too, or the next check would move the login on again.
                 let fable_left = !fable
@@ -287,13 +294,22 @@ impl Accounts {
                         .quota
                         .fable_remaining(&account.id, now())
                         .is_none_or(|f| f > f64::from(r.below));
-                (usage.remaining > f64::from(r.below) && fable_left).then(|| account.id.clone())
+                Some((
+                    id,
+                    usage.map(|usage| usage.remaining > f64::from(r.below) && fable_left),
+                ))
             })
     }
-    /// The account of `provider` a switch would go to if the signed-in one reached its line now; none
-    /// while the rules are off, the signed-in account does not switch by rule, or a switch is blocked
-    /// (Codex 桌面 not connected). Each page's 在用 marks it.
-    fn next_target(&self, provider: &str) -> Option<String> {
+    /// Where the rules would move the default login from `current`: the first candidate above its
+    /// own line.
+    fn relay_target(&self, current: &Account, fable: bool) -> Option<String> {
+        self.relay_candidates(current, fable)
+            .find_map(|(id, above)| (above == Some(true)).then_some(id))
+    }
+    /// The signed-in account of `provider` while a switch could leave it at its line: none while
+    /// the rules are off, it does not switch by rule, or a switch is blocked (Codex 桌面 not
+    /// connected).
+    fn relay_source(&self, provider: &str) -> Option<&Account> {
         let config = &self.db.automation.config;
         let current = self
             .db
@@ -307,8 +323,24 @@ impl Accounts {
         (config.enabled.on(provider)
             && rule.order.switches()
             && self.strategy_switch_blocker(current).is_none())
-            .then(|| self.relay_target(current, self.fable_in_use(current)))
-            .flatten()
+        .then_some(current)
+    }
+    /// The account of `provider` a switch would go to if the signed-in one reached its line now.
+    /// Each page's 在用 marks it.
+    fn next_target(&self, provider: &str) -> Option<String> {
+        let current = self.relay_source(provider)?;
+        self.relay_target(current, self.fable_in_use(current))
+    }
+    /// A switch from the signed-in account of `provider` has nowhere to go because the queue is
+    /// depleted: it has candidates, and a fresh reading puts each at or under its own line. One
+    /// that cannot be read now is not known to be there, so nothing is said.
+    fn relay_depleted(&self, provider: &str) -> bool {
+        self.relay_source(provider).is_some_and(|current| {
+            let mut candidates = self
+                .relay_candidates(current, self.fable_in_use(current))
+                .peekable();
+            candidates.peek().is_some() && candidates.all(|(_, above)| above == Some(false))
+        })
     }
     /// A Claude Code session on this account's default login sent a Fable request lately.
     pub(super) fn fable_in_use(&self, account: &Account) -> bool {

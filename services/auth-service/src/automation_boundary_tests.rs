@@ -2266,3 +2266,66 @@ fn a_codex_run_waiting_to_be_checked_does_not_hold_back_claudes_relay() {
     m.stop_strategy("claude", true).unwrap();
     assert!(!m.db.automation.run.as_ref().unwrap().cancel_requested);
 }
+
+#[test]
+fn the_queue_is_called_depleted_only_when_fresh_readings_put_every_candidate_at_its_line() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_pair(&f, &mut m);
+    m.configure_strategy(
+        Config {
+            enabled: Enabled::both(true),
+            accounts: switch_only(&["c", "d"]),
+        },
+        true,
+    )
+    .unwrap();
+    let told = |m: &Accounts| {
+        let strategy = m.strategy_snapshot();
+        (
+            strategy["next_claude"].clone(),
+            strategy["depleted_claude"].clone(),
+        )
+    };
+    // d is above its line: it is next, and nothing is depleted.
+    assert_eq!(told(&m), (json!("d"), json!(false)));
+    // A fresh reading puts d at its line too.
+    m.quota.record_claude("d", None, 99.0, now());
+    assert_eq!(told(&m), (Value::Null, json!(true)));
+    assert_eq!(m.strategy_snapshot()["depleted_codex"], false);
+    // The same reading once it is too old to go by: not known, so not said.
+    m.quota.record_claude("d", None, 99.0, now() - 301);
+    assert_eq!(told(&m), (Value::Null, json!(false)));
+    // An account that needs signing in again is no candidate, at its line or not.
+    m.quota.record_claude("d", None, 99.0, now());
+    m.db.accounts[1].state = "reauth".into();
+    assert_eq!(told(&m), (Value::Null, json!(false)));
+    m.db.accounts[1].state = "saved".into();
+    assert_eq!(told(&m), (Value::Null, json!(true)));
+    // Nothing is said about a relay that is off, or an account that only resets.
+    m.db.automation.config.accounts[0].order = Order::ResetOnly;
+    assert_eq!(told(&m), (Value::Null, json!(false)));
+    m.db.automation.config.accounts[0].order = Order::SwitchOnly;
+    m.db.automation.config.enabled.claude = false;
+    assert_eq!(told(&m), (Value::Null, json!(false)));
+    m.db.automation.config.enabled.claude = true;
+    // While Fable is in use, a Fable week at the line counts as the main quota does.
+    m.quota
+        .record_reading("d", (0.0, None), (10.0, None), Some(99.0), None, now());
+    assert_eq!(told(&m), (json!("d"), json!(false)));
+    m.claude_mod.fable_at = Some(now());
+    assert_eq!(told(&m), (Value::Null, json!(true)));
+}
+
+#[test]
+fn a_switch_that_is_blocked_is_not_called_a_depleted_queue() {
+    let f = Fixture::new();
+    let mut m = setup(&f);
+    quota(&mut m, "b", low, now());
+    let strategy = m.strategy_snapshot();
+    assert!(strategy["next_codex"].is_null());
+    assert_eq!(strategy["depleted_codex"], true);
+    // Codex 桌面 is gone: no switch can happen, whatever the queue has left.
+    m.desktop.connected = false;
+    assert_eq!(m.strategy_snapshot()["depleted_codex"], false);
+}
