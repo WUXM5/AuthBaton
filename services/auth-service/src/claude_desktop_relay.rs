@@ -435,11 +435,16 @@ impl Runtime {
         }
     }
 
-    /// The account a Code-tab request would be leased now (usage attribution): the first
-    /// candidate, as `/v1/lease` without exclusions; None while seamless switching is off.
+    /// The account a Code-tab request goes out on now (usage attribution): the first candidate
+    /// whose token has not been refused, as `/v1/lease` without exclusions gives. None while
+    /// seamless switching is off or lends nothing, when the Desktop's own request goes out.
     pub fn leased_id(&self) -> Option<String> {
         let state = self.ctx.as_ref()?.state.read().ok()?;
-        state.ordered(&[]).first().map(|account| account.id.clone())
+        state
+            .ordered(&[])
+            .into_iter()
+            .find(|account| state.refused_at(account).is_none())
+            .map(|account| account.id.clone())
     }
 
     pub fn is_active_runtime(&self) -> bool {
@@ -1948,4 +1953,24 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn usage_names_the_account_requests_go_out_on_not_one_whose_token_was_refused() {
+        let dir = temp_dir("refused-usage");
+        let ctx = relay_ctx(&dir, vec![relay_account("acct-b", "synthetic-secret-b")]);
+        let runtime = runtime_over(ctx.clone());
+        assert_eq!(runtime.leased_id().as_deref(), Some("acct-a"));
+        refuse_first_lease(&ctx);
+        age(&ctx, "acct-a", WAIT_WITH_BACKUP);
+        let lease = exchange(&ctx, "/v1/lease", &json!({"exclude": []}));
+        assert_eq!(lease["id"], "acct-b");
+        assert_eq!(runtime.leased_id().as_deref(), Some("acct-b"));
+        // With no other account the Desktop's own request goes out: no account is leased.
+        ctx.state.write().unwrap().fallbacks.clear();
+        age(&ctx, "acct-a", WAIT_ALONE);
+        let lease = exchange(&ctx, "/v1/lease", &json!({"exclude": []}));
+        assert_eq!(lease["active"], false);
+        assert_eq!(runtime.leased_id(), None);
+        drop(runtime);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
