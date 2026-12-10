@@ -727,7 +727,7 @@ fn run_switch(
             };
             return finish(shared, "not_found", false, Some(message), None);
         }
-        Join::Refused(_) | Join::Failed(_) if matches!(target, Target::Wifi(_)) => {
+        Join::Refused(_) if matches!(target, Target::Wifi(_)) => {
             // A refused join is how a wrong or changed password shows; never keep it.
             if !remember {
                 let _ = sys.forget_password(&ssid);
@@ -743,14 +743,13 @@ fn run_switch(
                 None,
             );
         }
+        // A join that failed any other way says nothing about the password: it stays.
         Join::Refused(_) | Join::Failed(_) => {
-            return finish(
-                shared,
-                "failed",
-                false,
-                Some("iPhone 热点拒绝加入，已连回原来的网络"),
-                None,
-            );
+            let message = match &target {
+                Target::Phone(_) => "iPhone 热点拒绝加入，已连回原来的网络",
+                Target::Wifi(_) => "没能加入这个 Wi-Fi，可以再试一次",
+            };
+            return finish(shared, "failed", false, Some(message), None);
         }
     }
     // 4. Check: an address on the new network, then the AI services answer through the proxy.
@@ -1596,6 +1595,37 @@ mod tests {
         assert_eq!(wait(&mut rt)["step"], "wrong_password");
         assert_eq!(fake.forgotten.lock().unwrap().as_slice(), ["Home"]);
         assert!(!rt.shared.state.lock().unwrap().remembered.contains("Home"));
+    }
+
+    #[test]
+    fn a_join_that_failed_without_being_refused_keeps_the_stored_password() {
+        let fake = Arc::new(Fake::default());
+        fake.stored
+            .lock()
+            .unwrap()
+            .insert("Home".into(), "home-pass".into());
+        let mut rt = runtime(fake.clone());
+        rt.shared
+            .state
+            .lock()
+            .unwrap()
+            .remembered
+            .insert("Home".into());
+        // networksetup timed out, or printed something other than its two refusals.
+        fake.results
+            .lock()
+            .unwrap()
+            .push_back(Join::Failed("timed out".into()));
+        switch(&mut rt, None, Some("Home"), None).unwrap();
+        let op = wait(&mut rt);
+        assert_eq!(op["step"], "failed", "{op}");
+        assert_eq!(op["message"], "没能加入这个 Wi-Fi，可以再试一次");
+        assert!(fake.forgotten.lock().unwrap().is_empty());
+        assert_eq!(
+            fake.stored.lock().unwrap().get("Home").map(String::as_str),
+            Some("home-pass")
+        );
+        assert!(rt.shared.state.lock().unwrap().remembered.contains("Home"));
     }
 
     #[test]
