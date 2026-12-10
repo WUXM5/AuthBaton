@@ -8,10 +8,6 @@ import SwiftUI
 struct UsageSummary: Decodable, Equatable, Sendable {
     let totalRequests: Int
     let totalCost: String
-    let totalInputTokens: Int
-    let totalOutputTokens: Int
-    let totalCacheCreationTokens: Int
-    let totalCacheReadTokens: Int
     // Input, output and both cache counts: what the model processed.
     let realTotalTokens: Int
     let cacheHitRate: Double
@@ -96,7 +92,6 @@ struct UsageLogPage: Decodable, Equatable, Sendable {
     let data: [UsageLog]
     let total: Int
     let page: Int
-    let pageSize: Int
 }
 
 // One model's price, US dollars per million tokens.
@@ -120,13 +115,10 @@ struct UsagePricing: Decodable, Equatable, Sendable {
 struct UsageServiceStatus: Decodable, Equatable, Sendable {
     struct Run: Decodable, Equatable, Sendable {
         let at: Double
-        let ok: Bool
-        let error: String?
     }
     let available: Bool
     let running: Bool
     let last: Run?
-    let prices: Run?
 }
 
 // What the page asks `usage-service query`; the keys are the binary's.

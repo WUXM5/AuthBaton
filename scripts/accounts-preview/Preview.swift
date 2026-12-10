@@ -4490,7 +4490,7 @@ struct PreviewUsageBackend: UsageBackend {
 
     func status() async -> UsageServiceStatus? {
         UsageServiceStatus(available: true, running: ProcessInfo.processInfo.environment["USAGE"] == "first",
-                           last: .init(at: Self.lock.withLock { Self.lastImport }, ok: true, error: nil), prices: nil)
+                           last: .init(at: Self.lock.withLock { Self.lastImport }))
     }
 
     func syncSoon() async {

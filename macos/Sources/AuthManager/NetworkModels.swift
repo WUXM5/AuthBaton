@@ -9,7 +9,6 @@ struct NetworkStatus: Decodable, Equatable, Sendable {
     let safe: Bool
     // The service is reading traffic (a page or the menu bar asked, or a switch runs).
     let watching: Bool
-    var monitor: String? = nil
     let sources: [Source]
     let phones: [Phone]
     let networks: [Network]
@@ -59,13 +58,10 @@ struct NetworkStatus: Decodable, Equatable, Sendable {
         // phone, wifi
         let kind: String
         let target: String
-        let from: String
         // waiting, waking, joining, checking, done, timeout, cancelled, wrong_password, not_found, failed, unreachable
         let step: String
         let running: Bool
-        var ok: Bool? = nil
         var message: String? = nil
-        let startedAt: Double
         var waited: Int? = nil
         var remaining: Int? = nil
     }

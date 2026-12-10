@@ -8,7 +8,6 @@ struct ProviderStatus: Decodable, Equatable, Identifiable, Sendable {
     let summary: String
     let source: String
     let expiresAt: Double?
-    let details: [String]
 
     // pi takes its Codex login from AuthBaton only through the AuthBaton plugin; with its own sign-in it
     // does not follow the account in use.
@@ -44,7 +43,6 @@ struct RPCRequest: Encodable {
 
 struct LoginParams: Encodable, Sendable {
     var provider: String? = nil
-    var confirm_replace: Bool? = nil
     var attempt_id: String? = nil
     var code: String? = nil
     var id: String? = nil
@@ -190,7 +188,6 @@ struct ExternalSource: Decodable, Equatable, Identifiable, Sendable {
     var label: String? = nil
     var siteUrl: String? = nil
     var manageUrl: String? = nil
-    var deviceLabel: String? = nil
     // "connected" or "error"; "connecting" while a pairing runs, when nothing from it is usable yet.
     var state: String? = nil
     var error: String? = nil
@@ -227,7 +224,6 @@ struct AccountExternal: Decodable, Equatable, Sendable {
 struct ClientSource: Decodable, Equatable, Sendable {
     let id: String
     var identity: String? = nil
-    var evidence: String? = nil
 }
 
 // Each tool's relay has its own switch, on its own page.
@@ -346,7 +342,6 @@ struct QueueStatus: Decodable, Equatable, Sendable {
     // Only while the person's order holds.
     var holdUntil: Double? = nil
     var notice: Bool? = nil
-    var movedAt: Double? = nil
     // The accounts that take part, in the order the relay goes through them now.
     let accounts: [Place]
     var switchBack: SwitchBack? = nil
@@ -354,9 +349,6 @@ struct QueueStatus: Decodable, Equatable, Sendable {
     var urgent: [String]? = nil
     struct Place: Decodable, Equatable, Sendable {
         let id: String
-        let position: Int
-        let tier: Int
-        var slackHours: Double? = nil
         var weekResetsAt: Double? = nil
         // One sentence on why it sits there, for the row's hover.
         let reason: String
@@ -431,9 +423,7 @@ struct AccountCloud: Decodable, Equatable, Sendable {
 }
 struct LoginNotice: Decodable, Equatable, Sendable {
     let state: String
-    let expiresAt: Double?
     let message: String
-    let source: String?
     var needsAttention: Bool { ["soon", "expired"].contains(state) }
 }
 struct DesktopConnection: Decodable, Equatable, Sendable {
@@ -604,7 +594,6 @@ struct ClaudeResetGrants: Decodable, Equatable, Sendable {
     let remaining: Int?
     let items: [ClaudeResetGrant]
     let cooldownUntil: String?
-    let weeklyResetsAt: String?
 }
 struct ClaudeResetGrant: Decodable, Equatable, Sendable {
     let label: String
@@ -632,7 +621,6 @@ struct ClaudeWeeklyReset: Decodable, Equatable, Sendable {
     let available: Bool?
     let perWeek: Int?
     let nextAvailableAt: String?
-    let weeklyResetsAt: String?
 }
 struct QuotaResetCredits: Decodable, Equatable, Sendable {
     let availableCount: Int
