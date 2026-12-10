@@ -711,23 +711,28 @@ impl Runtime {
     pub fn forget(&mut self, id: &str) {
         self.entries.remove(id);
     }
-    pub fn start(&mut self, id: &str, access: Result<Access>, line: Option<f64>, time: u64) {
+    /// Records that a query of `id` starts now. None when its credential could not be read: that
+    /// is the query's result.
+    fn admit<A>(&mut self, id: &str, access: Result<A>, line: Option<f64>, time: u64) -> Option<A> {
         let entry = self.entries.entry(id.into()).or_default();
         entry.attempted_at = Some(time);
         entry.queued = false;
         entry.line = line;
-        let access = match access {
-            Ok(access) => access,
-            Err(_) => {
-                self.complete(
-                    id,
-                    Outcome::failure("unavailable", "无法读取对应账号的凭据，请核对本地认证状态"),
-                    time,
-                );
-                return;
-            }
+        let Ok(access) = access else {
+            self.complete(
+                id,
+                Outcome::failure("unavailable", "无法读取对应账号的凭据，请核对本地认证状态"),
+                time,
+            );
+            return None;
         };
         entry.refreshing = true;
+        Some(access)
+    }
+    pub fn start(&mut self, id: &str, access: Result<Access>, line: Option<f64>, time: u64) {
+        let Some(access) = self.admit(id, access, line, time) else {
+            return;
+        };
         #[cfg(test)]
         let transport = self
             .transport
@@ -746,22 +751,9 @@ impl Runtime {
         line: Option<f64>,
         time: u64,
     ) {
-        let entry = self.entries.entry(id.into()).or_default();
-        entry.attempted_at = Some(time);
-        entry.queued = false;
-        entry.line = line;
-        let access = match access {
-            Ok(access) => access,
-            Err(_) => {
-                self.complete(
-                    id,
-                    Outcome::failure("unavailable", "无法读取对应账号的凭据，请核对本地认证状态"),
-                    time,
-                );
-                return;
-            }
+        let Some(access) = self.admit(id, access, line, time) else {
+            return;
         };
-        entry.refreshing = true;
         #[cfg(test)]
         let transport = self
             .claude_transport
