@@ -250,7 +250,7 @@ fn auth_partial_failure_never_resumes_and_leaves_no_auth_journal() {
         m.db.automation.run.as_ref().unwrap().phase,
         Phase::Switching
     );
-    poll_desktop(&mut m);
+    super::desktop_boundary_tests::poll(&mut m);
     assert_eq!(
         m.db.automation.run.as_ref().unwrap().phase,
         Phase::Switching
@@ -1964,22 +1964,6 @@ fn a_claude_grant_lapsing_within_30_minutes_is_claimed_before_the_line() {
     assert_eq!(CLAIMS.lock().unwrap().len(), 1);
 }
 
-// One poll of the desktop and whatever it starts, as the service tick runs them.
-fn poll_desktop(m: &mut Accounts) {
-    m.desktop.last_poll = 0;
-    m.desktop_tick();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while m.desktop.job.is_some() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "desktop did not settle"
-        );
-        if m.desktop.job.as_ref().is_some_and(|j| j.is_finished()) {
-            m.desktop_tick();
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-}
 #[test]
 fn a_login_whose_reply_was_lost_is_finished_from_the_desktop_and_sessions_resume() {
     // 2026-11-28: Codex 26.11 replaces its main window when the account changes, so the bridge's
@@ -1994,7 +1978,7 @@ fn a_login_whose_reply_was_lost_is_finished_from_the_desktop_and_sessions_resume
         Phase::Switching
     );
     assert!(m.db.accounts[0].native);
-    poll_desktop(&mut m);
+    super::desktop_boundary_tests::poll(&mut m);
     settle(&mut m);
     assert!(m.db.automation.run.is_none());
     assert!(m.db.accounts[1].native);
@@ -2039,7 +2023,7 @@ fn a_run_stopped_for_checking_blocks_only_the_next_desktop_switch() {
     assert!(m.ensure_idle().is_ok());
     assert!(m.request_desktop_switch("a").is_err());
     // The desktop is still polled: the login that landed is finished, so the page shows the target.
-    poll_desktop(&mut m);
+    super::desktop_boundary_tests::poll(&mut m);
     assert!(m.desktop.connected);
     assert!(m.db.accounts[1].native);
     assert_eq!(m.db.desktop.selected.as_deref(), Some("b"));

@@ -787,17 +787,6 @@ fn codex_pair(f: &Fixture, order: Order) -> Accounts {
     m.auto_order_command("codex", "on").unwrap();
     m
 }
-fn settle_desktop(m: &mut Accounts) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while let Some(job) = m.desktop.job.as_ref() {
-        assert!(std::time::Instant::now() < deadline);
-        if job.is_finished() {
-            m.desktop_tick();
-        } else {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-}
 
 #[test]
 fn a_switch_by_hand_holds_the_queue_only_once_the_switch_lands() {
@@ -806,7 +795,7 @@ fn a_switch_by_hand_holds_the_queue_only_once_the_switch_lands() {
     // The desktop refuses: the switch never lands, so nothing holds, and the wait runs out.
     fs::write(f.root.join("fail-preflight"), "busy").unwrap();
     m.activate_by_person("b", true).unwrap();
-    settle_desktop(&mut m);
+    super::desktop_boundary_tests::finish(&mut m);
     tick(&mut m);
     assert_eq!(signed_in(&m, "codex"), "a");
     assert!(m.db.automation.hold_until.codex.is_none());
@@ -817,7 +806,7 @@ fn a_switch_by_hand_holds_the_queue_only_once_the_switch_lands() {
     fs::remove_file(f.root.join("fail-preflight")).unwrap();
     m.activate_by_person("b", true).unwrap();
     assert!(m.db.automation.hold_until.codex.is_none());
-    settle_desktop(&mut m);
+    super::desktop_boundary_tests::finish(&mut m);
     assert_eq!(signed_in(&m, "codex"), "b");
     tick(&mut m);
     assert!(m.db.automation.hold_until.codex.is_some());
