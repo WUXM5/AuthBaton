@@ -414,14 +414,15 @@ impl Runtime {
             } else {
                 self.config.owners.insert(id.clone(), owner);
                 let version = |lease: &Value| lease["version"].as_u64();
-                if self
-                    .leases
-                    .get(&id)
-                    .is_none_or(|old| version(old) < version(&lease))
-                {
+                let held = self.leases.get(&id).map(version);
+                if held.is_none_or(|held| held < version(&lease)) {
                     self.leased_at.insert(id.clone(), now());
                 }
-                self.leases.insert(id, lease);
+                // A reply from before the login was renewed, in after the one from after it: its
+                // access is revoked.
+                if held.is_none_or(|held| held <= version(&lease)) {
+                    self.leases.insert(id, lease);
+                }
                 changed = true;
             }
         }

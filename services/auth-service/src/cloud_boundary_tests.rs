@@ -1746,3 +1746,38 @@ fn a_refusal_names_the_version_held_once_a_minute_and_never_a_lease_just_in() {
     finish_cloud(&mut m);
     assert_eq!(named(), [1, 2]);
 }
+
+/// The routine sync of the account in use and a lease naming a refused version can be out side by
+/// side. The sync read the lease from before the renewal and may come in after the one from after
+/// it: its access is revoked already.
+#[test]
+fn a_cloud_lease_that_comes_in_after_a_newer_one_does_not_replace_it() {
+    let f = Fixture::new();
+    let mut m = paired(&f);
+    let first = codex("orbit", "SYNTHETIC-orbit-cloud-refresh", 1);
+    add_cloud_row(&mut m, "orbit", "cloud-orbit", &first, "other");
+    let renewed = codex("orbit", "SYNTHETIC-orbit-cloud-renewed", 2);
+    let old = lease_of("cloud-orbit", &first);
+    let mut next = lease_of("cloud-orbit", &renewed);
+    next["version"] = json!(2);
+    worker(move |action, body, _| match action {
+        "lease" if body["rejected_version"] == 1 => Ok(next.clone()),
+        "lease" => Ok(old.clone()),
+        _ => panic!("unexpected synthetic cloud action {action}"),
+    });
+    // The sync has read version 1 and is still writing it into the default login.
+    let release = m
+        .cloud
+        .start_light_held("sync:codex", f.platform.clone(), |cfg, p| {
+            crate::cloud::lease(cfg, p, "cloud-orbit".into(), None)
+        });
+    m.cloud_access_refused("orbit");
+    while m.cloud.light_running("lease:cloud-orbit") {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        m.cloud.poll();
+    }
+    assert_eq!(m.cloud.lease("cloud-orbit").unwrap()["version"], 2);
+    release.send(()).unwrap();
+    finish_cloud(&mut m);
+    assert_eq!(m.cloud.lease("cloud-orbit").unwrap()["version"], 2);
+}
