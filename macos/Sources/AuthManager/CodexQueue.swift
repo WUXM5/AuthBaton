@@ -394,37 +394,9 @@ struct CodexDrawer: View {
 
     var body: some View {
         let rules = directory.strategy?.config.accounts.count ?? 0
-        VStack(alignment: .leading, spacing: 6) {
-            Button { withAnimation(.easeOut(duration: 0.18)) { opened.toggle() } } label: {
-                HStack(spacing: 7) {
-                    Icon(.tray, size: 13, color: Palette.ink2)
-                    Text("不参与自动接力").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
-                    Text("\(accounts.count) 个账号 · " + (opened ? "只能手动换上" : accounts.map(\.displayName).joined(separator: "、")))
-                        .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
-                    Spacer(minLength: 8)
-                    // The service keeps at most 32 rules; near the limit, say how many are left.
-                    if rules >= 24 {
-                        Text("\(rules) / \(RelayRules.limit) 个账号").font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(rules >= RelayRules.limit ? Palette.attentionText : Palette.ink3)
-                            .help(rules >= RelayRules.limit ? "接力最多 \(RelayRules.limit) 个账号；先移除不用的账号，再加入新的" : "接力最多 \(RelayRules.limit) 个账号")
-                    }
-                    HStack(spacing: 4) {
-                        Text(opened ? "收起" : "展开")
-                        Icon(.chevronDown, size: 9, color: Palette.ink3, weight: 2.4).rotationEffect(.degrees(opened ? 180 : 0))
-                    }
-                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink2)
-                }
-                .padding(.horizontal, 4).frame(height: 26)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if opened {
-                ForEach(accounts) { account in row(account, rules: rules) }
-            }
+        RelayDrawer(title: "不参与自动接力", names: accounts.map(\.displayName), open: $opened, rules: rules) {
+            ForEach(accounts) { account in row(account, rules: rules) }
         }
-        .padding(8)
-        .background(Palette.panel, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(Palette.ring, lineWidth: 1))
     }
 
     private func row(_ account: ManagedAccount, rules: Int) -> some View {

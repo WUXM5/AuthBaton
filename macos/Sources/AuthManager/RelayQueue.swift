@@ -645,6 +645,48 @@ extension AccountDirectory {
     }
 }
 
+// The accounts outside a tool's relay, under one line that folds them away: folded, it names them.
+struct RelayDrawer<Rows: View>: View {
+    let title: String
+    let names: [String]
+    @Binding var open: Bool
+    // How many rules the relay holds, where the drawer is where accounts join it.
+    var rules: Int? = nil
+    @ViewBuilder let rows: () -> Rows
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { withAnimation(.easeOut(duration: 0.18)) { open.toggle() } } label: {
+                HStack(spacing: 7) {
+                    Icon(.tray, size: 13, color: Palette.ink2)
+                    Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
+                    Text("\(names.count) 个账号 · " + (open ? "只能手动换上" : names.joined(separator: "、")))
+                        .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                    Spacer(minLength: 8)
+                    // The service keeps at most 32 rules; near the limit, say how many are left.
+                    if let rules, rules >= 24 {
+                        Text("\(rules) / \(RelayRules.limit) 个账号").font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(rules >= RelayRules.limit ? Palette.attentionText : Palette.ink3)
+                            .help(rules >= RelayRules.limit ? "接力最多 \(RelayRules.limit) 个账号；先移除不用的账号，再加入新的" : "接力最多 \(RelayRules.limit) 个账号")
+                    }
+                    HStack(spacing: 4) {
+                        Text(open ? "收起" : "展开")
+                        Icon(.chevronDown, size: 9, color: Palette.ink3, weight: 2.4).rotationEffect(.degrees(open ? 180 : 0))
+                    }
+                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink2)
+                }
+                .padding(.horizontal, 4).frame(height: 26)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open { rows() }
+        }
+        .padding(8)
+        .background(Palette.panel, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(Palette.ring, lineWidth: 1))
+    }
+}
+
 // The wing that is open, so its queue row is outlined with it.
 @MainActor final class RelayWing: ObservableObject {
     static let shared = RelayWing()

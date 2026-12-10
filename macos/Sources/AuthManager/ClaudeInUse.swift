@@ -932,34 +932,12 @@ struct ClaudeDrawer: View {
     let join: (ClaudeEntry) -> (title: String, action: () -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button { withAnimation(.easeOut(duration: 0.18)) { opened.toggle() } } label: {
-                HStack(spacing: 7) {
-                    Icon(.tray, size: 13, color: Palette.ink2)
-                    Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
-                    Text("\(entries.count) 个账号 · " + (opened ? "只能手动换上" : entries.map(\.name).joined(separator: "、")))
-                        .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
-                    Spacer(minLength: 8)
-                    HStack(spacing: 4) {
-                        Text(opened ? "收起" : "展开")
-                        Icon(.chevronDown, size: 9, color: Palette.ink3, weight: 2.4).rotationEffect(.degrees(opened ? 180 : 0))
-                    }
-                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink2)
-                }
-                .padding(.horizontal, 4).frame(height: 26)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if opened {
-                ForEach(entries) { entry in
-                    ClaudeRelayRow(entry: entry, kind: .drawer, use: use, directory: directory, present: present,
-                                   switchTo: { switchTo(entry, $0) }, join: join(entry))
-                }
+        RelayDrawer(title: title, names: entries.map(\.name), open: $opened) {
+            ForEach(entries) { entry in
+                ClaudeRelayRow(entry: entry, kind: .drawer, use: use, directory: directory, present: present,
+                               switchTo: { switchTo(entry, $0) }, join: join(entry))
             }
         }
-        .padding(8)
-        .background(Palette.panel, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(Palette.ring, lineWidth: 1))
     }
 }
 
