@@ -502,6 +502,53 @@ fn jwt(claims: Value) -> String {
     format!("x.{}.x", URL_SAFE_NO_PAD.encode(claims.to_string()))
 }
 
+#[test]
+fn a_store_without_a_login_is_not_a_store_that_cannot_be_read() {
+    let fixture = Fixture::new();
+    let unasked = |_: &Bundle| -> Result<String> { Err("synthetic: the owner is not asked") };
+    for mode in ["file", "auto", "keyring"] {
+        let mut native = fixture.native();
+        native.mode = mode.into();
+        // Nothing stored: whoever asks whether there is a login hears that there is none,
+        let platform = &fixture.platform;
+        assert!(native.login(platform).unwrap().is_none(), "{mode}");
+        assert!(native.login_or_projection(platform).unwrap().is_none());
+        assert!(native.cloud_existing(platform).unwrap().is_none());
+        assert!(
+            native
+                .recover_switch(platform, &[], &unasked)
+                .unwrap()
+                .is_none()
+        );
+        // and whoever needs the login is told it is missing.
+        let missing = if mode == "keyring" {
+            "原生钥匙串凭据不存在"
+        } else {
+            "原生凭据不存在"
+        };
+        assert_eq!(native.read(platform).err(), Some(missing));
+        assert_eq!(native.cloud_read(platform).err(), Some(missing));
+    }
+    // A credential that cannot be read is an error to each of them, never "no login".
+    let native = fixture.native();
+    let platform = &fixture.platform;
+    let file = native.directory.join(".credentials.json");
+    fs::write(&file, b"SYNTHETIC_NOT_JSON").unwrap();
+    let unreadable = Some("认证存储格式无效");
+    assert_eq!(native.login(platform).err(), unreadable);
+    assert_eq!(native.login_or_projection(platform).err(), unreadable);
+    assert_eq!(native.cloud_existing(platform).err(), unreadable);
+    assert_eq!(
+        native.recover_switch(platform, &[], &unasked).err(),
+        unreadable
+    );
+    assert_eq!(
+        native.initialize(platform, &claude("a", "SYNTHETIC_REFRESH")),
+        Err("原生认证已经存在，不能按空账号初始化")
+    );
+    assert_eq!(fs::read(&file).unwrap(), b"SYNTHETIC_NOT_JSON");
+}
+
 fn codex_bundle() -> Bundle {
     let id = jwt(json!({"https://api.openai.com/auth":{
         "chatgpt_user_id":"synthetic-user","chatgpt_account_id":"synthetic-account"}}));
