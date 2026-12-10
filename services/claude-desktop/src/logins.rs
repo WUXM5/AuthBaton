@@ -19,6 +19,7 @@
 //! (cc-same's serde_json kept its keys in order; here a `Map` sorts them), and the keys set aside
 //! keep the bytes Claude wrote. The steps after Claude has quit are told to the [`desktop::Watch`].
 //! The journal has each move on disk before it happens (cc-same wrote it down afterwards).
+//! cc-same's `recover_if_idle` is left out: the service calls [`recover`] through `api::recover`.
 
 use crate::bypass::{self, Carried};
 use crate::ctx::Ctx;
@@ -464,18 +465,6 @@ fn desktop_json(config: &Map<String, Value>) -> Result<Vec<u8>> {
         serde_json::Serializer::with_formatter(&mut out, serde_json::ser::PrettyFormatter::with_indent(b"\t"));
     config.serialize(&mut ser)?;
     Ok(out)
-}
-
-/// `recover`, if Claude is not running and no other run is busy: for startup.
-pub fn recover_if_idle(ctx: &Ctx) {
-    if desktop::is_running(ctx) {
-        return;
-    }
-    if let Ok(_lock) = crate::apply::Lock::acquire(ctx, Duration::ZERO) {
-        if let Err(e) = recover(&ctx.paths) {
-            ctx.log(format!("finishing an interrupted account switch: {e:#}"));
-        }
-    }
 }
 
 /// AuthManager: a switch was cut short and waits for [`recover`].

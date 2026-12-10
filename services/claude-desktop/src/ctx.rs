@@ -1,4 +1,5 @@
 // 派生自 cc-same crates/core/src/ctx.rs（v0.1.12, MIT, Songkeys）
+// AuthManager: `Logger::set_sink` is left out; the sink is chosen once, when the engine is made.
 use crate::config::Config;
 use crate::fsx;
 use crate::model::Record;
@@ -40,10 +41,6 @@ pub struct Logger {
 impl Logger {
     pub fn new(sink: LogSink) -> Logger {
         Logger { sink: Mutex::new(sink) }
-    }
-
-    pub fn set_sink(&self, sink: LogSink) {
-        *self.sink.lock().unwrap() = sink;
     }
 
     pub fn log(&self, msg: impl AsRef<str>) {

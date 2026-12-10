@@ -11,7 +11,7 @@
 //! AuthManager: a change keeps the rest of Claude Code's settings file as written (cc-same's
 //! serde_json kept its keys in order; here a `Map` would sort them), the backup is named
 //! `.authmanager-backup-<time>`, and cc-same's own earlier change (0.1.0's ten years) is not ours
-//! to undo.
+//! to undo. cc-same's `set_cleanup_days` is left out: nothing here sets the period by hand.
 
 use crate::fsx;
 use crate::jsonraw;
@@ -141,12 +141,6 @@ pub fn undo(paths: &Paths) -> Result<bool> {
     write_key(paths, &u.key, u.previous)?;
     let _ = fs::remove_file(paths.retention_undo_file());
     Ok(true)
-}
-
-/// Set `cleanupPeriodDays` (terminal sessions and other data). Claude Code rejects 0.
-pub fn set_cleanup_days(paths: &Paths, days: u32) -> Result<Option<PathBuf>> {
-    anyhow::ensure!(days >= 1, "cleanupPeriodDays must be at least 1 (Claude Code rejects 0)");
-    write_key(paths, CLEANUP, Some(Value::from(days)))
 }
 
 fn change(paths: &Paths, key: &str, value: Option<Value>) -> Result<()> {

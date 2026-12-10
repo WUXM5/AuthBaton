@@ -18,7 +18,7 @@
 //! nothing of the service's environment reaches it; [`Watch`] also hears the steps of a switch
 //! after Claude has quit ([`Step`]). A quit waits only for Claude's own processes (not what
 //! another app starts from its bundle), and opens Claude again when Claude itself quit but the
-//! quit did not go through.
+//! quit did not go through. cc-same's `last_init_pair` is left out: nothing here asks for it.
 
 use crate::ctx::{Ctx, LogScan};
 use crate::fsx;
@@ -413,11 +413,6 @@ fn relogin_logged(ctx: &Ctx) -> bool {
         }
     }
     false
-}
-
-/// Account and org from the newest "Initialization succeeded" line in Desktop's log.
-pub fn last_init_pair(ctx: &Ctx) -> Option<(String, String)> {
-    last_init(ctx).map(|i| (i.acct, i.org))
 }
 
 fn find_all(hay: &[u8], needle: &[u8]) -> Vec<usize> {
