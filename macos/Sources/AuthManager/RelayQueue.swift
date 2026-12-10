@@ -487,6 +487,27 @@ struct ChipPress: ButtonStyle {
     }
 }
 
+// The chevron at the end of a queue row that opens its card where it stands, and the one on that card that folds it back.
+struct FoldButton: View {
+    let open: Bool
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            if open {
+                Icon(.chevronDown, size: 11, color: Palette.ink3, weight: 2).rotationEffect(.degrees(180))
+                    .frame(width: 26, height: 26).contentShape(Circle())
+            } else {
+                Icon(.chevronRight, size: 11, color: Palette.ink3, weight: 2).frame(width: 22, height: 24).contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .help(open ? "收起" : "在这里展开")
+        .accessibilityLabel((open ? "收起 " : "展开 ") + label)
+    }
+}
+
 // The opened line: 见底线, 见底时 and 参与. Each change takes effect at once; the line steps wait a moment so a few
 // clicks send one change.
 struct RelayRuleEditor: View {

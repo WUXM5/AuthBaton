@@ -304,15 +304,7 @@ struct CodexCard: View {
                         }
                         .font(.system(size: 11)).foregroundStyle(Palette.ink3).fixedSize()
                     }
-                    if let collapse {
-                        Button(action: collapse) {
-                            Icon(.chevronDown, size: 11, color: Palette.ink3, weight: 2).rotationEffect(.degrees(180))
-                                .frame(width: 26, height: 26).contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("收起")
-                        .accessibilityLabel("收起 \(account.displayName)")
-                    }
+                    if let collapse { FoldButton(open: true, label: account.displayName, action: collapse) }
                     AccountMenu(account: account, directory: directory, open: open)
                 }
                 // An Antigravity account's numbers are Gemini's; like a Claude card, a week at its line shows when it is back.

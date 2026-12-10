@@ -764,14 +764,7 @@ struct ClaudeRelayRow: View {
                 ResetCountChip(account: cli, directory: directory, count: count, help: "剩 \(count) 张重置卡", open: { present(.account($0)) })
             }
             primary
-            if let expand, cli != nil {
-                Button(action: expand) {
-                    Icon(.chevronRight, size: 11, color: Palette.ink3, weight: 2).frame(width: 22, height: 24).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("在这里展开")
-                .accessibilityLabel("展开 \(entry.name)")
-            }
+            if let expand, cli != nil { FoldButton(open: false, label: entry.name, action: expand) }
         }
     }
 

@@ -286,14 +286,7 @@ struct CodexRelayRow: View {
                     CodexRowActions(account: account, directory: directory, open: open)
                 }
                 AccountMenu(account: account, directory: directory, open: open)
-                if let expand {
-                    Button(action: expand) {
-                        Icon(.chevronRight, size: 11, color: Palette.ink3, weight: 2).frame(width: 22, height: 24).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("在这里展开")
-                    .accessibilityLabel("展开 \(account.displayName)")
-                }
+                if let expand { FoldButton(open: false, label: account.displayName, action: expand) }
             }
             .fixedSize().frame(minWidth: 186, alignment: .trailing)
         }
