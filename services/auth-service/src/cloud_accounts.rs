@@ -70,18 +70,33 @@ impl Accounts {
         self.cloud_lease_id(&account.id)
             .is_none_or(|cloud_id| self.cloud.lease(cloud_id).is_some())
     }
-    /// A quota read got 401 with a cloud row's leased access: the cloud renews it when asked for a
-    /// lease naming that version (12-03: one was refused days before its expiry). Only the Mac can
-    /// tell, as chatgpt.com refuses the Worker's egress (2026-11-25).
+    /// A quota read or the Code relay got 401 with a cloud row's leased access: the cloud renews it
+    /// when asked for a lease naming that version (12-03: one was refused days before its expiry).
+    /// Only the Mac can tell, as chatgpt.com refuses the Worker's egress (2026-11-25). As for an
+    /// external row, never for a lease that came in a moment ago, and once a minute an account at
+    /// most: whoever was refused may still hold the access from before the last renewal, and each
+    /// renewal revokes the access before it.
     pub(super) fn cloud_access_refused(&mut self, id: &str) {
         let Some(cloud_id) = self.cloud_lease_id(id).map(str::to_string) else {
             return;
         };
+        let time = now();
+        let within = |at: Option<&u64>, seconds: u64| at.is_some_and(|at| *at + seconds > time);
+        let (tag, tried) = (format!("lease:{cloud_id}"), format!("refused:{cloud_id}"));
+        // A lease on its way names no version: the refusal is passed on once that one is in.
+        if within(self.cloud.leased_at.get(&cloud_id), 30)
+            || within(self.cloud.lease_tried.get(&tried), 60)
+            || self.cloud.light_running(&tag)
+        {
+            return;
+        }
         let rejected = self.cloud.lease(&cloud_id).and_then(|l| l["version"].as_u64());
-        let tag = format!("lease:{cloud_id}");
-        let _ = self.cloud.start_light(&tag, self.platform.clone(), move |cfg, p| {
+        let started = self.cloud.start_light(&tag, self.platform.clone(), move |cfg, p| {
             cloud::lease(cfg, p, cloud_id, rejected)
         });
+        if started.is_ok() {
+            self.cloud.lease_tried.insert(tried, time);
+        }
     }
     pub fn begin_cloud_login(&mut self, cloud_id: &str, login: &mut LoginManager) -> Result<()> {
         self.ensure_idle()?;

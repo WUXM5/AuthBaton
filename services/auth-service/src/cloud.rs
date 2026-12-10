@@ -179,6 +179,8 @@ pub struct Runtime {
     leases: HashMap<String, Value>,
     /// When a lease was last asked for, per cloud id, so a failing one is not asked every tick.
     pub lease_tried: HashMap<String, u64>,
+    /// Cloud id → when the lease held now came in.
+    pub leased_at: HashMap<String, u64>,
 }
 pub struct Update {
     pub config: Config,
@@ -206,6 +208,7 @@ impl Runtime {
             next_commit: 0,
             leases: HashMap::new(),
             lease_tried: HashMap::new(),
+            leased_at: HashMap::new(),
         })
     }
     pub fn snapshot(&self) -> Value {
@@ -410,6 +413,14 @@ impl Runtime {
                 self.light_error = Some("云端账号身份已变化，已停止领取".into());
             } else {
                 self.config.owners.insert(id.clone(), owner);
+                let version = |lease: &Value| lease["version"].as_u64();
+                if self
+                    .leases
+                    .get(&id)
+                    .is_none_or(|old| version(old) < version(&lease))
+                {
+                    self.leased_at.insert(id.clone(), now());
+                }
                 self.leases.insert(id, lease);
                 changed = true;
             }

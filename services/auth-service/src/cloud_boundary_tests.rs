@@ -1692,3 +1692,57 @@ fn a_quota_read_refused_with_a_cloud_rows_access_gets_the_cloud_to_renew_it() {
     assert_eq!(actions(&calls), ["lease"]);
     assert_eq!(m.cloud.lease("cloud-orbit").unwrap()["version"], 2);
 }
+
+/// A 401 with a cloud row's leased access: the cloud renews the login when the lease asked for
+/// names that version. Never for a lease that only just came in, and once a minute at most.
+#[test]
+fn a_refusal_names_the_version_held_once_a_minute_and_never_a_lease_just_in() {
+    let f = Fixture::new();
+    let mut m = paired(&f);
+    let first = codex("orbit", "SYNTHETIC-orbit-cloud-refresh", 1);
+    add_cloud_row(&mut m, "orbit", "cloud-orbit", &first, "other");
+    let renewed = codex("orbit", "SYNTHETIC-orbit-cloud-renewed", 2);
+    let mut next = lease_of("cloud-orbit", &renewed);
+    next["version"] = json!(2);
+    let calls = worker(move |action, _, _| match action {
+        "lease" => Ok(next.clone()),
+        _ => panic!("unexpected synthetic cloud action {action}"),
+    });
+    let named = || -> Vec<u64> {
+        calls
+            .borrow()
+            .iter()
+            .filter_map(|(_, body)| body["rejected_version"].as_u64())
+            .collect()
+    };
+    // Two requests went out on version 1, which the cloud renewed meanwhile. The first 401 names it.
+    m.cloud_access_refused("orbit");
+    finish_cloud(&mut m);
+    assert_eq!(named(), [1]);
+    assert_eq!(m.cloud.lease("cloud-orbit").unwrap()["version"], 2);
+    // The second 401 comes once version 2 is in: that is not the access it was refused with.
+    m.cloud_access_refused("orbit");
+    finish_cloud(&mut m);
+    assert_eq!(named(), [1], "version 2 was never refused");
+    // Later a 401 is about version 2, but one refusal was passed on within the minute.
+    let earlier = now() - 60;
+    m.cloud.leased_at.insert("cloud-orbit".into(), earlier);
+    m.cloud_access_refused("orbit");
+    finish_cloud(&mut m);
+    assert_eq!(named(), [1]);
+    // A lease on its way names no version: the 401 that meets it does not count as passed on.
+    let tried = "refused:cloud-orbit".to_string();
+    m.cloud.lease_tried.insert(tried.clone(), earlier);
+    m.cloud
+        .start_light("lease:cloud-orbit", f.platform.clone(), |cfg, p| {
+            crate::cloud::lease(cfg, p, "cloud-orbit".into(), None)
+        })
+        .unwrap();
+    m.cloud_access_refused("orbit");
+    assert_eq!(m.cloud.lease_tried[&tried], earlier);
+    finish_cloud(&mut m);
+    assert_eq!(named(), [1]);
+    m.cloud_access_refused("orbit");
+    finish_cloud(&mut m);
+    assert_eq!(named(), [1, 2]);
+}
