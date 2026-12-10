@@ -25,6 +25,9 @@ struct Fake {
     login_as: Mutex<Option<Value>>,
     cancelled: AtomicBool,
     claim_failures: Mutex<u32>,
+    /// Where the service keeps its files, to note what they say when a reset claim arrives.
+    watch_disk: Mutex<Option<PathBuf>>,
+    disk_at_claim: Mutex<Option<store::State>>,
     /// No private server starts.
     isolate_down: AtomicBool,
 }
@@ -125,6 +128,9 @@ impl Fake {
                     .ok_or("Antigravity 语言服务报错")
             }
             "ClaimBankedQuotaReset" => {
+                if let Some(root) = &*self.watch_disk.lock().unwrap() {
+                    *self.disk_at_claim.lock().unwrap() = store::load(root).ok();
+                }
                 let mut failures = self.claim_failures.lock().unwrap();
                 if *failures > 0 {
                     *failures -= 1;
@@ -945,13 +951,18 @@ fn a_retry_that_cannot_go_out_leaves_a_reset_that_did_as_the_episode_s_one() {
     let mut lab = Lab::new();
     let nova = low_with_a_card(&mut lab);
     *lab.fake.claim_failures.lock().unwrap() = 1;
+    *lab.fake.watch_disk.lock().unwrap() = Some(lab.root.clone());
     lab.command("refresh", Some(&nova), false).unwrap();
     let mut at = NOW + 60;
     lab.settle(at);
     assert_eq!(lab.fake.methods(None, "ClaimBankedQuotaReset").len(), 1);
-    // It went out and may have gone through: asked again under the same ID only, here and after
-    // a restart, and given up on when no retry can go out.
+    // It went out and may have gone through, and the service was killed there: its files are as
+    // they were when the request left. Asked again under the same ID only after the restart, and
+    // given up on when no retry can go out.
     lab.fake.isolate_down.store(true, Ordering::Release);
+    lab.runtime.stop();
+    let sent = lab.fake.disk_at_claim.lock().unwrap().take().unwrap();
+    store::save(&lab.root, &sent).unwrap();
     lab.restart();
     for _ in 0..CLAIM_ATTEMPTS {
         at += QUOTA_RETRY;
