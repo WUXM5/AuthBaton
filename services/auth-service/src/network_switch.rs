@@ -1514,6 +1514,25 @@ mod tests {
         }
         rt.snapshot()["operation"].clone()
     }
+    fn remember(rt: &Runtime, ssid: &str) {
+        rt.shared
+            .state
+            .lock()
+            .unwrap()
+            .remembered
+            .insert(ssid.into());
+    }
+    /// The wait for a quiet moment has run out.
+    fn expire(rt: &Runtime) {
+        rt.shared
+            .state
+            .lock()
+            .unwrap()
+            .operation
+            .as_mut()
+            .unwrap()
+            .deadline = Instant::now();
+    }
     fn event(session: &str, event: &str, request: &str) -> ModEvent {
         ModEvent {
             session: session.into(),
@@ -1581,12 +1600,7 @@ mod tests {
             .lock()
             .unwrap()
             .insert("Home".into(), "old-pass".into());
-        rt.shared
-            .state
-            .lock()
-            .unwrap()
-            .remembered
-            .insert("Home".into());
+        remember(&rt, "Home");
         fake.results
             .lock()
             .unwrap()
@@ -1605,12 +1619,7 @@ mod tests {
             .unwrap()
             .insert("Home".into(), "home-pass".into());
         let mut rt = runtime(fake.clone());
-        rt.shared
-            .state
-            .lock()
-            .unwrap()
-            .remembered
-            .insert("Home".into());
+        remember(&rt, "Home");
         // networksetup timed out, or printed something other than its two refusals.
         fake.results
             .lock()
@@ -1659,12 +1668,7 @@ mod tests {
         fake.reachable.store(true, Ordering::Release);
         let mut rt = runtime(fake.clone());
         assert_eq!(rt.mod_event(&event("s1", "begin", "r1")), ModReply::Go);
-        rt.shared
-            .state
-            .lock()
-            .unwrap()
-            .remembered
-            .insert("Home".into());
+        remember(&rt, "Home");
         fake.stored
             .lock()
             .unwrap()
@@ -1707,21 +1711,9 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let mut rt = runtime(fake.clone());
         rt.mod_event(&event("s1", "begin", "r1"));
-        rt.shared
-            .state
-            .lock()
-            .unwrap()
-            .remembered
-            .insert("Home".into());
+        remember(&rt, "Home");
         switch(&mut rt, None, Some("Home"), None).unwrap();
-        rt.shared
-            .state
-            .lock()
-            .unwrap()
-            .operation
-            .as_mut()
-            .unwrap()
-            .deadline = Instant::now();
+        expire(&rt);
         let op = wait(&mut rt);
         assert_eq!(op["step"], "timeout");
         assert!(fake.joins.lock().unwrap().is_empty());
@@ -1747,23 +1739,11 @@ mod tests {
         rt.shared.monitored.store(true, Ordering::Release);
         // A reading from before the switch began does not count.
         rt.shared.state.lock().unwrap().sampled_at = Some(Instant::now());
-        rt.shared
-            .state
-            .lock()
-            .unwrap()
-            .remembered
-            .insert("Home".into());
+        remember(&rt, "Home");
         switch(&mut rt, None, Some("Home"), None).unwrap();
         std::thread::sleep(Duration::from_millis(80));
         assert_eq!(rt.snapshot()["operation"]["step"], "waiting");
-        rt.shared
-            .state
-            .lock()
-            .unwrap()
-            .operation
-            .as_mut()
-            .unwrap()
-            .deadline = Instant::now();
+        expire(&rt);
         assert_eq!(wait(&mut rt)["step"], "timeout");
         assert!(fake.joins.lock().unwrap().is_empty());
         // With a fresh quiet reading it goes ahead.
