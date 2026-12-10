@@ -200,6 +200,19 @@ pub fn configure(command: &mut Command, url: &str) -> Result<()> {
     Ok(())
 }
 
+/// A value for a line of the `--config` file curl reads on stdin, quoted so that it stays one
+/// value on that line.
+pub fn config_quote(value: &str) -> String {
+    format!(
+        "\"{}\"",
+        value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+    )
+}
+
 /// `url` is where the request goes; the URL itself is passed to curl in `args` or `input`.
 pub fn curl(url: &str, args: &[&str], input: &[u8], timeout: Duration) -> Result<Vec<u8>> {
     pipe_command_with_environment(
@@ -289,6 +302,11 @@ mod tests {
 
     fn no_pac(_: &str) -> Result<Vec<(String, String)>> {
         panic!("manual or explicit settings never run a PAC script")
+    }
+
+    #[test]
+    fn a_config_value_stays_one_quoted_value_on_its_line() {
+        assert_eq!(config_quote("a\"b\\c\nd\re"), r#""a\"b\\c\nd\re""#);
     }
 
     #[test]

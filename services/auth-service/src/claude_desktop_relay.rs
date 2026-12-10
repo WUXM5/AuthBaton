@@ -30,8 +30,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -400,9 +399,12 @@ impl Runtime {
             return Self::off();
         }
         let sock_path = root.join("claude-desktop-relay.sock");
-        let Ok(listener) = bind_socket(&sock_path) else {
+        let Ok(listener) = crate::platform::bind_socket(&sock_path) else {
             return Self::off();
         };
+        if listener.set_nonblocking(true).is_err() {
+            return Self::off();
+        }
         let remote_settings = home.join(".claude/remote-settings.json");
         let install_state = inspect_install_state_at(Path::new(MANAGED_DIR), &remote_settings);
         let ctx = Arc::new(BrokerContext {
@@ -435,11 +437,16 @@ impl Runtime {
         }
     }
 
-    /// The account a Code-tab request would be leased now (usage attribution): the first
-    /// candidate, as `/v1/lease` without exclusions; None while seamless switching is off.
+    /// The account a Code-tab request goes out on now (usage attribution): the first candidate
+    /// whose token has not been refused, as `/v1/lease` without exclusions gives. None while
+    /// seamless switching is off or lends nothing, when the Desktop's own request goes out.
     pub fn leased_id(&self) -> Option<String> {
         let state = self.ctx.as_ref()?.state.read().ok()?;
-        state.ordered(&[]).first().map(|account| account.id.clone())
+        state
+            .ordered(&[])
+            .into_iter()
+            .find(|account| state.refused_at(account).is_none())
+            .map(|account| account.id.clone())
     }
 
     pub fn is_active_runtime(&self) -> bool {
@@ -926,6 +933,25 @@ fn run_osascript_admin(shell_script: &str, prompt: &str) -> Result<(), String> {
     }
 }
 
+/// The lines that put a staged managed-settings.json in place of `target`: copied beside it,
+/// given to root when asked, made readable, then moved over it.
+fn settings_step(staged: &Path, target: &str, with_chown: bool) -> String {
+    let tmp = sh_quote(&format!("{target}.tmp"));
+    let chown = if with_chown {
+        format!("/usr/sbin/chown root:wheel {tmp}\n")
+    } else {
+        String::new()
+    };
+    format!(
+        "/bin/cp {src} {tmp}\n\
+         {chown}\
+         /bin/chmod 0644 {tmp}\n\
+         /bin/mv {tmp} {dst}",
+        src = sh_quote(&staged.to_string_lossy()),
+        dst = sh_quote(target),
+    )
+}
+
 fn build_install_script(
     managed_dir: &str,
     staged_mkt: &Path,
@@ -935,17 +961,8 @@ fn build_install_script(
     let target_mkt = format!("{managed_dir}/{MARKETPLACE_NAME}");
     let target_mkt_tmp = format!("{target_mkt}.tmp");
     let target_settings = format!("{managed_dir}/managed-settings.json");
-    let target_settings_tmp = format!("{target_settings}.tmp");
     let chown_mkt = if with_chown {
         format!("/usr/sbin/chown -R root:wheel {}\n", sh_quote(&target_mkt_tmp))
-    } else {
-        String::new()
-    };
-    let chown_settings = if with_chown {
-        format!(
-            "/usr/sbin/chown root:wheel {}\n",
-            sh_quote(&target_settings_tmp)
-        )
     } else {
         String::new()
     };
@@ -958,17 +975,12 @@ fn build_install_script(
          /bin/chmod -R a+rX,go-w {mkt_tmp}\n\
          /bin/rm -rf {mkt}\n\
          /bin/mv {mkt_tmp} {mkt}\n\
-         /bin/cp {src_settings} {settings_tmp}\n\
-         {chown_settings}\
-         /bin/chmod 0644 {settings_tmp}\n\
-         /bin/mv {settings_tmp} {settings}",
+         {settings}",
         managed = sh_quote(managed_dir),
         mkt_tmp = sh_quote(&target_mkt_tmp),
         src_mkt = sh_quote(&staged_mkt.to_string_lossy()),
         mkt = sh_quote(&target_mkt),
-        src_settings = sh_quote(&staged_settings.to_string_lossy()),
-        settings_tmp = sh_quote(&target_settings_tmp),
-        settings = sh_quote(&target_settings),
+        settings = settings_step(staged_settings, &target_settings, with_chown),
     )
 }
 
@@ -979,25 +991,8 @@ fn build_uninstall_script(
 ) -> String {
     let target_mkt = format!("{managed_dir}/{MARKETPLACE_NAME}");
     let target_settings = format!("{managed_dir}/managed-settings.json");
-    let settings_step = if let Some(staged) = staged_settings {
-        let target_settings_tmp = format!("{target_settings}.tmp");
-        let chown_settings = if with_chown {
-            format!(
-                "/usr/sbin/chown root:wheel {}\n",
-                sh_quote(&target_settings_tmp)
-            )
-        } else {
-            String::new()
-        };
-        format!(
-            "/bin/cp {src} {tmp}\n\
-             {chown_settings}\
-             /bin/chmod 0644 {tmp}\n\
-             /bin/mv {tmp} {dst}",
-            src = sh_quote(&staged.to_string_lossy()),
-            tmp = sh_quote(&target_settings_tmp),
-            dst = sh_quote(&target_settings),
-        )
+    let settings = if let Some(staged) = staged_settings {
+        settings_step(staged, &target_settings, with_chown)
     } else {
         format!(
             "/bin/rm -f {dst}\n\
@@ -1009,7 +1004,7 @@ fn build_uninstall_script(
     format!(
         "set -e\n\
          /bin/rm -rf {mkt}\n\
-         {settings_step}",
+         {settings}",
         mkt = sh_quote(&target_mkt),
     )
 }
@@ -1074,24 +1069,6 @@ fn run_admin_uninstall(stage_parent: &Path) -> Result<(), String> {
 
 // ------------------------------------------------------------------------ Local Unix socket broker
 
-fn bind_socket(path: &Path) -> Result<UnixListener, &'static str> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_socket() => {
-            fs::remove_file(path).map_err(|_| "无法清理旧桌面无感换号 socket")?;
-        }
-        Ok(_) => return Err("桌面无感换号 socket 路径被占用"),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Err("无法检查桌面无感换号 socket"),
-    }
-    let listener = UnixListener::bind(path).map_err(|_| "无法启动桌面无感换号接口")?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .map_err(|_| "无法保护桌面无感换号 socket")?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|_| "无法设置桌面无感换号 socket")?;
-    Ok(listener)
-}
-
 struct ConnGuard(Arc<BrokerContext>);
 impl Drop for ConnGuard {
     fn drop(&mut self) {
@@ -1123,23 +1100,11 @@ fn accept_loop(listener: UnixListener, ctx: Arc<BrokerContext>, stop: Arc<Atomic
     }
 }
 
-fn same_user(stream: &UnixStream) -> io::Result<()> {
-    let (mut uid, mut gid) = (0, 0);
-    // SAFETY: getpeereid only writes the two out-parameters for this connected socket.
-    if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0
-        || uid != unsafe { libc::geteuid() }
-    {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(())
-}
-
+/// The Mod also names the request's `model`, which nothing here reads.
 #[derive(Deserialize, Default)]
 struct LeaseRequest {
     #[serde(default)]
     exclude: Vec<String>,
-    #[serde(default)]
-    model: Option<String>,
     /// The lease this request used before, whose token got a 401.
     #[serde(default)]
     refused: Option<Refused>,
@@ -1165,6 +1130,7 @@ impl Drop for Waiting<'_> {
     }
 }
 
+/// The Mod also sends `switched_from`, the label it moved away from, which nothing here reads.
 #[derive(Deserialize)]
 struct OutcomeRequest {
     id: String,
@@ -1177,8 +1143,6 @@ struct OutcomeRequest {
     uid_rewritten: bool,
     #[serde(default)]
     switched: bool,
-    #[serde(default)]
-    switched_from: Option<String>,
     #[serde(default)]
     rl_status: Option<String>,
     #[serde(default)]
@@ -1200,7 +1164,7 @@ fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    same_user(&stream)?;
+    crate::platform::same_user(&stream)?;
 
     let (status, payload) = match read_request(&mut stream) {
         Ok((Route::Lease, body)) => {
@@ -1218,7 +1182,6 @@ fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<
                     }
                 }
             };
-            let _ = &req.model;
             let named = req.refused.as_ref().filter(|r| !r.r#gen.is_empty());
             if let Some(refused) = named {
                 ctx.state
@@ -1313,7 +1276,6 @@ fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) {
         });
     }
 
-    let _ = &outcome.switched_from;
     ctx.write_diag_log(&json!({
         "at": unix_secs(),
         "path": "/v1/messages",
@@ -1393,6 +1355,7 @@ fn unix_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -1692,27 +1655,7 @@ mod tests {
     #[test]
     fn without_fallbacks_a_429_gets_no_other_account_and_nothing_switches() {
         let dir = temp_dir("no-fallback");
-        let ctx = BrokerContext {
-            state: RwLock::new(SharedState {
-                enabled: true,
-                install_state: InstallState::Installed,
-                desktop_org_uuid: Some("org-same".into()),
-                active: Some(RelayAccount {
-                    id: "acct-a".into(),
-                    label: "主号 A".into(),
-                    account_uuid: "uuid-a".into(),
-                    org_uuid: "org-same".into(),
-                    access_token: "synthetic-secret-a".into(),
-                }),
-                ..SharedState::default()
-            }),
-            events: Mutex::new(VecDeque::new()),
-            relayed_count: AtomicU64::new(0),
-            active_conns: AtomicUsize::new(0),
-            waiting: AtomicUsize::new(0),
-            log_path: dir.join("relay.log"),
-            log_lock: Mutex::new(()),
-        };
+        let ctx = relay_ctx(&dir, vec![]);
         let lease = exchange(&ctx, "/v1/lease", &json!({"exclude": []}));
         assert_eq!(lease["id"], "acct-a");
         assert_eq!(lease["has_fallback"], false);
@@ -1948,4 +1891,24 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn usage_names_the_account_requests_go_out_on_not_one_whose_token_was_refused() {
+        let dir = temp_dir("refused-usage");
+        let ctx = relay_ctx(&dir, vec![relay_account("acct-b", "synthetic-secret-b")]);
+        let runtime = runtime_over(ctx.clone());
+        assert_eq!(runtime.leased_id().as_deref(), Some("acct-a"));
+        refuse_first_lease(&ctx);
+        age(&ctx, "acct-a", WAIT_WITH_BACKUP);
+        let lease = exchange(&ctx, "/v1/lease", &json!({"exclude": []}));
+        assert_eq!(lease["id"], "acct-b");
+        assert_eq!(runtime.leased_id().as_deref(), Some("acct-b"));
+        // With no other account the Desktop's own request goes out: no account is leased.
+        ctx.state.write().unwrap().fallbacks.clear();
+        age(&ctx, "acct-a", WAIT_ALONE);
+        let lease = exchange(&ctx, "/v1/lease", &json!({"exclude": []}));
+        assert_eq!(lease["active"], false);
+        assert_eq!(runtime.leased_id(), None);
+        drop(runtime);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

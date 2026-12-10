@@ -2,7 +2,6 @@ use super::*;
 use crate::cloud::{self, Binding};
 use std::collections::HashSet;
 
-const VAULT: &str = "io.github.wuxm5.authbaton.vault";
 const CLOUD_RENEWS: &str = "这个账号由云端续期，本机不检查也不续期";
 const TRANSFERRING: &str = "正在转换续期方，请等转换完成";
 const NO_LOCAL_CHECK: &str = "云端续期的账号没有本地检查，可以做云端状态检查";
@@ -70,18 +69,33 @@ impl Accounts {
         self.cloud_lease_id(&account.id)
             .is_none_or(|cloud_id| self.cloud.lease(cloud_id).is_some())
     }
-    /// A quota read got 401 with a cloud row's leased access: the cloud renews it when asked for a
-    /// lease naming that version (12-03: one was refused days before its expiry). Only the Mac can
-    /// tell, as chatgpt.com refuses the Worker's egress (2026-11-25).
+    /// A quota read or the Code relay got 401 with a cloud row's leased access: the cloud renews it
+    /// when asked for a lease naming that version (12-03: one was refused days before its expiry).
+    /// Only the Mac can tell, as chatgpt.com refuses the Worker's egress (2026-11-25). As for an
+    /// external row, never for a lease that came in a moment ago, and once a minute an account at
+    /// most: whoever was refused may still hold the access from before the last renewal, and each
+    /// renewal revokes the access before it.
     pub(super) fn cloud_access_refused(&mut self, id: &str) {
         let Some(cloud_id) = self.cloud_lease_id(id).map(str::to_string) else {
             return;
         };
+        let time = now();
+        let within = |at: Option<&u64>, seconds: u64| at.is_some_and(|at| *at + seconds > time);
+        let (tag, tried) = (format!("lease:{cloud_id}"), format!("refused:{cloud_id}"));
+        // A lease on its way names no version: the refusal is passed on once that one is in.
+        if within(self.cloud.leased_at.get(&cloud_id), 30)
+            || within(self.cloud.lease_tried.get(&tried), 60)
+            || self.cloud.light_running(&tag)
+        {
+            return;
+        }
         let rejected = self.cloud.lease(&cloud_id).and_then(|l| l["version"].as_u64());
-        let tag = format!("lease:{cloud_id}");
-        let _ = self.cloud.start_light(&tag, self.platform.clone(), move |cfg, p| {
+        let started = self.cloud.start_light(&tag, self.platform.clone(), move |cfg, p| {
             cloud::lease(cfg, p, cloud_id, rejected)
         });
+        if started.is_ok() {
+            self.cloud.lease_tried.insert(tried, time);
+        }
     }
     pub fn begin_cloud_login(&mut self, cloud_id: &str, login: &mut LoginManager) -> Result<()> {
         self.ensure_idle()?;
@@ -106,23 +120,13 @@ impl Accounts {
         let label = format!("{} · 新授权", cloud["label"].as_str().unwrap_or("云端账号"));
         let id = random_id()?;
         self.db.accounts.push(Account {
-            id: id.clone(),
-            provider: provider.clone(),
-            label: label.clone(),
-            metadata: None,
             native: false,
             automatic: false,
             state: "pending".into(),
             message: "等待官方登录后更新同一云端账号".into(),
-            last_local: None,
-            last_online: None,
-            last_refresh: None,
             next_check: 0,
-            failures: 0,
-            quota: vec![],
-            pending_profile: None,
             warmup: None,
-            warmup_off: None,
+            ..Account::new(id.clone(), &provider, label.clone())
         });
         self.save()?;
         self.cloud
@@ -187,13 +191,7 @@ impl Accounts {
             .as_ref()
             .and_then(|l| l["expires_at"].as_u64())
             .or_else(|| directory.and_then(|d| d["expires_at"].as_u64()));
-        let ruled = self
-            .db
-            .automation
-            .config
-            .accounts
-            .iter()
-            .any(|r| r.id == account.id);
+        let ruled = self.rule(&account.id).is_some();
         json!({
             "id": cloud_id,
             "maintainer": if b.cloud() { "cloud" } else { "local" },
@@ -576,14 +574,14 @@ impl Accounts {
         if self.cloud.config.selected.remove(provider).is_some() {
             let _ = self
                 .platform
-                .delete_key(VAULT, &format!("cloud-native-{provider}"));
+                .vault_delete(&format!("cloud-native-{provider}"));
             if self.cloud.save().is_err() {
                 self.notice = Some("云端在用记录保存失败；下次同步会再核对".into());
             }
         } else if external {
             let _ = self
                 .platform
-                .delete_key(VAULT, &format!("cloud-native-{provider}"));
+                .vault_delete(&format!("cloud-native-{provider}"));
         }
     }
     /// pi's access for a cloud row: the leased access, never a refresh token.
@@ -927,7 +925,7 @@ impl Accounts {
                 self.cloud.config.selected.remove(&b.provider);
                 let _ = self
                     .platform
-                    .delete_key(VAULT, &format!("cloud-native-{}", b.provider));
+                    .vault_delete(&format!("cloud-native-{}", b.provider));
             }
         }
         for b in self.cloud.config.bindings.values_mut() {
@@ -981,26 +979,20 @@ impl Accounts {
                 let provider = d["provider"].as_str().unwrap_or("").to_string();
                 let cloud_id = d["id"].as_str().unwrap_or("").to_string();
                 self.db.accounts.push(Account {
-                    id: row.clone(),
-                    provider: provider.clone(),
-                    label: d["label"]
-                        .as_str()
-                        .and_then(|l| valid_label(l).ok())
-                        .unwrap_or_else(|| placeholder_label(&provider).into()),
-                    metadata: None,
                     native: false,
                     automatic: false,
                     state: "cloud_managed".into(),
                     message: CLOUD_ROW.into(),
-                    last_local: None,
-                    last_online: None,
-                    last_refresh: None,
                     next_check: 0,
-                    failures: 0,
-                    quota: vec![],
-                    pending_profile: None,
                     warmup: super::warmup_accounts::new_warmup(&provider),
-                    warmup_off: None,
+                    ..Account::new(
+                        row.clone(),
+                        &provider,
+                        d["label"]
+                            .as_str()
+                            .and_then(|l| valid_label(l).ok())
+                            .unwrap_or_else(|| placeholder_label(&provider).into()),
+                    )
                 });
                 self.cloud.config.bindings.insert(
                     row,
@@ -1132,7 +1124,7 @@ impl Accounts {
         let Ok(index) = self.index(id) else {
             return;
         };
-        let _ = self.platform.delete_key(VAULT, id);
+        let _ = self.platform.vault_delete(id);
         self.db.accounts.remove(index);
         self.unsaved.remove(id);
         self.quota.forget(id);
@@ -1143,7 +1135,7 @@ impl Accounts {
             return;
         };
         if spent {
-            let _ = self.platform.delete_key(VAULT, id);
+            let _ = self.platform.vault_delete(id);
         }
         let a = &mut self.db.accounts[index];
         a.state = "reauth".into();

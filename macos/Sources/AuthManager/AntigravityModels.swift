@@ -65,6 +65,8 @@ struct AntigravityStatus: Decodable, Equatable, Sendable {
         let queue: [String]
         // Where the rules would switch to now (ready, fresh, every group in use above its line).
         let next: String?
+        // A switch would have nowhere to go now: every other account in the queue is at its line.
+        var depleted: Bool? = nil
     }
 
     // The person's last action, kept until dismissed; a sign-in carries the page to open and, once done, the account.
@@ -92,7 +94,6 @@ struct AntigravityAccount: Decodable, Equatable, Sendable, Identifiable {
     let name: String?
     // The name, or the email when none.
     let label: String
-    let addedAt: Double
     let current: Bool
     let needsLogin: Bool
     let rule: Rule
@@ -292,12 +293,12 @@ extension AntigravityStatus {
             return AntigravityAccount.Window(id: w.name ?? span, span: span, remaining: w.remainingPercent, resetsAt: w.resetsAt, disabled: false).quota()
         }.sorted { $0.label < $1.label }
         let usage = QuotaStatus(state: row.quota == nil ? "unavailable" : "ready", message: "", windows: windows, checkedAt: row.quota?.observedAt,
-                                attemptedAt: nil, nextUpdate: 0, refreshing: false, resetCredits: nil, claudeResets: nil)
+                                refreshing: false, resetCredits: nil, claudeResets: nil)
         var managed = ManagedAccount(
             id: row.key, provider: "antigravity", label: row.label, identity: row.email, plan: nil, expiresAt: nil, refreshExpiresAt: nil,
             native: false, automatic: false, state: "external",
             message: row.mode == "view" ? "额度是 \(row.sourceLabel ?? "来源") 读的" : "正在从 \(row.sourceLabel ?? "来源") 领取登录…",
-            staged: nil, lastLocal: nil, lastOnline: nil, lastRefresh: nil, nextCheck: 0, quota: windows, usage: usage, reset: nil,
+            staged: nil, lastLocal: nil, lastOnline: nil, lastRefresh: nil, nextCheck: 0, usage: usage, reset: nil,
             renewalMode: nil, loginNotice: nil, checkStatus: nil, checkOnline: nil, warmup: nil)
         managed.external = AccountExternal(source: row.source, sourceLabel: row.sourceLabel, accountRef: row.accountRef, mode: row.mode,
                                            joined: false, quotaReadable: row.error == nil, status: row.status,
@@ -323,9 +324,9 @@ extension AntigravityStatus {
         let refreshing = operation.map { $0.running && $0.kind == "refresh" && ($0.account == nil || $0.account == account.id) } ?? false
         // Never read yet but being read now: 正在查额度 rather than 还没查额度.
         let usage = account.quota.map {
-            QuotaStatus(state: "ready", message: "", windows: windows, checkedAt: $0.checkedAt, attemptedAt: nil, nextUpdate: 0,
+            QuotaStatus(state: "ready", message: "", windows: windows, checkedAt: $0.checkedAt,
                         refreshing: refreshing, resetCredits: nil, claudeResets: nil)
-        } ?? (refreshing ? QuotaStatus(state: "pending", message: "", windows: [], checkedAt: nil, attemptedAt: nil, nextUpdate: 0,
+        } ?? (refreshing ? QuotaStatus(state: "pending", message: "", windows: [], checkedAt: nil,
                                        refreshing: true, resetCredits: nil, claudeResets: nil) : nil)
         return ManagedAccount(
             id: account.id, provider: "antigravity", label: account.label, identity: account.email, plan: nil, expiresAt: nil,
@@ -333,7 +334,7 @@ extension AntigravityStatus {
             // A sign-in Google no longer takes asks for a new one; a reading that failed is tried again on its own.
             state: account.needsLogin ? "reauth" : account.quotaError != nil ? "retry" : "healthy",
             message: account.needsLogin ? "Google 不再接受这个账号的登录，重新登录前不能换上，也不参与接力。" : account.quotaError ?? "",
-            staged: nil, lastLocal: nil, lastOnline: nil, lastRefresh: nil, nextCheck: 0, quota: windows, usage: usage, reset: nil,
+            staged: nil, lastLocal: nil, lastOnline: nil, lastRefresh: nil, nextCheck: 0, usage: usage, reset: nil,
             renewalMode: nil, loginNotice: nil, checkStatus: nil, checkOnline: nil, warmup: nil,
             // "synced", not "cloud": nothing renews it there, and nothing the cards say about cloud renewal applies.
             cloud: account.cloud.map {
@@ -343,15 +344,15 @@ extension AntigravityStatus {
     }
 
     // This snapshot as the relay's shared views read a tool (CodexStage, CodexRelayDeck, CodexDrawer): its accounts,
-    // and their rules in the order the relay goes through them now, then the accounts that sit out. Its switch, its
-    // order and its next account stay in `antigravity`, where AccountDirectory's relay readings look for them.
+    // and their rules in the order the person left them, as Codex and Claude's are saved. Its switch, the order the
+    // relay goes through them now and its next account stay in `antigravity`, where AccountDirectory's relay readings
+    // look for them.
     var directory: AccountDirectory {
-        let order = relay.queue + accounts.map(\.id).filter { !relay.queue.contains($0) }
-        let rules = order.compactMap { account($0) }.map {
+        let rules = accounts.map {
             CodexStrategyConfig.Rule(id: $0.id, order: $0.rule.order, participate: $0.rule.participate, below: $0.rule.below)
         }
         let strategy = CodexStrategyStatus(config: CodexStrategyConfig(accounts: rules, tool: "antigravity"), phase: nil, busy: running,
-                                           message: "", lastAt: nil, run: nil)
+                                           message: "", run: nil)
         let rows = (external ?? []).filter { !$0.merged }.map { managed($0) }
         return AccountDirectory(accounts: accounts.map { managed($0) } + rows, busy: running, checksBlocked: nil, recoveryNeeded: false, notice: nil,
                                 maintenanceRunning: true, desktop: nil, strategy: strategy, antigravity: self)
@@ -365,6 +366,6 @@ extension AntigravityStatus {
             return account(rule.id)?.rule == next ? nil : (rule.id, next)
         }
         let order = config.accounts.map(\.id)
-        return (rules, order == directory.strategy?.config.accounts.map(\.id) ? nil : order)
+        return (rules, order == accounts.map(\.id) ? nil : order)
     }
 }

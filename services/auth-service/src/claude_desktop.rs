@@ -27,6 +27,7 @@ const REFRESH_BUSY: Duration = Duration::from_secs(1);
 const WATCH_RETRY: Duration = Duration::from_secs(30);
 
 /// One action from the window (`accounts.claude_desktop`).
+#[derive(Default)]
 pub struct Command<'a> {
     pub action: &'a str,
     pub account: Option<&'a str>,
@@ -225,7 +226,7 @@ impl Runtime {
         match command.action {
             "background" => {
                 let on = command.enabled.ok_or("缺少后台同步开关")?;
-                quick(api::set_background(&shared.ctx, on).map(drop))?;
+                quick(api::set_background(&shared.ctx, on))?;
                 self.watch_retry = None;
                 self.follow_background(&shared);
             }
@@ -234,7 +235,7 @@ impl Runtime {
                 if on {
                     confirmed(command.confirm)?;
                 }
-                quick(api::set_token_quota(&shared.ctx, on).map(drop))?;
+                quick(api::set_token_quota(&shared.ctx, on))?;
                 self.quota.set_enabled(on);
             }
             "token_quota_retry" => {
@@ -282,16 +283,7 @@ impl Runtime {
             "sync" => self.run(&shared, "sync", None, None, |ctx, _| {
                 match api::sync_once(ctx) {
                     Ok(result) => done(
-                        if !result.errors.is_empty() {
-                            format!(
-                                "{} 处没写成；详情在 claude-desktop/engine.log",
-                                result.errors.len()
-                            )
-                        } else if result.applied > 0 {
-                            format!("改了 {} 处", result.applied)
-                        } else {
-                            "没有要改的".into()
-                        },
+                        synced(result.errors.len() as u64, result.applied as u64),
                         result.errors.is_empty(),
                     ),
                     Err(failure) => failed(&failure),
@@ -418,8 +410,7 @@ impl Runtime {
             .shared
             .as_ref()
             .ok_or("Claude 桌面的会话同步没有启动")?;
-        api::set_code_relay(&shared.ctx, on).map_err(|failure| failure_text(&failure))?;
-        Ok(())
+        api::set_code_relay(&shared.ctx, on).map_err(|failure| failure_text(&failure))
     }
 
     pub fn chrome_sync_enabled(&self) -> bool {
@@ -433,8 +424,7 @@ impl Runtime {
             .shared
             .as_ref()
             .ok_or("Claude 桌面的会话同步没有启动")?;
-        api::set_chrome_sync(&shared.ctx, on).map_err(|failure| failure_text(&failure))?;
-        Ok(())
+        api::set_chrome_sync(&shared.ctx, on).map_err(|failure| failure_text(&failure))
     }
 
     pub fn resolve_account_handle(&self, handle: &str) -> Option<String> {
@@ -501,17 +491,7 @@ impl Runtime {
             .lock()
             .unwrap()
             .as_ref()
-            .map(|overview| {
-                overview
-                    .accounts
-                    .iter()
-                    .map(|account| crate::desktop_quota::Candidate {
-                        id: account.account_id.clone(),
-                        known: account.in_list,
-                        login: account.login,
-                    })
-                    .collect()
-            })
+            .map(|overview| overview.accounts.iter().map(candidate).collect())
             .unwrap_or_default();
         self.quota.poll(&shared.ctx, &accounts, linked);
     }
@@ -556,13 +536,7 @@ impl Runtime {
             None
         };
         let mut last_sync = ov.sync.last_sync.as_ref().map(|l| {
-            let message = if l.errors > 0 {
-                format!("{} 处没写成；详情在 claude-desktop/engine.log", l.errors)
-            } else if l.applied > 0 {
-                format!("改了 {} 处", l.applied)
-            } else {
-                "没有要改的".into()
-            };
+            let message = synced(l.errors, l.applied);
             json!({"at":l.at,"ok":l.errors==0,"message":message})
         });
         if let Some(pass) = last_pass.filter(|p| !p.ok)
@@ -600,14 +574,10 @@ impl Runtime {
                     "known": a.in_list,
                     "bypass": a.bypass,
                 });
-                if let Some(field) = self.quota.account_field(
-                    &crate::desktop_quota::Candidate {
-                        id: a.account_id.clone(),
-                        known: a.in_list,
-                        login: a.login,
-                    },
-                    linked_account.is_some(),
-                ) {
+                if let Some(field) = self
+                    .quota
+                    .account_field(&candidate(a), linked_account.is_some())
+                {
                     row["token_quota"] = field;
                 }
                 row
@@ -743,6 +713,25 @@ fn finished(end: &SwitchProgress, target: &str) -> (&'static str, Option<String>
         _ => Some(true),
     };
     (step_of(end), Some(message), ok)
+}
+
+/// What a sync did, in a line.
+fn synced(errors: u64, applied: u64) -> String {
+    if errors > 0 {
+        format!("{errors} 处没写成；详情在 claude-desktop/engine.log")
+    } else if applied > 0 {
+        format!("改了 {applied} 处")
+    } else {
+        "没有要改的".into()
+    }
+}
+
+fn candidate(account: &AccountView) -> crate::desktop_quota::Candidate {
+    crate::desktop_quota::Candidate {
+        id: account.account_id.clone(),
+        known: account.in_list,
+        login: account.login,
+    }
 }
 
 fn done(message: String, ok: bool) -> (&'static str, Option<String>, Option<bool>) {
@@ -956,11 +945,8 @@ mod tests {
             self.runtime.command(Command {
                 action,
                 account,
-                label: None,
-                enabled: None,
-                number: None,
-                snapshot: None,
                 confirm,
+                ..Default::default()
             })
         }
     }
@@ -1007,12 +993,7 @@ mod tests {
             Runtime::off()
                 .command(Command {
                     action: "sync",
-                    account: None,
-                    label: None,
-                    enabled: None,
-                    number: None,
-                    snapshot: None,
-                    confirm: false
+                    ..Default::default()
                 })
                 .is_err()
         );
@@ -1078,10 +1059,7 @@ mod tests {
                 action: "alias",
                 account: Some(&ada),
                 label: Some("work"),
-                enabled: None,
-                number: None,
-                snapshot: None,
-                confirm: false,
+                ..Default::default()
             })
             .unwrap();
         let snapshot = fixture.runtime.snapshot(|_| None);
@@ -1103,10 +1081,7 @@ mod tests {
             action: "alias",
             account: Some(&ada),
             label: Some("Not Valid!"),
-            enabled: None,
-            number: None,
-            snapshot: None,
-            confirm: false,
+            ..Default::default()
         });
         assert_eq!(
             refused,
@@ -1202,12 +1177,8 @@ mod tests {
             .runtime
             .command(Command {
                 action: "background",
-                account: None,
-                label: None,
                 enabled: Some(true),
-                number: None,
-                snapshot: None,
-                confirm: false,
+                ..Default::default()
             })
             .unwrap();
         assert!(fixture.runtime.watch.is_some());
@@ -1220,12 +1191,8 @@ mod tests {
             .runtime
             .command(Command {
                 action: "background",
-                account: None,
-                label: None,
                 enabled: Some(false),
-                number: None,
-                snapshot: None,
-                confirm: false,
+                ..Default::default()
             })
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1254,12 +1221,8 @@ mod tests {
         );
         let rejected = fixture.runtime.command(Command {
             action: "token_quota",
-            account: None,
-            label: None,
             enabled: Some(true),
-            number: None,
-            snapshot: None,
-            confirm: false,
+            ..Default::default()
         });
         assert_eq!(rejected, Err("需要确认后才能执行"));
         let config = fs::read(fixture.root.join("state/config.json"))
@@ -1271,12 +1234,9 @@ mod tests {
             .runtime
             .command(Command {
                 action: "token_quota",
-                account: None,
-                label: None,
                 enabled: Some(true),
-                number: None,
-                snapshot: None,
                 confirm: true,
+                ..Default::default()
             })
             .unwrap();
         let snapshot = fixture.runtime.snapshot(|_| Some("linked".into()));
@@ -1293,12 +1253,8 @@ mod tests {
             .runtime
             .command(Command {
                 action: "token_quota",
-                account: None,
-                label: None,
                 enabled: Some(false),
-                number: None,
-                snapshot: None,
-                confirm: false,
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(
@@ -1394,7 +1350,6 @@ mod tests {
             stage,
             adding,
             target: None,
-            can_stop: false,
             from: None,
             to: None,
             launched,

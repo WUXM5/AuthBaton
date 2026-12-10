@@ -25,7 +25,7 @@ struct NetworkPage: View {
     private var status: NetworkStatus? { service.directory?.network }
 
     var body: some View {
-        PageScaffold(title: "网络", subtitle: Text(status?.current.title.prefixed("现在连着 ") ?? "正在读取…"), glyph: .wifi, narrow: true) {
+        PageScaffold(title: "网络", subtitle: Text(status.map { "现在连着 " + $0.current.title } ?? "正在读取…"), glyph: .wifi, narrow: true) {
             if status?.switching != true {
                 Button { sheet = .pick(nil) } label: {
                     HStack(spacing: 5) { Icon(.relay, size: 12, color: .white); Text("切换网络") }
@@ -143,7 +143,6 @@ struct NetworkPage: View {
             HStack(spacing: 5) {
                 Circle().fill(source.state == "live" ? Palette.brand : source.state == "held" ? Palette.solid : .clear)
                     .overlay { if source.state == "idle" { Circle().strokeBorder(Palette.dashStrong, lineWidth: 1.2) } }
-                    .padding(source.state == "held" ? 0 : 0)
                     .frame(width: 6, height: 6)
                     .background { if source.state == "held" { Circle().fill(Palette.soft).frame(width: 10, height: 10) } }
                 Text(label).font(.system(size: 11)).foregroundStyle(source.state == "idle" ? Palette.ink3 : Palette.ink)
@@ -253,7 +252,7 @@ struct NetworkPage: View {
                         .foregroundStyle(record.result == "done" ? Palette.ink : Palette.ink2)
                     Spacer(minLength: 7)
                     Text(outcome(record)).font(.system(size: 11)).lineLimit(1)
-                        .foregroundStyle(["wrong_password", "failed", "unreachable", "not_found"].contains(record.result) ? Palette.attentionText : Palette.ink3)
+                        .foregroundStyle(ResultMark.bad(record.result) ? Palette.attentionText : Palette.ink3)
                 }
                 .frame(minHeight: 34)
             }
@@ -266,10 +265,6 @@ struct NetworkPage: View {
         if record.result == "done" { return (record.waited ?? 0) > 0 ? "等了 \(record.waited ?? 0) 秒" : "没等" }
         return record.message ?? "没切"
     }
-}
-
-private extension String {
-    func prefixed(_ prefix: String) -> String { prefix + self }
 }
 
 // The 切网时机 signature: a calm ring when nothing is in flight, brand arcs while replies stream,
@@ -348,10 +343,10 @@ struct ResultMark: View {
     let result: String
     var body: some View {
         ZStack {
-            Circle().fill(result == "done" ? Palette.soft : bad ? Palette.attentionFill : Palette.chip)
+            Circle().fill(result == "done" ? Palette.soft : Self.bad(result) ? Palette.attentionFill : Palette.chip)
             if result == "done" {
                 Icon(.check, size: 10, color: Palette.solid, weight: 2.4)
-            } else if bad {
+            } else if Self.bad(result) {
                 Text("!").font(.system(size: 10, weight: .bold)).foregroundStyle(Palette.attention)
             } else {
                 Capsule().fill(Palette.ink3).frame(width: 6, height: 1.8)
@@ -359,7 +354,7 @@ struct ResultMark: View {
         }
         .frame(width: 16, height: 16)
     }
-    private var bad: Bool { ["wrong_password", "failed", "unreachable", "not_found"].contains(result) }
+    static func bad(_ result: String) -> Bool { ["wrong_password", "failed", "unreachable", "not_found"].contains(result) }
 }
 
 // MARK: 切换网络

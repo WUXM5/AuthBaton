@@ -417,7 +417,6 @@ pub fn add(ctx: &Ctx, watch: &desktop::Watch) -> Result<logins::Switched> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Config, FakeDesktop, LogSink};
     use std::sync::Arc;
 
     const ADA: &str = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -434,15 +433,8 @@ mod tests {
     impl Mac {
         fn new() -> Mac {
             let tmp = crate::testing::tempdir().unwrap();
-            let mut paths = Paths::new(tmp.path().join("Claude"), tmp.path().join("state"));
-            paths.claude_json = tmp.path().join(".claude.json");
-            paths.claude_settings = tmp.path().join(".claude/settings.json");
-            paths.projects = vec![tmp.path().join(".claude/projects")];
-            paths.desktop_logs = tmp.path().join("Logs");
-            fs::create_dir_all(&paths.user_data).unwrap();
-            fs::create_dir_all(&paths.desktop_logs).unwrap();
-            let fake = FakeDesktop { running: Some(false), active: None };
-            Mac { _tmp: tmp, ctx: Arc::new(Ctx::new(paths, Config::default(), fake, LogSink::Silent)) }
+            let ctx = Arc::new(crate::testing::ctx(&tmp, false));
+            Mac { _tmp: tmp, ctx }
         }
 
         fn signed_in(&self, account: &str) {

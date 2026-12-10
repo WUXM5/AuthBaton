@@ -172,7 +172,7 @@ struct ClaudeHomePage: View {
                 // source looks after everything about it.
                 let own = entries.filter { $0.cli?.hasPage != false }
                 if let detail = nav.claudeDetail, let entry = ClaudeEntry.find(detail, in: own) {
-                    ClaudeAccountPage(entry: entry, entries: own, use: use, directory: directory, open: { present($0, directory) },
+                    ClaudeAccountPage(entry: entry, entries: own, use: use, directory: directory, open: present,
                                       switchTo: { perform($0, $1, directory: directory, use: use) })
                 } else {
                     overview(directory, use: use, entries: entries)
@@ -210,7 +210,7 @@ struct ClaudeHomePage: View {
     private var scope: SwitchScope { SwitchScope.remembered(scopeSetting, service.directory) }
 
     // Sheets from cards, rows and the desktop's bar.
-    private func present(_ item: ClaudeSheet, _ directory: AccountDirectory) {
+    private func present(_ item: ClaudeSheet) {
         sheet = item
     }
 
@@ -344,17 +344,7 @@ struct ClaudeHomePage: View {
             Button { useSetting = "auto" } label: {
                 if ClaudeUse(rawValue: useSetting) == nil { Label("按这台 Mac 自动判断", systemImage: "checkmark") } else { Text("按这台 Mac 自动判断") }
             }
-        } label: {
-            HStack(spacing: 5) {
-                Text(use.title)
-                Icon(.chevronDown, size: 9, color: Palette.ink3, weight: 2.4)
-            }
-            .font(.system(size: 12)).foregroundStyle(Palette.ink2)
-            .padding(.horizontal, 11).frame(height: 27)
-            .background(Capsule().fill(Palette.card))
-            .overlay(Capsule().strokeBorder(Palette.ring, lineWidth: 1))
-            .contentShape(Capsule())
-        }
+        } label: { UseMenuLabel(title: use.title) }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .help("只用一边时，页面只显示那一边；两边都用时，换上可以一起换或只换一边")
         .accessibilityLabel("使用方式：\(use.menuTitle)")
@@ -363,7 +353,6 @@ struct ClaudeHomePage: View {
     // In use on top, the relay queue below, the accounts outside it in a drawer at the bottom.
     @ViewBuilder private func layers(_ directory: AccountDirectory, use: ClaudeUse, entries: [ClaudeEntry]) -> some View {
         let sides = ClaudeUse.sides(use, directory)
-        let present = { (item: ClaudeSheet) in self.present(item, directory) }
         let switchTo = { (entry: ClaudeEntry, scope: SwitchScope?) in perform(entry, scope, directory: directory, use: use) }
         // Claude 桌面's chat / work stays on one account while Code relays: it is a bar of its own, not a slot (11-25).
         if sides.desk && sides.code, let status = directory.claudeDesktop {
@@ -417,6 +406,11 @@ struct ClaudeHomePage: View {
             Icon(.plus, size: 12, color: .white, weight: 2)
             Text("添加账号")
         }
+        // A menu's label does not take a button style: the primary pill, drawn by hand.
+        let menuLabel = label.font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+            .padding(.horizontal, 12).frame(height: 27)
+            .background(Capsule().fill(Palette.solid))
+            .contentShape(Capsule())
         switch use {
         case .code:
             Button { sheet = .account(.login(provider: "claude", accountID: nil)) } label: { label }
@@ -426,12 +420,7 @@ struct ClaudeHomePage: View {
                 Menu {
                     Button("添加 Code 模式账号（无感换号 / CLI 共用）…") { sheet = .account(.login(provider: "claude", accountID: nil)) }.disabled(codeLocked)
                     Button("在 Claude 桌面登录新账号（Chat / Cowork）…") { sheet = .desktop(.add) }.disabled(deskLocked)
-                } label: {
-                    label.font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                        .padding(.horizontal, 12).frame(height: 27)
-                        .background(Capsule().fill(Palette.solid))
-                        .contentShape(Capsule())
-                }
+                } label: { menuLabel }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             } else {
                 Button { sheet = .desktop(.add) } label: { label }
@@ -442,12 +431,7 @@ struct ClaudeHomePage: View {
             Menu {
                 Button("登录到 AuthBaton（Code 模式 / CLI 共用）…") { sheet = .account(.login(provider: "claude", accountID: nil)) }.disabled(codeLocked)
                 Button("在 Claude 桌面登录新账号…") { sheet = .desktop(.add) }.disabled(deskLocked)
-            } label: {
-                label.font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 12).frame(height: 27)
-                    .background(Capsule().fill(Palette.solid))
-                    .contentShape(Capsule())
-            }
+            } label: { menuLabel }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         }
     }
@@ -523,19 +507,18 @@ struct ClaudeHomePage: View {
 
 // MARK: 桌面会话
 
-// Claude 桌面's own problems, each with the one thing that fixes it.
+// Claude 桌面's own problems, each with the one thing that fixes it: inside the desktop's slot, one line each under
+// the card, not banners over the page (11-22).
 struct DesktopNotices: View {
     @EnvironmentObject private var service: ServiceController
     let status: ClaudeDesktopStatus
     let locked: Bool
-    // Inside the desktop's slot: one line each under the card, not banners over the page (11-22).
-    var compact = false
     let open: (DesktopSheet) -> Void
 
     var body: some View {
         if let operation = status.operation, ["switch", "add"].contains(operation.kind), operation.running {
             notice(.sync, operation.kind == "add" ? "正在添加 Claude 桌面账号…" : "Claude 桌面正在换上 \(operation.target ?? "账号")…", progress: true) {
-                Button("查看") { open(.progress) }.buttonStyle(.pill(compact ? .soft : .onAttention))
+                Button("查看") { open(.progress) }.buttonStyle(.pill(.soft))
             }
         } else if let operation = status.operation, !operation.running, operation.ok == false, let message = operation.message {
             notice(.alert, message) {
@@ -572,37 +555,25 @@ struct DesktopNotices: View {
         let relayOn = status.codeRelay?.enabled == true
         let title = "Claude 桌面要重新登录"
         let detail = relayOn ? "AuthBaton 的 Code 账号正常，在 Claude 里点「重新登录」即可" : "在 Claude 里点「重新登录」，Code 标签就能用了"
-        let open = Button("打开 Claude") { ClaudeDesktopStatus.bringToFront() }.buttonStyle(.pill(.onAttention))
-        if compact {
-            line(.alert) {
-                HStack(spacing: 4) {
-                    (Text(title).fontWeight(.semibold) + Text("  ·  ").foregroundStyle(Palette.attention.opacity(0.6)) + Text(detail))
-                        .font(.system(size: 11)).foregroundStyle(Palette.attentionText)
-                        .fixedSize(horizontal: false, vertical: true)
-                    ReloginWhy(relayOn: relayOn)
-                }
-            } actions: {
-                open
-            }
-        } else {
-            Banner(title: title, text: detail) {
+        line(.alert) {
+            HStack(spacing: 4) {
+                (Text(title).fontWeight(.semibold) + Text("  ·  ").foregroundStyle(Palette.attention.opacity(0.6)) + Text(detail))
+                    .font(.system(size: 11)).foregroundStyle(Palette.attentionText)
+                    .fixedSize(horizontal: false, vertical: true)
                 ReloginWhy(relayOn: relayOn)
-                open
             }
+        } actions: {
+            Button("打开 Claude") { ClaudeDesktopStatus.bringToFront() }.buttonStyle(.pill(.onAttention))
         }
     }
 
-    @ViewBuilder private func notice<Actions: View>(_ glyph: Glyph, _ text: String, progress: Bool = false,
-                                                    @ViewBuilder actions: () -> Actions) -> some View {
-        if compact {
-            line(glyph, progress: progress) {
-                Text(text).font(.system(size: 11)).foregroundStyle(progress ? Palette.deep : Palette.attentionInk)
-                    .fixedSize(horizontal: false, vertical: true)
-            } actions: {
-                actions()
-            }
-        } else {
-            Banner(glyph: glyph, text: text) { actions() }
+    private func notice<Actions: View>(_ glyph: Glyph, _ text: String, progress: Bool = false,
+                                       @ViewBuilder actions: () -> Actions) -> some View {
+        line(glyph, progress: progress) {
+            Text(text).font(.system(size: 11)).foregroundStyle(progress ? Palette.deep : Palette.attentionInk)
+                .fixedSize(horizontal: false, vertical: true)
+        } actions: {
+            actions()
         }
     }
 
@@ -706,46 +677,38 @@ extension ClaudeDesktopStatus {
     }
 }
 
-// The session sync, folded to one quiet line: how many sessions, whether every account matches, and its controls.
+// The session sync, folded to one quiet line at the bottom of the desktop's slot: how many sessions, whether every
+// account matches, and its controls.
 struct SyncStrip: View {
     @EnvironmentObject private var service: ServiceController
     let status: ClaudeDesktopStatus
     let locked: Bool
-    // The bottom line of the desktop's slot rather than a card of its own.
-    var embedded = false
     let open: (DesktopSheet) -> Void
 
     var body: some View {
-        if embedded {
-            // Half a window wide there is no room for the state beside the controls: it gets its own line.
-            VStack(alignment: .leading, spacing: 3) {
-                controls
-                stateLine.padding(.leading, 32)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .modifier(StripChrome(embedded: true))
-        } else {
+        // Half a window wide there is no room for the state beside the controls: it gets its own line.
+        VStack(alignment: .leading, spacing: 3) {
             controls
-                .padding(.horizontal, 16).frame(minHeight: 52)
-                .modifier(StripChrome(embedded: false))
+            stateLine.padding(.leading, 32)
         }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) }
     }
 
     private var controls: some View {
         HStack(spacing: 12) {
             ZStack {
-                Circle().strokeBorder(Palette.soft, lineWidth: 2.4).frame(width: embedded ? 13 : 18, height: embedded ? 13 : 18).offset(x: embedded ? -2 : -3)
-                Circle().strokeBorder(Palette.brand, lineWidth: 2.4).frame(width: embedded ? 13 : 18, height: embedded ? 13 : 18).offset(x: embedded ? 2 : 3)
+                Circle().strokeBorder(Palette.soft, lineWidth: 2.4).frame(width: 13, height: 13).offset(x: -2)
+                Circle().strokeBorder(Palette.brand, lineWidth: 2.4).frame(width: 13, height: 13).offset(x: 2)
             }
-            .frame(width: embedded ? 20 : 28, height: embedded ? 20 : 28)
+            .frame(width: 20, height: 20)
             .accessibilityHidden(true)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text("\(status.sessions)").font(.system(size: embedded ? 13 : 15, weight: .bold, design: .rounded)).monospacedDigit()
-                Text("个桌面会话").font(.system(size: embedded ? 12 : 13, weight: .semibold))
+                Text("\(status.sessions)").font(.system(size: 13, weight: .bold, design: .rounded)).monospacedDigit()
+                Text("个桌面会话").font(.system(size: 12, weight: .semibold))
             }
             .fixedSize()
-            if embedded { Spacer(minLength: 6) } else { stateLine.frame(maxWidth: .infinity, alignment: .leading) }
-            if !embedded { Text("后台同步").font(.system(size: 12)).foregroundStyle(Palette.ink2) }
+            Spacer(minLength: 6)
             Toggle("后台同步", isOn: Binding(get: { status.background }, set: { value in
                 Task { await service.claudeDesktop("background", enabled: value) }
             }))
@@ -755,7 +718,7 @@ struct SyncStrip: View {
             Button(status.syncing ? "同步中" : "立即同步") { Task { await service.claudeDesktop("sync") } }
                 .buttonStyle(.pill(.secondary))
                 .disabled(locked || status.syncing)
-            Button(embedded ? "快照 ›" : "快照与恢复 ›") { open(.snapshots) }.buttonStyle(.pill(.link))
+            Button("快照 ›") { open(.snapshots) }.buttonStyle(.pill(.link))
                 .help("快照与恢复")
         }
     }
@@ -788,28 +751,21 @@ struct SyncStrip: View {
     }
 }
 
-// Claude Desktop Code tab seamless same-Team account switching, folded to one quiet row beside SyncStrip.
+// Claude Desktop Code tab seamless same-Team account switching, folded to one quiet row beside SyncStrip: the bottom
+// line of the Code slot.
 struct CodeRelayStrip: View {
     @EnvironmentObject private var service: ServiceController
     let relay: ClaudeDesktopStatus.CodeRelayStatus
     let locked: Bool
-    // The bottom line of the Code slot rather than a card of its own.
-    var embedded = false
     let open: (ClaudeSheet) -> Void
 
     var body: some View {
-        if embedded {
-            VStack(alignment: .leading, spacing: 3) {
-                controls
-                stateLine.padding(.leading, 32)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .modifier(StripChrome(embedded: true))
-        } else {
+        VStack(alignment: .leading, spacing: 3) {
             controls
-                .padding(.horizontal, 16).frame(minHeight: 52)
-                .modifier(StripChrome(embedded: false))
+            stateLine.padding(.leading, 32)
         }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) }
     }
 
     private var controls: some View {
@@ -817,14 +773,14 @@ struct CodeRelayStrip: View {
             ZStack {
                 Circle()
                     .fill(relay.state == "active" ? Palette.wash : Palette.chip)
-                    .frame(width: embedded ? 20 : 28, height: embedded ? 20 : 28)
-                Icon(.relay, size: embedded ? 11 : 14, color: relay.state == "active" ? Palette.brand : Palette.ink3, weight: 2)
+                    .frame(width: 20, height: 20)
+                Icon(.relay, size: 11, color: relay.state == "active" ? Palette.brand : Palette.ink3, weight: 2)
             }
             .accessibilityHidden(true)
             Text("Code 无感换号")
-                .font(.system(size: embedded ? 12 : 13, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .fixedSize()
-            if embedded { Spacer(minLength: 6) } else { stateLine.frame(maxWidth: .infinity, alignment: .leading) }
+            Spacer(minLength: 6)
             if relay.enabled && relay.state == "waiting_account" && service.directory?.relay("claude").isEmpty == true {
                 Button("登录 Code 账号") {
                     open(.account(.login(provider: "claude", accountID: nil)))
@@ -895,19 +851,6 @@ struct CodeRelayStrip: View {
     }
 }
 
-// A strip on its own is a card; inside a slot it is the slot's bottom line.
-struct StripChrome: ViewModifier {
-    let embedded: Bool
-
-    func body(content: Content) -> some View {
-        if embedded {
-            content.overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) }
-        } else {
-            content.loopCard()
-        }
-    }
-}
-
 // MARK: 账号卡
 
 struct ClaudeEntryCard: View {
@@ -945,15 +888,7 @@ struct ClaudeEntryCard: View {
                         .buttonStyle(.plain)
                         .help("\(entry.name) · 点开看账号详情")
                     }
-                    if let collapse {
-                        Button(action: collapse) {
-                            Icon(.chevronDown, size: 11, color: Palette.ink3, weight: 2).rotationEffect(.degrees(180))
-                                .frame(width: 26, height: 26).contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("收起")
-                        .accessibilityLabel("收起 \(entry.name)")
-                    }
+                    if let collapse { FoldButton(open: true, label: entry.name, action: collapse) }
                     ClaudeEntryMenu(entry: entry, use: use, directory: directory, open: open)
                 }
                 if let cli = entry.cli {
@@ -1265,9 +1200,7 @@ struct TokenQuotaSheet: View {
                 CheckItem(kind: .info, text: "只查额度：不续期、不用重置卡、不发模型请求，也不改 Claude 的任何文件")
                 CheckItem(kind: .info, text: "已经补登过的账号照旧用自己的登录；随时可以在 Claude 页底部关掉")
             }
-            if let error = service.accountError {
-                Text(error).font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)
-            }
+            ErrorNote(text: service.accountError)
         } actions: {
             Button("取消", action: close).keyboardShortcut(.cancelAction).buttonStyle(.pill(.secondary, height: 27))
             Button(working ? "正在打开…" : "打开") {
@@ -1317,9 +1250,7 @@ struct CodeRelaySheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .loopPanel(radius: 12)
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.ring, lineWidth: 1))
-            if let error = service.accountError {
-                Text(error).font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)
-            }
+            ErrorNote(text: service.accountError)
             HStack(spacing: 9) {
                 Spacer(minLength: 0)
                 Button("暂不开启", action: close).keyboardShortcut(.cancelAction).buttonStyle(.pill(.secondary, height: 27))
@@ -1362,9 +1293,7 @@ struct CodeRelayUninstallSheet: View {
                 CheckItem(kind: .info, text: "managed-settings.json 里你自己的其他设置会原样保留；若没有其他设置，文件会被一并清理，Claude 桌面的托管配置提示也会消失")
                 CheckItem(kind: .info, text: "卸载后 Claude 桌面立即恢复默认直连，不影响已有的聊天记录和账号登录")
             }
-            if let error = service.accountError {
-                Text(error).font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)
-            }
+            ErrorNote(text: service.accountError)
         } actions: {
             Button("取消", action: close).keyboardShortcut(.cancelAction).buttonStyle(.pill(.secondary, height: 27))
             Button(working ? "正在卸载…" : "授权并卸载") {
@@ -1481,16 +1410,11 @@ struct ClaudeEntryMenuItems: View {
         let count = directory.claudeDesktop?.known.count ?? 0
         Button("账号详情") { AppNavigation.shared.claudeDetail = entry.id }
         if let cli = entry.cli {
-            let querying = service.quotaRequests.contains(cli.id) || cli.usage?.refreshing == true
-            Button(querying ? "正在查询额度…" : "查询额度") { Task { await service.checkQuota(id: cli.id) } }.disabled(querying)
+            quotaRefreshItem(cli, service)
             if cli.cloudRenewed {
                 Button("云端状态检查") { Task { await service.cloudAction("refresh") } }.disabled(directory.cloud?.busy == true)
             }
-            let joined = directory.rule(for: cli.id)?.participate == true
-            Button(joined ? "移出自动接力" : "加入自动接力") {
-                if let config = directory.relayConfig(cli.id, participate: !joined) { Task { await RelayRules.save(config, service) } }
-            }
-            .disabled(directory.strategy == nil)
+            relayMembershipItem(cli.id, directory, service)
         }
         if use.desk, let desk = entry.desk {
             Divider()
@@ -1508,16 +1432,7 @@ struct ClaudeEntryMenuItems: View {
         }
         Divider()
         if let cli = entry.cli {
-            // For an account the centre renews, logging in again updates the centre's login.
-            if cli.cloudRenewed {
-                Button("更新云端登录…") { open(.account(.login(provider: "claude", accountID: cli.id))) }
-                Button("转回本机续期…") { open(.account(.toLocal(cli.id))) }
-            } else {
-                Button("重新登录…") { open(.account(.login(provider: "claude", accountID: cli.id))) }
-                Button("转到云端续期…") { open(.account(.toCloud(cli.id))) }
-            }
-            Button("重命名…") { open(.account(.rename(cli.id))) }
-            Button("执行记录") { open(.account(.history(cli.id))) }
+            renewalItems(cli) { open(.account($0)) }
         } else if let desk = entry.desk {
             // Claude 桌面's own sign-in files never leave this Mac.
             Button {} label: {
@@ -1528,15 +1443,7 @@ struct ClaudeEntryMenuItems: View {
             Button("重命名…") { open(.desktop(.rename(desk.handle))) }
         }
         Divider()
-        if let cli = entry.cli {
-            if cli.cloudRenewed {
-                Button("从认证中心移除…", role: .destructive) { open(.account(.cloudRemove(cli.id))) }
-                    .disabled(cli.removeBlocker(directory) != nil)
-            } else {
-                Button("从 AuthBaton 移除…", role: .destructive) { open(.account(.remove(cli.id))) }
-                    .disabled(cli.removeBlocker(directory) != nil)
-            }
-        }
+        if let cli = entry.cli { removalItem(cli, directory) { open(.account($0)) } }
         if use.desk, let desk = entry.desk {
             Button("移除桌面登录…", role: .destructive) { open(.desktop(.remove(desk.handle))) }.disabled(desk.inUse)
         }
@@ -1667,9 +1574,7 @@ struct ClaudeSwitchSheet: View {
                     Banner(glyph: .relay, text: "你已开启 Code 无感换号：若与桌面在同一 Team，只换 Claude Code 即可让桌面 Code 对话立即切换，无需重启桌面。")
                 }
             }
-            if let error = service.accountError {
-                Text(error).font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)
-            }
+            ErrorNote(text: service.accountError)
         } actions: {
             Button("取消", action: close).keyboardShortcut(.cancelAction).buttonStyle(.pill(.secondary, height: 27))
             Button(working ? "正在换…" : moves.desk ? "换上" : "立即换上") { go() }

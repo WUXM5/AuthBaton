@@ -21,12 +21,21 @@ enum RelayRules {
         if config.tool == "antigravity" {
             guard let changes = service.directory?.antigravity?.changes(to: config) else { return }
             for change in changes.rules { await service.antigravity("rule", account: change.id, rule: change.rule) }
-            if let order = changes.order { await service.antigravity("order", ids: order, drag: drag) }
+            // A drag onto the order saved before is still one: the service holds the person's order from it.
+            if let order = changes.order ?? (drag == true ? config.accounts.map(\.id) : nil) {
+                await service.antigravity("order", ids: order, drag: drag)
+            }
             if holdUntil == 0 { await service.antigravity("resume") }
             return
         }
         await service.accountOperation("accounts.strategy", params: LoginParams(
             provider: provider, confirm: true, strategy: config.input, drag: drag, hold_until: holdUntil))
+    }
+
+    // 加入接力: the account takes part at once, with the rule it had or a new one at the end of the queue.
+    @MainActor static func join(_ id: String, _ directory: AccountDirectory, _ service: ServiceController) {
+        service.clearAccountError()
+        Task { await save(directory.relayConfig(id, participate: true), service) }
     }
 
     // Turning a tool's auto order on or off, resuming it now, or reading Claude's one-time notice: no confirmation.
@@ -97,6 +106,8 @@ extension AccountDirectory {
     // part follow the service's order, each in a place one of them had; the rest keep theirs. Nothing is ranked here.
     func relayOrder(_ provider: String) -> [String] {
         let saved = relayRules(provider).map(\.id)
+        // Antigravity's queue comes ranked, its relay on or off; the accounts that sit out follow it.
+        if provider == "antigravity", let queue = antigravity?.relay.queue { return queue + saved.filter { !queue.contains($0) } }
         guard relayOn(provider), let ranked = queue(provider)?.accounts.map(\.id) else { return saved }
         let joined = saved.filter { rule(for: $0)?.participate == true }
         guard Set(ranked) == Set(joined), ranked.count == joined.count else { return saved }
@@ -135,6 +146,13 @@ extension AccountDirectory {
         guard relayOn(provider) else { return nil }
         if provider == "antigravity" { return antigravity?.relay.next }
         return provider == "claude" ? strategy?.nextClaude : strategy?.nextCodex
+    }
+
+    // The service's word that a switch from this tool's account has nowhere to go because the rest of its queue is
+    // at the line. No next account alone does not say so: the switch may be blocked, or a reading not fresh.
+    func relayDepleted(_ provider: String) -> Bool {
+        if provider == "antigravity" { return antigravity?.relay.depleted == true }
+        return (provider == "claude" ? strategy?.depletedClaude : strategy?.depletedCodex) == true
     }
 
     // The saved rules with one account's changed; every other rule keeps its place. An account with no rule
@@ -475,6 +493,27 @@ struct ChipPress: ButtonStyle {
     }
 }
 
+// The chevron at the end of a queue row that opens its card where it stands, and the one on that card that folds it back.
+struct FoldButton: View {
+    let open: Bool
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            if open {
+                Icon(.chevronDown, size: 11, color: Palette.ink3, weight: 2).rotationEffect(.degrees(180))
+                    .frame(width: 26, height: 26).contentShape(Circle())
+            } else {
+                Icon(.chevronRight, size: 11, color: Palette.ink3, weight: 2).frame(width: 22, height: 24).contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .help(open ? "收起" : "在这里展开")
+        .accessibilityLabel((open ? "收起 " : "展开 ") + label)
+    }
+}
+
 // The opened line: 见底线, 见底时 and 参与. Each change takes effect at once; the line steps wait a moment so a few
 // clicks send one change.
 struct RelayRuleEditor: View {
@@ -533,15 +572,25 @@ struct RelayRuleEditor: View {
         .task(id: below) {
             guard below != rule.below else { return }
             try? await Task.sleep(nanoseconds: 600_000_000)
-            guard !Task.isCancelled, below != rule.below else { return }
+            guard !Task.isCancelled, let line = saved?.rule(for: rule.id)?.below, below != line else { return }
             change { $0.below = below }
         }
     }
 
+    // The rules as the service has them now: the line's wait runs the closure from before it, which holds the
+    // directory of that moment, and a change made from it would undo whatever was saved since.
+    private var saved: AccountDirectory? {
+        directory.strategy?.config.tool == "antigravity" ? service.directory?.antigravity?.directory : service.directory
+    }
+
     private func change(_ edit: (inout CodexStrategyConfig.Rule) -> Void) {
-        guard let config = directory.relayConfig(rule.id, change: edit) else { return }
+        guard let config = saved?.relayConfig(rule.id, change: edit) else { return }
         service.clearAccountError()
-        Task { await RelayRules.save(config, service) }
+        Task {
+            await RelayRules.save(config, service)
+            // A change the service did not take leaves its own line; the one waiting here goes back to it.
+            if service.accountError != nil, let line = saved?.rule(for: rule.id)?.below { below = line }
+        }
     }
 
     private func step(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
@@ -566,6 +615,76 @@ extension CodexStrategyOrder {
 enum RelayWingKind {
     case next(ManagedAccount, rank: Int, back: QueueStatus.SwitchBack? = nil)
     case empty
+}
+
+extension AccountDirectory {
+    // What sits beside 在用 while a tool's rules are on and `current`, its account in use, takes part and switches:
+    // the account the rules would switch to now, or the service's word that the queue has nobody left. With neither
+    // there is no wing: where no switch can happen (Codex 桌面 not connected, only the CLI) the page's band says why.
+    func relayWing(_ provider: String, current: ManagedAccount?) -> RelayWingKind? {
+        guard let current, let rule = rule(for: current.id), relayOn(provider), rule.participate, rule.order.switches else { return nil }
+        let order = relayOrder(provider)
+        // A switch back the queue waits to make (12-01): the wing turns to the account it goes back to.
+        if let back = switchBack(provider), let account = accounts.first(where: { $0.id == back.target }) {
+            return .next(account, rank: (order.firstIndex(of: back.target) ?? 0) + 1, back: back)
+        }
+        if let id = relayNext(provider), let account = accounts.first(where: { $0.id == id }) {
+            return .next(account, rank: (order.firstIndex(of: id) ?? 0) + 1)
+        }
+        return relayDepleted(provider) ? .empty : nil
+    }
+
+    // For the wing with nobody left: of a tool's accounts, the one outside the relay that can be switched to and has
+    // the most left of what it has least of; the first of equals.
+    func relaySpare(among candidates: [ManagedAccount]) -> ManagedAccount? {
+        candidates.filter { account in
+            !account.native && rule(for: account.id)?.participate != true && primaryAction(for: account) == .switchTo
+                && (account.lowestPrimary ?? 0) > 0
+        }
+        .max { ($0.lowestPrimary ?? 0) < ($1.lowestPrimary ?? 0) }
+    }
+}
+
+// The accounts outside a tool's relay, under one line that folds them away: folded, it names them.
+struct RelayDrawer<Rows: View>: View {
+    let title: String
+    let names: [String]
+    @Binding var open: Bool
+    // How many rules the relay holds, where the drawer is where accounts join it.
+    var rules: Int? = nil
+    @ViewBuilder let rows: () -> Rows
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { withAnimation(.easeOut(duration: 0.18)) { open.toggle() } } label: {
+                HStack(spacing: 7) {
+                    Icon(.tray, size: 13, color: Palette.ink2)
+                    Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
+                    Text("\(names.count) 个账号 · " + (open ? "只能手动换上" : names.joined(separator: "、")))
+                        .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                    Spacer(minLength: 8)
+                    // The service keeps at most 32 rules; near the limit, say how many are left.
+                    if let rules, rules >= 24 {
+                        Text("\(rules) / \(RelayRules.limit) 个账号").font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(rules >= RelayRules.limit ? Palette.attentionText : Palette.ink3)
+                            .help(rules >= RelayRules.limit ? "接力最多 \(RelayRules.limit) 个账号；先移除不用的账号，再加入新的" : "接力最多 \(RelayRules.limit) 个账号")
+                    }
+                    HStack(spacing: 4) {
+                        Text(open ? "收起" : "展开")
+                        Icon(.chevronDown, size: 9, color: Palette.ink3, weight: 2.4).rotationEffect(.degrees(open ? 180 : 0))
+                    }
+                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink2)
+                }
+                .padding(.horizontal, 4).frame(height: 26)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open { rows() }
+        }
+        .padding(8)
+        .background(Palette.panel, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(Palette.ring, lineWidth: 1))
+    }
 }
 
 // The wing that is open, so its queue row is outlined with it.
@@ -1081,19 +1200,16 @@ struct RelayRunCard: View {
     private func name(_ id: String) -> String { directory.accounts.first { $0.id == id }?.displayName ?? "账号" }
 }
 
-// The run, or the strategy stopped with nothing running: the slot under the page header.
+// This tool's run under way: the slot under the page header.
 struct RelayStatusSlot: View {
     let directory: AccountDirectory
     let provider: String
     let present: (AccountSheet) -> Void
 
     var body: some View {
-        if let status = directory.strategy {
-            if let run = status.run, directory.accounts.contains(where: { $0.id == run.target && $0.provider == provider }) {
-                RelayRunCard(run: run, status: status, directory: directory, present: present)
-            } else if status.run == nil, status.phase == "attention", !status.message.isEmpty {
-                Banner(glyph: .relay, title: "自动接力停下了", text: status.message)
-            }
+        if let status = directory.strategy, let run = status.run,
+           directory.accounts.contains(where: { $0.id == run.target && $0.provider == provider }) {
+            RelayRunCard(run: run, status: status, directory: directory, present: present)
         }
     }
 }

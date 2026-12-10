@@ -45,13 +45,7 @@ impl Accounts {
             .rows
             .get(id)
             .is_some_and(|r| r.mode == "switch")
-            && self
-                .db
-                .automation
-                .config
-                .accounts
-                .iter()
-                .any(|r| r.id == id && r.participate)
+            && self.rule(id).is_some_and(|r| r.participate)
     }
     /// An external row outside the relay: looked at, and switched to by hand where its mode allows,
     /// and nothing else is done with it.
@@ -376,11 +370,13 @@ impl Accounts {
             return true;
         }
         let tag = format!("refused:{key}");
-        if self
-            .external
-            .tried
-            .get(&tag)
-            .is_none_or(|at| *at + external::RETRY <= now())
+        // Access on its way names no version: the refusal is passed on once that is in.
+        if !self.external_refreshing(id)
+            && self
+                .external
+                .tried
+                .get(&tag)
+                .is_none_or(|at| *at + external::RETRY <= now())
             && self.refresh_from_external(id)
         {
             self.external.tried.insert(tag, now());
@@ -678,13 +674,7 @@ impl Accounts {
         if row.mode == mode {
             return Ok(());
         }
-        let ruled = self
-            .db
-            .automation
-            .config
-            .accounts
-            .iter()
-            .any(|r| r.id == id);
+        let ruled = self.rule(id).is_some();
         if row.mode == "switch" {
             if self.db.accounts[index].native || self.db.desktop.selected.as_deref() == Some(id) {
                 return Err(if self.db.accounts[index].provider == "codex" {
@@ -1037,23 +1027,14 @@ impl Accounts {
                         },
                     );
                     self.db.accounts.push(Account {
-                        id,
-                        provider: provider.into(),
-                        label,
                         metadata,
                         native: false,
                         automatic: false,
                         state: "external".into(),
                         message: external::ROW_MESSAGE.into(),
-                        last_local: None,
-                        last_online: None,
-                        last_refresh: None,
                         next_check: 0,
-                        failures: 0,
-                        quota: vec![],
-                        pending_profile: None,
                         warmup: None,
-                        warmup_off: None,
+                        ..Account::new(id, provider, label)
                     });
                     (rows, config) = (true, true);
                     continue;

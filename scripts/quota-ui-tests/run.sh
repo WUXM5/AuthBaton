@@ -8,6 +8,9 @@ SDK="$(xcrun --sdk macosx26.5 --show-sdk-path)"
 swiftc -sdk "$SDK" -swift-version 6 "$ROOT/scripts/quota-ui-tests/ServiceStub.swift" -o "$OUT/auth-service"
 swiftc -sdk "$SDK" -swift-version 6 -parse-as-library \
   "$ROOT/macos/Sources/AuthManager/Models.swift" \
+  "$ROOT/macos/Sources/AuthManager/AntigravityModels.swift" \
+  "$ROOT/macos/Sources/AuthManager/ClaudeDesktopModels.swift" \
+  "$ROOT/macos/Sources/AuthManager/NetworkModels.swift" \
   "$ROOT/macos/Sources/AuthManager/ServiceController.swift" \
   "$ROOT/scripts/quota-ui-tests/QuotaControllerTests.swift" \
   -o "$OUT/quota-controller-tests"

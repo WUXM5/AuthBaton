@@ -55,7 +55,7 @@ pub struct Response {
 pub type Transport = fn(&Access, &Request) -> Result<Response>;
 
 fn request_config(access: &Access, request: &Request) -> String {
-    let quote = |value: &str| format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""));
+    let quote = crate::network::config_quote;
     let path = match request {
         Request::Usage => "usage",
         Request::ResetCredits => "rate-limit-reset-credits",

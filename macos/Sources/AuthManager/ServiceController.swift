@@ -285,62 +285,21 @@ final class ServiceController: ObservableObject {
         await checkQuota()
     }
 
-    // Claude desktop sessions and sign-ins; account is the handle the service published.
-    func claudeDesktop(_ action: String, account: String? = nil, label: String? = nil, enabled: Bool? = nil, number: Int? = nil,
-                       snapshot: String? = nil, confirm: Bool? = nil) async {
-        await accountOperation("accounts.claude_desktop", params: LoginParams(
-            label: label, confirm: confirm, enabled: enabled, desktop_action: action, account: account, number: number,
-            snapshot: snapshot))
-    }
-
-    // Antigravity 桌面 (v0.43): account is the service's ID for an Antigravity account.
-    func antigravity(_ action: String, account: String? = nil, label: String? = nil, enabled: Bool? = nil, auto: Bool? = nil,
-                     hour: Int? = nil, ids: [String]? = nil, rule: AntigravityAccount.Rule? = nil, resetID: String? = nil,
-                     drag: Bool? = nil, confirm: Bool? = nil) async {
-        await accountOperation("accounts.antigravity", params: LoginParams(
-            label: label, confirm: confirm, enabled: enabled, reset_id: resetID, hour: hour, auto: auto, account: account, drag: drag,
-            antigravity_action: action, ids: ids, rule: rule))
-    }
-
-    // Safe network switching. The password, when there is one, goes to the service once and never comes back.
-    func network(_ action: String, phone: String? = nil, ssid: String? = nil, password: String? = nil) async {
-        await accountOperation("accounts.network", params: LoginParams(network_action: action, phone: phone, ssid: ssid, password: password))
-    }
-
-    // Reads who the CLIs' default sign-ins belong to, for 「导入」 to show and name the account after. Not an
-    // account operation: it must not wait for one or report an error into the sheet.
-    func readClientSignIns() async {
-        guard isConnected else { return }
-        let path = socketPath
-        if let result = try? await Task.detached(operation: {
-            try IPCClient.accounts(method: "accounts.clients", params: LoginParams(), socketPath: path)
-        }).value, !Task.isCancelled {
-            if let next = result.directory { directory = next }
-        }
-    }
+    // Reads who the CLIs' default sign-ins belong to, for 「导入」 to show and name the account after.
+    func readClientSignIns() async { await passive("accounts.clients", LoginParams()) }
 
     // Keeps the service reading traffic and nearby networks while a page that shows them is open.
-    // Not an account operation: it must not wait for one or report "上一项操作尚未完成".
-    func watchNetwork() async {
+    func watchNetwork() async { await passive("accounts.network", LoginParams(network_action: "watch")) }
+
+    // Not an account operation: it must not wait for one, report "上一项操作尚未完成" or put an error into a sheet.
+    private func passive(_ method: String, _ params: LoginParams) async {
         guard isConnected else { return }
         let path = socketPath
         if let result = try? await Task.detached(operation: {
-            try IPCClient.accounts(method: "accounts.network", params: LoginParams(network_action: "watch"), socketPath: path)
+            try IPCClient.accounts(method: method, params: params, socketPath: path)
         }).value, !Task.isCancelled {
             if let next = result.directory { directory = next }
         }
-    }
-
-    // External account sources: pairing, syncing, letting go, and what this Mac may do with each row (contract 2.6).
-    func external(_ action: String, id: String? = nil, mode: String? = nil, enrollment: String? = nil, confirm: Bool? = nil,
-                  switchBack: Bool? = nil) async {
-        await accountOperation("accounts.external", params: LoginParams(
-            id: id, confirm: confirm, external_action: action, enrollment: enrollment, mode: mode, switch_back: switchBack))
-    }
-
-    // The authentication centre: pairing, and moving an account's renewal to it or back (id is the account's own).
-    func cloudAction(_ action: String, id: String? = nil, endpoint: String? = nil, label: String? = nil, confirm: Bool? = nil) async {
-        await accountOperation("accounts.cloud", params: LoginParams(id: id, label: label, confirm: confirm, cloud_action: action, endpoint: endpoint))
     }
 
     func checkQuota(id: String? = nil) async {
@@ -372,21 +331,30 @@ final class ServiceController: ObservableObject {
         directoryTask?.cancel()
         directoryTask = Task {
             while !Task.isCancelled {
-                // A Claude desktop switch reports each step; follow it closely while it runs.
-                // A network switch too; while its page or the menu bar shows it, once a second.
-                let interval: Duration = directory?.claudeDesktop?.busy == true
-                    || directory?.claudeDesktop?.codeRelay?.busy == true
-                    || directory?.claudeDesktop?.chromeSync?.busy == true
-                    || directory?.claudeDesktop?.chromeSync?.state == "awaiting_login"
-                    || (directory?.claudeDesktop?.chromeSync?.enabled == true && directory?.claudeDesktop?.chromeSync?.connected == false)
-                    || directory?.network?.switching == true
-                    // An Antigravity sign-in brings its page, a switch its result.
-                    || directory?.antigravity?.operation?.running == true ? .milliseconds(500)
-                    : directory?.network?.watching == true ? .seconds(1) : .seconds(2)
-                do { try await Task.sleep(for: interval) } catch { return }
+                do { try await Task.sleep(for: pollInterval) } catch { return }
                 await reloadAccounts()
             }
         }
+    }
+
+    // Set while the Chrome 登录同步 sheet is open.
+    var watchingChromeSync = false
+
+    var pollInterval: Duration {
+        let chrome = directory?.claudeDesktop?.chromeSync
+        // Chrome sync waiting for the person (its extension not in Chrome yet, a sign-in to finish there) can
+        // last for days: only the sheet that shows the wait follows it closely.
+        let chromeWaits = watchingChromeSync && (chrome?.state == "awaiting_login" || (chrome?.enabled == true && chrome?.connected == false))
+        // A Claude desktop switch reports each step; follow it closely while it runs.
+        // A network switch too; while its page or the menu bar shows it, once a second.
+        return directory?.claudeDesktop?.busy == true
+            || directory?.claudeDesktop?.codeRelay?.busy == true
+            || chrome?.busy == true
+            || chromeWaits
+            || directory?.network?.switching == true
+            // An Antigravity sign-in brings its page, a switch its result.
+            || directory?.antigravity?.operation?.running == true ? .milliseconds(500)
+            : directory?.network?.watching == true ? .seconds(1) : .seconds(2)
     }
 
     private func launchService() throws -> Process {

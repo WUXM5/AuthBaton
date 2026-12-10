@@ -27,8 +27,8 @@ pub(super) fn setup(fixture: &Fixture) -> (Accounts, Bundle, Bundle) {
     manager.desktop.last_poll = now() + 1000;
     (manager, a, b)
 }
-fn finish(manager: &mut Accounts) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+pub(super) fn finish(manager: &mut Accounts) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while let Some(job) = manager.desktop.job.as_ref() {
         assert!(std::time::Instant::now() < deadline);
         if job.is_finished() {
@@ -100,7 +100,7 @@ fn default_file(manager: &Accounts, fixture: &Fixture) -> Value {
         .credential
 }
 // The next poll, as soon as the tick that asks for it runs.
-fn poll(manager: &mut Accounts) {
+pub(super) fn poll(manager: &mut Accounts) {
     manager.desktop.last_poll = 0;
     manager.desktop_tick();
     finish(manager);

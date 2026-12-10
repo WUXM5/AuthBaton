@@ -57,6 +57,23 @@ enum CodexUse: String, CaseIterable {
     }
 }
 
+// What a page's 使用方式 menu shows closed: the way in use and a chevron, in a capsule.
+struct UseMenuLabel: View {
+    let title: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(title)
+            Icon(.chevronDown, size: 9, color: Palette.ink3, weight: 2.4)
+        }
+        .font(.system(size: 12)).foregroundStyle(Palette.ink2)
+        .padding(.horizontal, 11).frame(height: 27)
+        .background(Capsule().fill(Palette.card))
+        .overlay(Capsule().strokeBorder(Palette.ring, lineWidth: 1))
+        .contentShape(Capsule())
+    }
+}
+
 // Codex: every account as a card, in relay order. Codex 桌面 no longer has a page of its own: while the desktop
 // is in use, a capsule in the header says how it is wired and opens the connection sheet, and a band appears
 // only when the connection keeps a switch from happening.
@@ -177,17 +194,7 @@ struct CodexPage: View {
             Button { CodexUse.choose(nil, service: service) } label: {
                 if CodexUse(rawValue: useSetting) == nil { Label("按这台 Mac 自动判断", systemImage: "checkmark") } else { Text("按这台 Mac 自动判断") }
             }
-        } label: {
-            HStack(spacing: 5) {
-                Text(use.title)
-                Icon(.chevronDown, size: 9, color: Palette.ink3, weight: 2.4)
-            }
-            .font(.system(size: 12)).foregroundStyle(Palette.ink2)
-            .padding(.horizontal, 11).frame(height: 27)
-            .background(Capsule().fill(Palette.card))
-            .overlay(Capsule().strokeBorder(Palette.ring, lineWidth: 1))
-            .contentShape(Capsule())
-        }
+        } label: { UseMenuLabel(title: use.title) }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .help("只用 CLI 时不连 Codex 桌面，换号前先退出 CLI；用桌面时经桌面热切换，不用退出桌面")
         .accessibilityLabel("使用方式：\(use.menuTitle)")
@@ -304,15 +311,7 @@ struct CodexCard: View {
                         }
                         .font(.system(size: 11)).foregroundStyle(Palette.ink3).fixedSize()
                     }
-                    if let collapse {
-                        Button(action: collapse) {
-                            Icon(.chevronDown, size: 11, color: Palette.ink3, weight: 2).rotationEffect(.degrees(180))
-                                .frame(width: 26, height: 26).contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("收起")
-                        .accessibilityLabel("收起 \(account.displayName)")
-                    }
+                    if let collapse { FoldButton(open: true, label: account.displayName, action: collapse) }
                     AccountMenu(account: account, directory: directory, open: open)
                 }
                 // An Antigravity account's numbers are Gemini's; like a Claude card, a week at its line shows when it is back.
@@ -347,10 +346,7 @@ struct CodexCard: View {
                         // New, or came from another Mac: it stays out of the relay until someone adds it. Joining
                         // takes effect at once.
                         Pill("未加入接力", style: .dashed)
-                        Button("加入接力") {
-                            service.clearAccountError()
-                            Task { await RelayRules.save(directory.relayConfig(account.id, participate: true), service) }
-                        }
+                        Button("加入接力") { RelayRules.join(account.id, directory, service) }
                         .buttonStyle(.pill(.link))
                         .disabled(service.accountBusy || (directory.strategy?.config.accounts.count ?? 0) >= RelayRules.limit)
                     }

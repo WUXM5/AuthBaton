@@ -242,9 +242,5 @@ struct DesktopSheetView: View {
         }
     }
 
-    @ViewBuilder private var errorLine: some View {
-        if let error = service.accountError {
-            Text(error).font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)
-        }
-    }
+    private var errorLine: some View { ErrorNote(text: service.accountError) }
 }

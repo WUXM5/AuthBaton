@@ -36,15 +36,16 @@ private final class FixtureIPC: @unchecked Sendable {
         precondition(directory.accounts.allSatisfy { $0.id.hasPrefix("synthetic-") })
     }
 
-    // Cloud mode, paired, with the directory last fetched `age` seconds ago.
-    func useCloud(checkedAgo age: Double) throws {
-        let checked = Date().timeIntervalSince1970 - age
-        let cloud = try decoder.decode(CloudStatus.self, from: Data(#"""
-            {"mode":"cloud","endpoint":"https://cloud.example.invalid","label":"合成设备","paired":true,"pair":null,"accounts":[],"devices":[],
-             "selected":{},"busy":false,"error":null,"checked_at":\#(checked),"pending_activation":null,"transfers":[]}
-            """#.utf8))
+    // Claude 桌面 with its Chrome sync in the given state, the rest of it idle; nil for no Claude 桌面 again.
+    func useChromeSync(_ chrome: String?) throws {
+        let desktop = try chrome.map { chrome in try decoder.decode(ClaudeDesktopStatus.self, from: Data(#"""
+            {"installed":true,"running":true,"switch_supported":true,"background":true,"syncing":false,"headline":"","sessions":0,"pending":0,
+             "restart_needed":false,"code_relogin":false,"accounts":[],"snapshots":[],"symlinks":0,
+             "chrome_sync":{"install_state":"installed","extension_id":"synthetic","claude_ext_installed":true,"claude_ext_enabled":true,
+              "claude_ext_may_disable":false,"message":"","desktop_matches":false,"desktop_saved":false,"saved_accounts":[],\#(chrome)}}
+            """#.utf8)) }
         condition.lock()
-        directory.cloud = cloud
+        directory.claudeDesktop = desktop
         condition.unlock()
     }
 
@@ -233,7 +234,10 @@ enum Stub {
         var identitiesChanged = 0
         var cancellables = Set<AnyCancellable>()
         controller.$accountBusy.dropFirst().sink { _ in busyChanges += 1 }.store(in: &cancellables)
-        controller.$directory.dropFirst().sink { directory in
+        // The directory is published through a private property; every change the controller announces is
+        // followed by a look at what it shows then.
+        controller.objectWillChange.receive(on: DispatchQueue.main).sink { _ in
+            let directory = controller.directory
             if directory == nil { directoriesCleared += 1 }
             if directory?.accounts.map(\.id) != ids { identitiesChanged += 1 }
         }.store(in: &cancellables)
@@ -310,27 +314,45 @@ enum Stub {
         logins.clearLogin()
         precondition(logins.login == nil && logins.loginTarget == nil)
 
-        // Cloud mode: activation refreshes at most once a minute, and never while an operation runs (R26).
-        try IPCClient.fixture.useCloud(checkedAgo: 600)
-        let cloud = ServiceController()
-        await cloud.refresh()
-        IPCClient.fixture.configure(hold: true)
-        let running = Task { await cloud.accountOperation("accounts.update", params: LoginParams(id: first)) }
-        await waitForCall("accounts.update:\(first)")
-        await cloud.refreshQuotaIfNeeded()
-        precondition(IPCClient.fixture.count("accounts.cloud:all") == 0, "cloud refresh sent while an operation was running")
-        precondition(cloud.accountError == nil, "activation reported an error for an operation it did not start")
-        IPCClient.fixture.release()
-        await running.value
-        for _ in 0..<5 { await cloud.refreshQuotaIfNeeded() }
-        let cloudRefreshes = IPCClient.fixture.count("accounts.cloud:all")
-        precondition(cloudRefreshes == 1, "activation sent \(cloudRefreshes) cloud refreshes within a minute")
-        try IPCClient.fixture.useCloud(checkedAgo: 5)
-        let fresh = ServiceController()
-        await fresh.refresh()
+        // Reading the CLIs' sign-ins and keeping the network watch alive are not account operations: they go out
+        // while one runs, a failure of theirs reports nothing, and neither is sent before the service answers.
+        let passive = ServiceController()
         IPCClient.fixture.configure()
-        await fresh.refreshQuotaIfNeeded()
-        precondition(IPCClient.fixture.count("accounts.cloud:all") == 0, "refreshed a directory the service fetched seconds ago")
+        await passive.readClientSignIns()
+        await passive.watchNetwork()
+        precondition(IPCClient.fixture.count("accounts.clients:all") == 0 && IPCClient.fixture.count("accounts.network:all") == 0,
+                     "asked a service that has not answered yet")
+        await passive.refresh()
+        IPCClient.fixture.configure(failures: ["accounts.clients:all", "accounts.network:all"], hold: true)
+        let operation = Task { await passive.accountOperation("accounts.update", params: LoginParams(id: first)) }
+        await waitForCall("accounts.update:\(first)")
+        let reading = Task { await passive.readClientSignIns() }
+        let watching = Task { await passive.watchNetwork() }
+        await waitForCall("accounts.clients:all")
+        await waitForCall("accounts.network:all")
+        IPCClient.fixture.release()
+        await operation.value
+        await reading.value
+        await watching.value
+        precondition(passive.accountError == nil && passive.directoryError == nil && passive.isConnected && passive.directory != nil,
+                     "a passive request reported its failure")
+
+        // Chrome sync waiting for the person can last for days: it is not an operation in flight, and is polled
+        // closely only while its sheet is open. One that is working is, as before.
+        let polling = ServiceController()
+        for waiting in [#""enabled":true,"connected":false,"state":"waiting_extension","busy":false"#,
+                        #""enabled":true,"connected":true,"state":"awaiting_login","busy":false"#] {
+            try IPCClient.fixture.useChromeSync(waiting)
+            await polling.reloadAccounts()
+            precondition(polling.pollInterval == .seconds(2), "polled every \(polling.pollInterval) while Chrome sync waits for the person")
+            polling.watchingChromeSync = true
+            precondition(polling.pollInterval == .milliseconds(500), "the open Chrome sync sheet is not followed closely")
+            polling.watchingChromeSync = false
+        }
+        try IPCClient.fixture.useChromeSync(#""enabled":true,"connected":true,"state":"syncing","busy":true"#)
+        await polling.reloadAccounts()
+        precondition(polling.pollInterval == .milliseconds(500), "a Chrome sync in flight is not followed closely")
+        try IPCClient.fixture.useChromeSync(nil)
 
         // Service lifecycle against the stand-in auth-service next to this binary.
         Stub.reset()
@@ -406,7 +428,6 @@ enum Stub {
             "directoryClearedToNil": directoriesCleared,
             "accountIdentityChanges": identitiesChanged,
             "loginResultScopedToAccount": true,
-            "cloudRefreshesPerMinute": cloudRefreshes,
             "cancelledStartStillConnects": true,
             "concurrentReconnectsRefusedLock": 0,
             "reopenLockRetries": lockRetries,

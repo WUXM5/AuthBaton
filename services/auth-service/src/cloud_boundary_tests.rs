@@ -324,8 +324,6 @@ fn fixture_contains(directory: &Path, needle: &[u8]) -> bool {
 
 // Each account picks its renewer: this Mac or the cloud (contract §2 and §3).
 
-const VAULT_SERVICE: &str = "io.github.wuxm5.authbaton.vault";
-
 fn codex(user: &str, refresh: &str, generation: u64) -> Bundle {
     let claims = json!({"exp":now()+3600,"generation":generation,"email":format!("{user}@example.invalid"),
         "https://api.openai.com/auth":{"chatgpt_user_id":user,"chatgpt_account_id":format!("workspace-{user}"),"chatgpt_plan_type":"team"}});
@@ -433,14 +431,14 @@ fn vault_items_with(f: &Fixture, needle: &str) -> Vec<String> {
                 .ok()?;
             let (service, item) = std::str::from_utf8(&decoded).ok()?.split_once('\0')?;
             let value = f.platform.vault_read_optional(item).ok()??;
-            (service == VAULT_SERVICE && value.to_string().contains(needle))
+            (service == crate::platform::VAULT && value.to_string().contains(needle))
                 .then(|| item.to_string())
         })
         .collect();
     found.sort();
     found
 }
-fn row<'a>(m: &'a Accounts, id: &str) -> &'a Account {
+pub(super) fn row<'a>(m: &'a Accounts, id: &str) -> &'a Account {
     m.db.accounts.iter().find(|a| a.id == id).unwrap()
 }
 fn view(m: &Accounts, id: &str) -> Value {
@@ -838,7 +836,7 @@ fn activating_a_cloud_row_keeps_an_unregistered_native_login_as_its_own_row() {
 
 #[test]
 fn strategy_rules_may_name_cloud_rows() {
-    use crate::automation::{Config, Order, Rule};
+    use crate::automation::{Config, Order};
     let f = Fixture::new();
     let mut m = paired(&f);
     let nova = bundle("nova", "SYNTHETIC-nova", now() + 3600);
@@ -851,16 +849,11 @@ fn strategy_rules_may_name_cloud_rows() {
         &bundle("orbit", "SYNTHETIC-orbit", now() + 3600),
         "other",
     );
-    let rule = |id: &str| Rule {
-        id: id.into(),
-        order: Order::SwitchFirst,
-        participate: true,
-        below: 5,
-    };
+    let relay_rule = |id: &str| rule(id, Order::SwitchFirst, 5);
     m.configure_strategy(
         Config {
             enabled: crate::automation::Enabled::both(false),
-            accounts: vec![rule("nova"), rule("orbit")],
+            accounts: vec![relay_rule("nova"), relay_rule("orbit")],
         },
         false,
     )
@@ -877,7 +870,7 @@ fn strategy_rules_may_name_cloud_rows() {
         m.configure_strategy(
             Config {
                 enabled: crate::automation::Enabled::both(false),
-                accounts: vec![rule("nova"), rule("missing")],
+                accounts: vec![relay_rule("nova"), relay_rule("missing")],
             },
             false,
         )
@@ -1374,7 +1367,7 @@ fn transferred_accounts_are_fenced_from_all_local_refresh_entries_after_restart(
     assert_eq!(f.platform.vault_read("alice").unwrap(), a.encoded());
 }
 
-fn finish_desktop(m: &mut Accounts) {
+pub(super) fn finish_desktop(m: &mut Accounts) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while let Some(job) = m.desktop.job.as_ref() {
         assert!(std::time::Instant::now() < deadline);
@@ -1455,7 +1448,7 @@ fn a_desktop_refused_with_a_cloud_rows_access_gets_the_cloud_to_renew_it() {
 
 #[test]
 fn routine_cloud_reads_never_hold_back_what_a_person_asks_for() {
-    use crate::automation::{Config, Order, Rule};
+    use crate::automation::{Config, Order};
     let f = Fixture::new();
     let mut m = paired(&f);
     let native = f.native();
@@ -1468,12 +1461,7 @@ fn routine_cloud_reads_never_hold_back_what_a_person_asks_for() {
     add_cloud_row(&mut m, "orbit", "cloud-orbit", &orbit, "other");
     let rules = || Config {
         enabled: crate::automation::Enabled::both(false),
-        accounts: vec![Rule {
-            id: "orbit".into(),
-            order: Order::SwitchFirst,
-            participate: true,
-            below: 5,
-        }],
+        accounts: vec![rule("orbit", Order::SwitchFirst, 5)],
     };
     let listing = std::rc::Rc::new(std::cell::RefCell::new(vec![
         directory_row("cloud-orbit", &orbit, "orbit"),
@@ -1690,5 +1678,94 @@ fn a_quota_read_refused_with_a_cloud_rows_access_gets_the_cloud_to_renew_it() {
     });
     read(&mut m);
     assert_eq!(actions(&calls), ["lease"]);
+    assert_eq!(m.cloud.lease("cloud-orbit").unwrap()["version"], 2);
+}
+
+/// A 401 with a cloud row's leased access: the cloud renews the login when the lease asked for
+/// names that version. Never for a lease that only just came in, and once a minute at most.
+#[test]
+fn a_refusal_names_the_version_held_once_a_minute_and_never_a_lease_just_in() {
+    let f = Fixture::new();
+    let mut m = paired(&f);
+    let first = codex("orbit", "SYNTHETIC-orbit-cloud-refresh", 1);
+    add_cloud_row(&mut m, "orbit", "cloud-orbit", &first, "other");
+    let renewed = codex("orbit", "SYNTHETIC-orbit-cloud-renewed", 2);
+    let mut next = lease_of("cloud-orbit", &renewed);
+    next["version"] = json!(2);
+    let calls = worker(move |action, _, _| match action {
+        "lease" => Ok(next.clone()),
+        _ => panic!("unexpected synthetic cloud action {action}"),
+    });
+    let named = || -> Vec<u64> {
+        calls
+            .borrow()
+            .iter()
+            .filter_map(|(_, body)| body["rejected_version"].as_u64())
+            .collect()
+    };
+    // Two requests went out on version 1, which the cloud renewed meanwhile. The first 401 names it.
+    m.cloud_access_refused("orbit");
+    finish_cloud(&mut m);
+    assert_eq!(named(), [1]);
+    assert_eq!(m.cloud.lease("cloud-orbit").unwrap()["version"], 2);
+    // The second 401 comes once version 2 is in: that is not the access it was refused with.
+    m.cloud_access_refused("orbit");
+    finish_cloud(&mut m);
+    assert_eq!(named(), [1], "version 2 was never refused");
+    // Later a 401 is about version 2, but one refusal was passed on within the minute.
+    let earlier = now() - 60;
+    m.cloud.leased_at.insert("cloud-orbit".into(), earlier);
+    m.cloud_access_refused("orbit");
+    finish_cloud(&mut m);
+    assert_eq!(named(), [1]);
+    // A lease on its way names no version: the 401 that meets it does not count as passed on.
+    let tried = "refused:cloud-orbit".to_string();
+    m.cloud.lease_tried.insert(tried.clone(), earlier);
+    m.cloud
+        .start_light("lease:cloud-orbit", f.platform.clone(), |cfg, p| {
+            crate::cloud::lease(cfg, p, "cloud-orbit".into(), None)
+        })
+        .unwrap();
+    m.cloud_access_refused("orbit");
+    assert_eq!(m.cloud.lease_tried[&tried], earlier);
+    finish_cloud(&mut m);
+    assert_eq!(named(), [1]);
+    m.cloud_access_refused("orbit");
+    finish_cloud(&mut m);
+    assert_eq!(named(), [1, 2]);
+}
+
+/// The routine sync of the account in use and a lease naming a refused version can be out side by
+/// side. The sync read the lease from before the renewal and may come in after the one from after
+/// it: its access is revoked already.
+#[test]
+fn a_cloud_lease_that_comes_in_after_a_newer_one_does_not_replace_it() {
+    let f = Fixture::new();
+    let mut m = paired(&f);
+    let first = codex("orbit", "SYNTHETIC-orbit-cloud-refresh", 1);
+    add_cloud_row(&mut m, "orbit", "cloud-orbit", &first, "other");
+    let renewed = codex("orbit", "SYNTHETIC-orbit-cloud-renewed", 2);
+    let old = lease_of("cloud-orbit", &first);
+    let mut next = lease_of("cloud-orbit", &renewed);
+    next["version"] = json!(2);
+    worker(move |action, body, _| match action {
+        "lease" if body["rejected_version"] == 1 => Ok(next.clone()),
+        "lease" => Ok(old.clone()),
+        _ => panic!("unexpected synthetic cloud action {action}"),
+    });
+    // The sync has read version 1 and is still writing it into the default login.
+    let release = m
+        .cloud
+        .start_light_held("sync:codex", f.platform.clone(), |cfg, p| {
+            crate::cloud::lease(cfg, p, "cloud-orbit".into(), None)
+        });
+    m.cloud_access_refused("orbit");
+    while m.cloud.light_running("lease:cloud-orbit") {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        m.cloud.poll();
+    }
+    assert_eq!(m.cloud.lease("cloud-orbit").unwrap()["version"], 2);
+    release.send(()).unwrap();
+    finish_cloud(&mut m);
     assert_eq!(m.cloud.lease("cloud-orbit").unwrap()["version"], 2);
 }

@@ -18,6 +18,9 @@
 //! AuthManager: Claude's `config.json` keeps the bytes of everything a switch does not change
 //! (cc-same's serde_json kept its keys in order; here a `Map` sorts them), and the keys set aside
 //! keep the bytes Claude wrote. The steps after Claude has quit are told to the [`desktop::Watch`].
+//! The journal has each move on disk before it happens (cc-same wrote it down afterwards).
+//! cc-same's `recover_if_idle` is left out: the service calls [`recover`] through `api::recover`.
+//! So is `Saved::stale`: the window does not guess at a sign-in's age.
 
 use crate::bypass::{self, Carried};
 use crate::ctx::Ctx;
@@ -50,9 +53,6 @@ const JOURNAL: &str = "switch.json";
 const QUIT_TIMEOUT: Duration = Duration::from_secs(60);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// A sign-in unused for this long has probably expired on the server.
-pub const EXPIRES_AFTER_DAYS: f64 = 28.0;
-
 /// Whether switching is available on this system: macOS.
 pub fn supported() -> bool {
     cfg!(target_os = "macos")
@@ -67,13 +67,6 @@ pub struct Saved {
     pub email: Option<String>,
     /// When it was set aside (Unix seconds): when it was last in use.
     pub set_aside_at: f64,
-}
-
-impl Saved {
-    /// Whether it has probably expired: set aside for about four weeks.
-    pub fn stale(&self) -> bool {
-        fsx::now_secs() - self.set_aside_at > EXPIRES_AFTER_DAYS * 86_400.0
-    }
 }
 
 /// Who Claude is signed in to, and who it can switch to.
@@ -252,10 +245,12 @@ impl Journal {
         Ok(())
     }
 
+    /// AuthManager: written down first, then moved. A crash in between leaves an entry `undo`
+    /// skips; a piece moved first would sit in the stage unknown to `undo`, and be deleted with it.
     fn moved(&mut self, from: PathBuf, to: PathBuf) -> Result<()> {
-        fsx::move_path(&from, &to).with_context(|| format!("moving {} to {}", from.display(), to.display()))?;
-        self.moves.push((from, to));
-        self.save()
+        self.moves.push((from.clone(), to.clone()));
+        self.save()?;
+        fsx::move_path(&from, &to).with_context(|| format!("moving {} to {}", from.display(), to.display()))
     }
 
     /// Put every move back, newest first, and Desktop's `config.json` as it was.
@@ -265,6 +260,7 @@ impl Journal {
     fn undo(&self, paths: &Paths) -> Result<()> {
         let mut stranded = false;
         for (from, to) in self.moves.iter().rev() {
+            // Written down and never moved.
             if fs::symlink_metadata(to).is_err() {
                 continue;
             }
@@ -462,18 +458,6 @@ fn desktop_json(config: &Map<String, Value>) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// `recover`, if Claude is not running and no other run is busy: for startup.
-pub fn recover_if_idle(ctx: &Ctx) {
-    if desktop::is_running(ctx) {
-        return;
-    }
-    if let Ok(_lock) = crate::apply::Lock::acquire(ctx, Duration::ZERO) {
-        if let Err(e) = recover(&ctx.paths) {
-            ctx.log(format!("finishing an interrupted account switch: {e:#}"));
-        }
-    }
-}
-
 /// AuthManager: a switch was cut short and waits for [`recover`].
 pub fn interrupted(paths: &Paths) -> bool {
     root(paths).join(JOURNAL).exists()
@@ -504,7 +488,6 @@ pub fn recover(paths: &Paths) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Config, FakeDesktop, LogSink};
     use std::sync::Arc;
 
     const ADA: &str = "5a1d3c07-8f2e-4b6a-9c1d-2e3f4a5b6c7d";
@@ -519,15 +502,7 @@ mod tests {
         /// Claude's data folder signed in to `account`, with every piece marked by its owner.
         fn new(account: &str) -> Mac {
             let tmp = crate::testing::tempdir().unwrap();
-            let mut paths = Paths::new(tmp.path().join("Claude"), tmp.path().join("state"));
-            // Never the real ones.
-            paths.claude_json = tmp.path().join(".claude.json");
-            paths.claude_settings = tmp.path().join(".claude/settings.json");
-            paths.projects = vec![tmp.path().join(".claude/projects")];
-            paths.desktop_logs = tmp.path().join("Logs");
-            fs::create_dir_all(&paths.user_data).unwrap();
-            let fake = FakeDesktop { running: Some(false), active: None };
-            let ctx = Arc::new(Ctx::new(paths, Config::default(), fake, LogSink::Silent));
+            let ctx = Arc::new(crate::testing::ctx(&tmp, false));
             let mac = Mac { _tmp: tmp, ctx };
             mac.sign_in(account);
             fs::write(mac.data().join("bridge-state.json"), "{}").unwrap();
@@ -738,6 +713,75 @@ mod tests {
         assert!(!stage.exists() && !root.join(JOURNAL).exists());
     }
 
+    /// AuthManager: a piece that moved without the journal on disk knowing would be left in the
+    /// stage by `recover` and deleted with it.
+    #[test]
+    fn nothing_moves_unless_the_journal_on_disk_says_so_first() {
+        let mac = Mac::new(ADA);
+        let root = root(&mac.ctx.paths);
+        let stage = root.join(format!(".{ADA}.incoming"));
+        fsx::create_private_dir_all(&stage).unwrap();
+        // A journal that cannot be written: its folder is gone.
+        let mut journal = Journal { path: root.join("gone").join(JOURNAL), ..Journal::default() };
+        assert!(journal.moved(mac.data().join("Cookies"), stage.join("Cookies")).is_err());
+        assert_eq!(mac.owner(), format!("cookies of {ADA}"));
+        assert!(!stage.join("Cookies").exists());
+    }
+
+    /// AuthManager: the journal is written before each move, so a switch can stop with its last
+    /// entry not carried out.
+    #[test]
+    fn an_interrupted_switch_is_undone_when_its_last_move_never_happened() {
+        // Setting Ada's sign-in aside: her cookies moved, her storage was only written down.
+        let mac = Mac::new(ADA);
+        let root = root(&mac.ctx.paths);
+        let stage = root.join(format!(".{ADA}.incoming"));
+        fsx::create_private_dir_all(&stage).unwrap();
+        fs::rename(mac.data().join("Cookies"), stage.join("Cookies")).unwrap();
+        let journal = Journal {
+            from: Some(ADA.into()),
+            stage: stage.clone(),
+            moves: vec![
+                (mac.data().join("Cookies"), stage.join("Cookies")),
+                (mac.data().join("Local Storage"), stage.join("Local Storage")),
+            ],
+            path: root.join(JOURNAL),
+            ..Journal::default()
+        };
+        journal.save().unwrap();
+        recover(&mac.ctx.paths).unwrap();
+        assert_eq!(mac.owner(), format!("cookies of {ADA}"));
+        assert!(mac.data().join("Local Storage/leveldb/000003.log").is_file());
+        assert!(!stage.exists() && !root.join(JOURNAL).exists());
+
+        // Putting Ada's back over Grace's: Grace's is all set aside, Ada's cookies were only written down.
+        switch(&mac.ctx, Target::SignedOut, &desktop::Watch::default()).unwrap();
+        mac.sign_in(GRACE);
+        let before = mac.config();
+        let stage = root.join(format!(".{GRACE}.incoming"));
+        fsx::create_private_dir_all(&stage).unwrap();
+        let mut journal = Journal {
+            from: Some(GRACE.into()),
+            to: Some(ADA.into()),
+            stage: stage.clone(),
+            path: root.join(JOURNAL),
+            ..Journal::default()
+        };
+        for name in ITEMS {
+            fs::rename(mac.data().join(name), stage.join(name)).unwrap();
+            journal.moves.push((mac.data().join(name), stage.join(name)));
+        }
+        let ada = saved_dir(&mac.ctx.paths, ADA);
+        journal.moves.push((ada.join("Cookies"), mac.data().join("Cookies")));
+        journal.save().unwrap();
+        recover(&mac.ctx.paths).unwrap();
+        assert_eq!(mac.owner(), format!("cookies of {GRACE}"));
+        assert!(mac.data().join("Local Storage/leveldb/000003.log").is_file());
+        assert_eq!(mac.config(), before);
+        assert_eq!(fs::read_to_string(ada.join("Cookies")).unwrap(), format!("cookies of {ADA}"));
+        assert!(!stage.exists() && !root.join(JOURNAL).exists());
+    }
+
     #[test]
     fn a_sign_in_that_cannot_go_back_is_kept_not_deleted() {
         let mac = Mac::new(ADA);
@@ -776,13 +820,6 @@ mod tests {
         forget(&mac.ctx, ADA).unwrap();
         assert!(list(&mac.ctx).saved.is_empty());
         assert!(!saved_dir(&mac.ctx.paths, ADA).exists());
-    }
-
-    #[test]
-    fn a_sign_in_set_aside_four_weeks_ago_is_stale() {
-        let fresh = Saved { set_aside_at: fsx::now_secs() - 86_400.0, ..Saved::default() };
-        let old = Saved { set_aside_at: fsx::now_secs() - 30.0 * 86_400.0, ..Saved::default() };
-        assert!(!fresh.stale() && old.stale());
     }
 
     #[test]

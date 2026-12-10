@@ -179,7 +179,9 @@ fn claude_windows(value: &Value) -> Result<Vec<Window>> {
             result.push(Window {
                 label,
                 used_percent: used,
-                resets_at: window["resets_at"].as_str().and_then(iso_time),
+                resets_at: window["resets_at"]
+                    .as_str()
+                    .and_then(crate::resets::parse_expiry),
                 resets_at_iso: safe_label(&window["resets_at"]),
                 scope,
                 kind,
@@ -660,9 +662,6 @@ impl Runtime {
         let credit = entry.reset_credits.as_ref()?.credit(credit_id)?;
         Some(credit.expires_at.clone())
     }
-    pub fn invalidate(&mut self, id: &str) {
-        self.entries.remove(id);
-    }
     /// A check renewed or confirmed this login: quota that waited for it asks again now.
     pub fn renewed(&mut self, id: &str, time: u64) {
         self.sooner(time, |key, state| {
@@ -710,23 +709,28 @@ impl Runtime {
     pub fn forget(&mut self, id: &str) {
         self.entries.remove(id);
     }
-    pub fn start(&mut self, id: &str, access: Result<Access>, line: Option<f64>, time: u64) {
+    /// Records that a query of `id` starts now. None when its credential could not be read: that
+    /// is the query's result.
+    fn admit<A>(&mut self, id: &str, access: Result<A>, line: Option<f64>, time: u64) -> Option<A> {
         let entry = self.entries.entry(id.into()).or_default();
         entry.attempted_at = Some(time);
         entry.queued = false;
         entry.line = line;
-        let access = match access {
-            Ok(access) => access,
-            Err(_) => {
-                self.complete(
-                    id,
-                    Outcome::failure("unavailable", "无法读取对应账号的凭据，请核对本地认证状态"),
-                    time,
-                );
-                return;
-            }
+        let Ok(access) = access else {
+            self.complete(
+                id,
+                Outcome::failure("unavailable", "无法读取对应账号的凭据，请核对本地认证状态"),
+                time,
+            );
+            return None;
         };
         entry.refreshing = true;
+        Some(access)
+    }
+    pub fn start(&mut self, id: &str, access: Result<Access>, line: Option<f64>, time: u64) {
+        let Some(access) = self.admit(id, access, line, time) else {
+            return;
+        };
         #[cfg(test)]
         let transport = self
             .transport
@@ -745,22 +749,9 @@ impl Runtime {
         line: Option<f64>,
         time: u64,
     ) {
-        let entry = self.entries.entry(id.into()).or_default();
-        entry.attempted_at = Some(time);
-        entry.queued = false;
-        entry.line = line;
-        let access = match access {
-            Ok(access) => access,
-            Err(_) => {
-                self.complete(
-                    id,
-                    Outcome::failure("unavailable", "无法读取对应账号的凭据，请核对本地认证状态"),
-                    time,
-                );
-                return;
-            }
+        let Some(access) = self.admit(id, access, line, time) else {
+            return;
         };
-        entry.refreshing = true;
         #[cfg(test)]
         let transport = self
             .claude_transport
@@ -831,7 +822,7 @@ impl Runtime {
                 Some(serde_json::json!({
                     "kind": kind,
                     "remaining_percent": (100.0 - w.used_percent).clamp(0.0, 100.0),
-                    "resets_at": w.resets_at.or_else(|| w.resets_at_iso.as_deref().and_then(iso_time)),
+                    "resets_at": w.resets_at.or_else(|| w.resets_at_iso.as_deref().and_then(crate::resets::parse_expiry)),
                 }))
             })
             .collect();
@@ -1013,7 +1004,10 @@ mod tests {
             &mut runtime,
             json!({"five_hour":{"utilization":4,"resets_at":"2026-10-17T05:00:00.123+00:00"},"seven_day_sonnet":{"utilization":120}}),
         );
-        assert_eq!(running.resets_at, iso_time("2026-10-17T05:00:00Z"));
+        assert_eq!(
+            running.resets_at,
+            crate::resets::parse_expiry("2026-10-17T05:00:00Z")
+        );
         assert!(running.resets_at.is_some() && running.weekly.is_none());
     }
     #[test]
@@ -1291,74 +1285,5 @@ mod tests {
         runtime.request("a", 501);
         assert!(!runtime.due("a", 509));
         assert!(runtime.due("a", 510));
-    }
-}
-
-// Normalize the provider's RFC3339 boundary into the same expiry used for Codex
-// policy decisions. Keep the original ISO field for existing UI consumers.
-pub(crate) fn iso_time(input: &str) -> Option<u64> {
-    if !input.is_ascii() || input.len() < 20 || input.len() > 40 {
-        return None;
-    }
-    let mut suffix = &input[19..];
-    if let Some(fraction) = suffix.strip_prefix('.') {
-        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
-        if digits == 0 {
-            return None;
-        }
-        suffix = &fraction[digits..];
-    }
-    let offset = if suffix == "Z" {
-        0i64
-    } else {
-        if suffix.len() != 6 || !matches!(&suffix[..1], "+" | "-") || &suffix[3..4] != ":" {
-            return None;
-        }
-        let hours: i64 = suffix[1..3].parse().ok()?;
-        let minutes: i64 = suffix[4..6].parse().ok()?;
-        if hours > 23 || minutes > 59 {
-            return None;
-        }
-        (hours * 3600 + minutes * 60) * if suffix.starts_with('-') { -1 } else { 1 }
-    };
-    let text = std::ffi::CString::new(&input[..19]).ok()?;
-    unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        let end = libc::strptime(text.as_ptr(), c"%Y-%m-%dT%H:%M:%S".as_ptr(), &mut tm);
-        if end.is_null() || *end != 0 || tm.tm_sec > 59 {
-            return None;
-        }
-        let before = (
-            tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
-        );
-        let epoch = libc::timegm(&mut tm);
-        if before
-            != (
-                tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
-            )
-        {
-            return None;
-        }
-        u64::try_from(epoch.checked_sub(offset)?).ok()
-    }
-}
-#[cfg(test)]
-mod iso_tests {
-    use super::*;
-    #[test]
-    fn normalizes_claude_reset_time_with_fraction_and_timezone() {
-        assert_eq!(iso_time("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(
-            iso_time("2026-09-24T08:30:00+08:00"),
-            iso_time("2026-09-24T00:30:00.123456Z")
-        );
-        for bad in [
-            "2026-02-30T00:00:00Z",
-            "2026-09-24T00:00:00",
-            "2026-09-24T00:00:00.Z",
-            "2026-09-24T00:00:00+25:00",
-        ] {
-            assert_eq!(iso_time(bad), None);
-        }
     }
 }

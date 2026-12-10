@@ -35,6 +35,18 @@ pub fn claims(token: &str) -> Result<Value> {
         .map_err(|_| "账号 token 格式无效")?;
     serde_json::from_slice(&bytes).map_err(|_| "账号 token 字段无效")
 }
+/// The account a Codex access token names, written as `Metadata::owner` is. A claim the token
+/// lacks is left empty, so the result is no saved account's owner.
+pub fn access_owner(token: &str) -> Result<String> {
+    let claims = claims(token)?;
+    let auth = &claims["https://api.openai.com/auth"];
+    let user = auth["chatgpt_user_id"]
+        .as_str()
+        .or(auth["user_id"].as_str())
+        .unwrap_or("");
+    let workspace = auth["chatgpt_account_id"].as_str().unwrap_or("");
+    Ok(format!("codex:{user}:{workspace}"))
+}
 /// How builds before 0.32 stored the login email. A name still in this form is one nobody chose.
 pub(crate) fn masked(email: &str) -> String {
     match email.split_once('@') {
@@ -279,6 +291,12 @@ impl NativeStore {
             settings: Some(directory_path.join("settings.json")),
         })
     }
+    /// The official locks a switch of this store holds: Claude's; a Codex store has none.
+    pub fn switch_locks(&self) -> Result<Option<crate::claude::SwitchLocks>> {
+        (self.provider == "claude")
+            .then(|| crate::claude::SwitchLocks::acquire(self))
+            .transpose()
+    }
     fn file(&self) -> PathBuf {
         self.directory.join(if self.provider == "codex" {
             "auth.json"
@@ -288,23 +306,35 @@ impl NativeStore {
     }
     /// What the store holds, with a cloud row's access-only Codex login back in its own form.
     fn payload(&self, platform: &Platform) -> Result<(Value, bool)> {
-        let (payload, keyring) = self.raw_payload(platform)?;
+        self.stored(platform)?.ok_or(self.absent())
+    }
+    /// The same, or None when the store holds no credential at all. A store that cannot be read
+    /// is an error here too.
+    fn stored(&self, platform: &Platform) -> Result<Option<(Value, bool)>> {
+        let stored = self.raw_stored(platform)?;
         if self.provider == "codex" {
-            return Ok((codex_from_disk(payload), keyring));
+            return Ok(stored.map(|(payload, keyring)| (codex_from_disk(payload), keyring)));
         }
-        Ok((payload, keyring))
+        Ok(stored)
+    }
+    /// What a caller that needs the credential hears when the store holds none.
+    fn absent(&self) -> &'static str {
+        if self.mode == "keyring" {
+            "原生钥匙串凭据不存在"
+        } else {
+            "原生凭据不存在"
+        }
     }
     /// A cloud row's access-only Codex login that an earlier build wrote in the form Codex
     /// ignores when it starts.
     pub fn codex_projection_outdated(&self, platform: &Platform) -> Result<bool> {
         Ok(self.provider == "codex"
-            && self.raw_payload(platform)?.0["auth_mode"] == "chatgptAuthTokens")
+            && self.raw_stored(platform)?.ok_or(self.absent())?.0["auth_mode"]
+                == "chatgptAuthTokens")
     }
-    fn raw_payload(&self, platform: &Platform) -> Result<(Value, bool)> {
+    fn raw_stored(&self, platform: &Platform) -> Result<Option<(Value, bool)>> {
         if self.mode == "file" {
-            return read_json(&self.file())?
-                .map(|v| (v, false))
-                .ok_or("原生凭据不存在");
+            return Ok(read_json(&self.file())?.map(|v| (v, false)));
         }
         if !matches!(self.mode.as_str(), "auto" | "keyring") {
             return Err("此原生凭据后端尚不支持多账号管理");
@@ -318,20 +348,18 @@ impl NativeStore {
             // Claude's official primary/fallback store treats a present Keychain
             // item as authoritative, even when an older fallback file remains.
             if self.provider == "claude" {
-                return Ok((key, true));
+                return Ok(Some((key, true)));
             }
             if let Some(file) = read_json(&self.file())?
                 && file != key
             {
                 return Err("钥匙串与认证文件不一致，请先在官方客户端确认认证来源");
             }
-            Ok((key, true))
+            Ok(Some((key, true)))
         } else if self.mode == "auto" {
-            read_json(&self.file())?
-                .map(|v| (v, false))
-                .ok_or("原生凭据不存在")
+            Ok(read_json(&self.file())?.map(|v| (v, false)))
         } else {
-            Err("原生钥匙串凭据不存在")
+            Ok(None)
         }
     }
     pub fn read(&self, platform: &Platform) -> Result<Bundle> {
@@ -342,35 +370,36 @@ impl NativeStore {
     /// The login this store holds, or None when it holds none: no credential at all, or a
     /// Claude store that was signed out or cleared.
     pub fn login(&self, platform: &Platform) -> Result<Option<Bundle>> {
-        match self.payload(platform) {
-            Err("原生凭据不存在" | "原生钥匙串凭据不存在") => Ok(None),
-            Ok((payload, _)) if self.provider == "claude" && claude_signed_out(&payload) => {
+        match self.stored(platform)? {
+            None => Ok(None),
+            Some((payload, _)) if self.provider == "claude" && claude_signed_out(&payload) => {
                 Ok(None)
             }
-            Ok(_) => self.read(platform).map(Some),
-            Err(message) => Err(message),
+            Some(_) => self.read(platform).map(Some),
         }
     }
     /// The login this store holds: a full login, the access-only login a cloud account leaves
     /// here, or None when it holds none.
     pub fn login_or_projection(&self, platform: &Platform) -> Result<Option<Bundle>> {
-        match self.payload(platform) {
-            Err("原生凭据不存在" | "原生钥匙串凭据不存在") => Ok(None),
-            Ok((payload, _)) if self.provider == "claude" && claude_signed_out(&payload) => {
+        match self.stored(platform)? {
+            None => Ok(None),
+            Some((payload, _)) if self.provider == "claude" && claude_signed_out(&payload) => {
                 Ok(None)
             }
-            Ok(_) => {
+            Some(_) => {
                 let bundle = self.read_bundle(platform)?;
                 match bundle.metadata() {
                     Err(message) if bundle.cloud_metadata().is_err() => Err(message),
                     _ => Ok(Some(bundle)),
                 }
             }
-            Err(message) => Err(message),
         }
     }
     fn read_bundle(&self, platform: &Platform) -> Result<Bundle> {
-        let (payload, _) = self.payload(platform)?;
+        self.bundle_of(self.payload(platform)?.0)
+    }
+    /// The login in `payload`, read from this store, beside the identity the store names for it.
+    fn bundle_of(&self, payload: Value) -> Result<Bundle> {
         let bundle = if self.provider == "codex" {
             Bundle {
                 provider: self.provider.clone(),
@@ -395,16 +424,14 @@ impl NativeStore {
         Ok(bundle)
     }
     pub fn cloud_existing(&self, platform: &Platform) -> Result<Option<Bundle>> {
-        match self.read_bundle(platform) {
-            Ok(b) => {
-                if b.metadata().is_err() {
-                    b.cloud_metadata()?;
-                }
-                Ok(Some(b))
-            }
-            Err("原生凭据不存在" | "原生钥匙串凭据不存在") => Ok(None),
-            Err(e) => Err(e),
+        let Some((payload, _)) = self.stored(platform)? else {
+            return Ok(None);
+        };
+        let b = self.bundle_of(payload)?;
+        if b.metadata().is_err() {
+            b.cloud_metadata()?;
         }
+        Ok(Some(b))
     }
     pub fn cloud_initialize(&self, platform: &Platform, target: &Bundle) -> Result<()> {
         if target.provider != self.provider
@@ -417,9 +444,7 @@ impl NativeStore {
         }
         crate::platform::private_dir(&self.directory)?;
         // The same official locks a Claude switch takes: refresh, storage and config.
-        let locks = (self.provider == "claude")
-            .then(|| crate::claude::SwitchLocks::acquire(self))
-            .transpose()?;
+        let locks = self.switch_locks()?;
         let guard = || locks.as_ref().map_or(Ok(()), |l| l.check());
         let _write = native_write();
         guard()?;
@@ -492,9 +517,7 @@ impl NativeStore {
             return Err("云端凭据类型或有效期无效");
         }
         // The same official locks a Claude switch takes: refresh, storage and config.
-        let locks = (self.provider == "claude")
-            .then(|| crate::claude::SwitchLocks::acquire(self))
-            .transpose()?;
+        let locks = self.switch_locks()?;
         let guard = || locks.as_ref().map_or(Ok(()), |l| l.check());
         let _write = native_write();
         guard()?;
@@ -732,11 +755,11 @@ impl NativeStore {
     }
     pub fn initialize(&self, platform: &Platform, target: &Bundle) -> Result<()> {
         let _write = native_write();
-        let base = match self.payload(platform) {
-            Err("原生凭据不存在" | "原生钥匙串凭据不存在") => {
-                serde_json::json!({})
+        let base = match self.stored(platform) {
+            Ok(None) => serde_json::json!({}),
+            Ok(Some((payload, _))) if self.provider == "claude" && claude_signed_out(&payload) => {
+                payload
             }
-            Ok((payload, _)) if self.provider == "claude" && claude_signed_out(&payload) => payload,
             _ => return Err("原生认证已经存在，不能按空账号初始化"),
         };
         crate::platform::private_dir(&self.directory)?;
@@ -770,10 +793,8 @@ impl NativeStore {
         candidates: &[Bundle],
         claude_owner: &dyn Fn(&Bundle) -> Result<String>,
     ) -> Result<Option<Bundle>> {
-        let payload = match self.payload(platform) {
-            Ok((payload, _)) => payload,
-            Err("原生凭据不存在" | "原生钥匙串凭据不存在") => return Ok(None),
-            Err(message) => return Err(message),
+        let Some((payload, _)) = self.stored(platform)? else {
+            return Ok(None);
         };
         let credential = if self.provider == "codex" {
             payload

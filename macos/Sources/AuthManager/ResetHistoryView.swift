@@ -175,9 +175,7 @@ private struct ResetHistoryRow: View {
         guard let ended = entry.finishedAt else {
             return start + (entry.outcome == "pending" ? " 开始 · 等待结果" : " 开始 · 没记下结果时间")
         }
-        let end = Date(timeIntervalSince1970: ended)
-        let sameDay = Calendar.current.isDate(end, inSameDayAs: Date(timeIntervalSince1970: entry.startedAt))
-        return start + " → " + (sameDay ? end.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits))
-                                        : ResetHistoryEntry.time(ended))
+        let sameDay = Calendar.current.isDate(Date(timeIntervalSince1970: ended), inSameDayAs: Date(timeIntervalSince1970: entry.startedAt))
+        return start + " → " + ResetHistoryEntry.time(ended, day: !sameDay)
     }
 }

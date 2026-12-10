@@ -4,7 +4,7 @@
 //! model groups (Gemini; Claude and GPT). The relay goes by Gemini alone, the plan's own models
 //! (12-08): the other groups are shown and never make an account low, pick a target or move the
 //! queue.
-use super::store::{Account, Latch, Rule};
+use super::store::{Account, Rule};
 use super::summary::Summary;
 use crate::auto_order::{self, Input, Pace, Rates};
 use crate::automation::{Action, decide};
@@ -56,19 +56,46 @@ pub fn act(current: &Account, summary: &Summary, queue: &[Candidate<'_>], now: u
     decide(current.rule.order, reset, target(&current.id, queue, now))
 }
 
+/// Where the queue leads from the signed-in account.
+#[derive(Debug, PartialEq)]
+pub enum Next {
+    /// The first account in the queue whose Gemini is above its line.
+    To(String),
+    /// Nowhere: each other account that takes part and has a sign-in has a fresh reading, with
+    /// Gemini at or below its line.
+    Depleted,
+    /// Nowhere, and not known to be for that: no such account, or one without a fresh reading.
+    Unknown,
+}
+
+pub fn next(current: &str, queue: &[Candidate<'_>], now: u64) -> Next {
+    let (mut low_ones, mut unread) = (false, false);
+    let others = queue
+        .iter()
+        .filter(|c| c.id != current && c.rule.participate && c.ready);
+    for c in others {
+        let fresh = c
+            .checked_at
+            .is_some_and(|at| now.saturating_sub(at) <= FRESH);
+        match c.summary.filter(|_| fresh) {
+            Some(s) if usable(s, c.rule.below) => return Next::To(c.id.to_string()),
+            Some(s) if low(s, c.rule.below) => low_ones = true,
+            _ => unread = true,
+        }
+    }
+    if low_ones && !unread {
+        Next::Depleted
+    } else {
+        Next::Unknown
+    }
+}
+
 /// The first account in the queue whose Gemini is above its line.
 pub fn target(current: &str, queue: &[Candidate<'_>], now: u64) -> Option<String> {
-    queue
-        .iter()
-        .find(|c| {
-            c.id != current
-                && c.rule.participate
-                && c.ready
-                && c.checked_at
-                    .is_some_and(|at| now.saturating_sub(at) <= FRESH)
-                && c.summary.is_some_and(|s| usable(s, c.rule.below))
-        })
-        .map(|c| c.id.to_string())
+    match next(current, queue, now) {
+        Next::To(id) => Some(id),
+        _ => None,
+    }
 }
 
 /// The episode is over once Gemini is above the line again.
@@ -133,19 +160,10 @@ pub fn queue(
         .collect()
 }
 
-/// After a switch away the old account keeps `Switched`; after a reset, `Reset`.
-pub fn latch_after(action: &Action) -> Option<Latch> {
-    match action {
-        Action::Reset(_) => Some(Latch::Reset),
-        Action::Switch(_) => Some(Latch::Switched),
-        Action::None => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::antigravity::store::Warmup;
+    use crate::antigravity::store::Latch;
     use crate::antigravity::summary::{self, Banked, Group, Span, Window};
     use crate::automation::Order;
 
@@ -183,18 +201,12 @@ mod tests {
         Account {
             id: id.into(),
             email: format!("{id}@example.com"),
-            name: None,
-            added_at: 0,
             rule: Rule {
                 participate: true,
                 order,
                 below,
             },
-            warmup: Warmup::default(),
-            needs_login: false,
-            latch: None,
-            cloud: None,
-            external: None,
+            ..Default::default()
         }
     }
     fn card(id: &str, buckets: &[&str], expires_at: Option<u64>) -> Banked {
@@ -317,6 +329,48 @@ mod tests {
         ];
         assert_eq!(target("a", &queue, 1000).as_deref(), Some("e"));
         assert_eq!(target("e", &queue, 1000), None);
+    }
+
+    #[test]
+    fn the_queue_is_depleted_only_when_every_other_account_is_read_and_at_its_line() {
+        let spent = summary(vec![group("gemini", Some(90.0), 4.0)]);
+        let good = summary(vec![group("gemini", Some(90.0), 90.0)]);
+        let rule = account("x", Order::SwitchOnly, 5).rule;
+        let outside = Rule {
+            participate: false,
+            ..rule
+        };
+        let high_line = Rule { below: 95, ..rule };
+        let candidate = |id, rule, ready, summary, checked_at| Candidate {
+            id,
+            rule,
+            ready,
+            summary,
+            checked_at,
+        };
+        let low = |id| candidate(id, rule, true, Some(&spent), Some(1000));
+        // The line is the account's own; one that needs signing in or stays out is not asked.
+        let queue = [
+            low("b"),
+            candidate("c", high_line, true, Some(&good), Some(1000)),
+            candidate("d", rule, false, Some(&good), Some(1000)),
+            candidate("e", outside, true, Some(&good), Some(1000)),
+        ];
+        assert_eq!(next("a", &queue, 1000), Next::Depleted);
+        assert_eq!(target("a", &queue, 1000), None);
+        // A reading too old, none yet, or a plan without Gemini: it may be above its line.
+        let other = summary(vec![group("3p", Some(90.0), 90.0)]);
+        for unread in [
+            candidate("f", rule, true, Some(&spent), Some(1000 - FRESH - 1)),
+            candidate("f", rule, true, None, None),
+            candidate("f", rule, true, Some(&other), Some(1000)),
+        ] {
+            assert_eq!(next("a", &[low("b"), unread], 1000), Next::Unknown);
+        }
+        // Nobody else to ask.
+        assert_eq!(next("b", &[low("b")], 1000), Next::Unknown);
+        let above = candidate("g", rule, true, Some(&good), Some(1000));
+        assert_eq!(next("a", &[low("b"), above], 1000), Next::To("g".into()));
     }
 
     #[test]

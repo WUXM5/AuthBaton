@@ -162,9 +162,7 @@ fn native_sqlite_keychain_and_account_switch_smoke() {
         assert!(fake_claude.read(&platform).unwrap() == ca);
     }));
     for account in &manager.db.accounts {
-        platform
-            .delete_key("io.github.wuxm5.authbaton.vault", &account.id)
-            .unwrap();
+        platform.vault_delete(&account.id).unwrap();
     }
     // The native Claude service above is hashed from this unique temporary path.
     platform
@@ -231,9 +229,7 @@ fn native_keychain_large_json_roundtrip() {
             );
         }
     }));
-    platform
-        .delete_key("io.github.wuxm5.authbaton.vault", &account)
-        .unwrap();
+    platform.vault_delete(&account).unwrap();
     platform.native_delete_key(&service, &account).unwrap();
     std::fs::remove_dir_all(root).unwrap();
     if let Err(error) = result {

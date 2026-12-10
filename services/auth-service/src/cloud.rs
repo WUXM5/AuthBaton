@@ -8,7 +8,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
-const VAULT: &str = "io.github.wuxm5.authbaton.vault";
 /// Binding phases. A transfer to the cloud runs prepared → imported → commit_pending →
 /// cloud_managed; one back to this Mac runs cloud_managed → exporting → local.
 pub const CLOUD_MANAGED: &str = "cloud_managed";
@@ -179,6 +178,8 @@ pub struct Runtime {
     leases: HashMap<String, Value>,
     /// When a lease was last asked for, per cloud id, so a failing one is not asked every tick.
     pub lease_tried: HashMap<String, u64>,
+    /// Cloud id → when the lease held now came in.
+    pub leased_at: HashMap<String, u64>,
 }
 pub struct Update {
     pub config: Config,
@@ -206,6 +207,7 @@ impl Runtime {
             next_commit: 0,
             leases: HashMap::new(),
             lease_tried: HashMap::new(),
+            leased_at: HashMap::new(),
         })
     }
     pub fn snapshot(&self) -> Value {
@@ -410,7 +412,16 @@ impl Runtime {
                 self.light_error = Some("云端账号身份已变化，已停止领取".into());
             } else {
                 self.config.owners.insert(id.clone(), owner);
-                self.leases.insert(id, lease);
+                let version = |lease: &Value| lease["version"].as_u64();
+                let held = self.leases.get(&id).map(version);
+                if held.is_none_or(|held| held < version(&lease)) {
+                    self.leased_at.insert(id.clone(), now());
+                }
+                // A reply from before the login was renewed, in after the one from after it: its
+                // access is revoked.
+                if held.is_none_or(|held| held <= version(&lease)) {
+                    self.leases.insert(id, lease);
+                }
                 changed = true;
             }
         }
@@ -514,7 +525,6 @@ pub fn validate_endpoint(value: &str) -> Result<String> {
     }
     Ok(url.into())
 }
-#[cfg(not(test))]
 fn safe_error(code: &str) -> &'static str {
     match code {
         "deployment_not_configured" => "云端还没配好，请先在 Cloudflare 配置存储密钥和管理登录",
@@ -538,6 +548,20 @@ fn safe_error(code: &str) -> &'static str {
         "export_in_progress" => "有没结束的转回本机，请先完成或放弃后再试",
         "export_not_active" => EXPORT_NOT_ACTIVE,
         "sync_only" => "Antigravity 账号在云端只保存登录，不支持这个操作",
+        "handoff_already_committed" => {
+            "云端已接管这个账号的续期，不能放弃；请点「重试」完成交接，之后可转回本机"
+        }
+        "account_limit" => "云端账号已满 100 个，请先从认证中心移除不用的账号",
+        "pair_limit" => "等待批准的配对请求太多，请先在认证中心的管理页处理，或 10 分钟后再试",
+        "import_changed" => "交接途中本机登录变了，请点「放弃」后重新转到云端",
+        "recovery_required" => "云端正在确认这个账号的续期结果，确认后才能移除，请稍后再试",
+        "verification_pending" => "云端刚续期，正在核对新凭据，请稍后再试",
+        "subscription_required" => "云端只接受用 ChatGPT 登录的 Codex 账号，不支持 API Key 登录",
+        "inference_scope_required" => {
+            "这个 Claude 登录没有模型使用授权，不能转到云端；请重新登录后再试"
+        }
+        "role_forbidden" => "这台设备配对时的角色只能领取 Access，不能做这个操作",
+        "source_device_required" => "云端这个账号的交接已被另一次导入取代，请点「放弃」",
         _ => "云端请求未完成，请检查网络、配置和账号状态",
     }
 }
@@ -567,15 +591,7 @@ pub fn http(endpoint: &str, action: &str, token: Option<&str>, body: Value) -> R
     if !action.bytes().all(|b| b.is_ascii_lowercase() || b == b'.') {
         return Err("云端操作无效");
     }
-    let quote = |s: &str| {
-        format!(
-            "\"{}\"",
-            s.replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('\n', "\\n")
-                .replace('\r', "\\r")
-        )
-    };
+    let quote = crate::network::config_quote;
     let mut config = format!(
         "url = {}\nrequest = \"POST\"\nheader = \"Content-Type: application/json\"\ndata = {}\n",
         quote(&format!("{endpoint}/v1/{action}")),
@@ -906,8 +922,8 @@ fn transfer_steps(
     }
     persist(cfg, path)?;
     // The cloud renews this login from now on: no full copy stays on this Mac to go stale.
-    let _ = platform.delete_key(VAULT, local_id);
-    let _ = platform.delete_key(VAULT, &key);
+    let _ = platform.vault_delete(local_id);
+    let _ = platform.vault_delete(&key);
     Ok(())
 }
 pub fn cancel_transfer(
@@ -955,7 +971,7 @@ fn cancel_steps(
     cfg.bindings.remove(local_id);
     cfg.reauthorizations.remove(local_id);
     persist(cfg, path)?;
-    platform.delete_key(VAULT, &key)?;
+    platform.vault_delete(&key)?;
     Ok(())
 }
 /// `rejected`: the version whose access a client was refused with; the cloud renews it first.
@@ -979,18 +995,8 @@ pub fn fetch_lease(
         return Err("云端账号身份已变化，已停止领取");
     }
     if b.provider == "codex" {
-        let claims = crate::credentials::claims(v["access_token"].as_str().ok_or("缺少 Access")?)?;
-        let a = &claims["https://api.openai.com/auth"];
-        if owner
-            != format!(
-                "codex:{}:{}",
-                a["chatgpt_user_id"]
-                    .as_str()
-                    .or(a["user_id"].as_str())
-                    .unwrap_or(""),
-                a["chatgpt_account_id"].as_str().unwrap_or("")
-            )
-        {
+        let access = v["access_token"].as_str().ok_or("缺少 Access")?;
+        if owner != crate::credentials::access_owner(access)? {
             return Err("云端 Access 身份不匹配");
         }
     }
@@ -1100,7 +1106,7 @@ pub(crate) fn write_projection(
             // An activation reads the store afresh below; a renewal never overwrites a change.
             return Err("原生登录已变化，未覆盖外部修改；请核对云端投影恢复记录");
         }
-        platform.delete_key(VAULT, &journal_key)?;
+        platform.vault_delete(&journal_key)?;
     }
     // The caller has made sure no client still runs on the login being replaced: a switch refuses
     // while one runs; a hot switch has just logged the desktop in itself, after checking for others.
@@ -1137,7 +1143,7 @@ pub(crate) fn write_projection(
     if let Some(mark) = mark.as_mut() {
         mark(true)?;
     }
-    platform.delete_key(VAULT, &journal_key)?;
+    platform.vault_delete(&journal_key)?;
     Ok(())
 }
 /// Settles an activation a restart interrupted: the native store says whether it landed.
@@ -1184,7 +1190,7 @@ pub(crate) fn settle_projection(
             platform.vault_write(&format!("cloud-native-{provider}"), &target.encoded())?;
             landed_in.push(provider);
         }
-        platform.delete_key(VAULT, &journal_key)?;
+        platform.vault_delete(&journal_key)?;
     }
     Ok(landed_in)
 }
@@ -1240,7 +1246,7 @@ pub fn leave(mut cfg: Config, platform: Platform, path: PathBuf) -> Result<Updat
     cfg.device_id = None;
     cfg.checked_at = None;
     persist(&cfg, &path)?;
-    platform.delete_key(VAULT, "cloud-device-v1")?;
+    platform.vault_delete("cloud-device-v1")?;
     Ok(done(cfg))
 }
 /// Moves a cloud account back to this Mac: the cloud stops renewing it and hands over the full
@@ -1335,7 +1341,7 @@ fn export_steps(
                 .map_err(|_| "本机云端投影记录无效")?;
             native.cloud_restore(platform, &expected, &bundle)?;
         }
-        let _ = platform.delete_key(VAULT, &key);
+        let _ = platform.vault_delete(&key);
         cfg.selected.remove(&binding.provider);
     }
     Ok(())
@@ -1403,7 +1409,7 @@ pub fn cancel_export(
         }
     }
     // The cloud renews it again; a copy left here would go stale.
-    platform.delete_key(VAULT, &local_id)?;
+    platform.vault_delete(&local_id)?;
     let b = cfg.bindings.get_mut(&local_id).unwrap();
     b.phase = CLOUD_MANAGED.into();
     b.export = None;
@@ -1433,6 +1439,25 @@ mod tests {
                 continue;
             }
             assert!(validate_endpoint(s).is_err(), "{s}");
+        }
+    }
+    /// What the centre answers a Mac's own requests with says what is in the way, not the one
+    /// sentence for a request that got nowhere.
+    #[test]
+    fn refusals_a_mac_can_get_have_their_own_words() {
+        for code in [
+            "handoff_already_committed",
+            "account_limit",
+            "pair_limit",
+            "import_changed",
+            "recovery_required",
+            "verification_pending",
+            "subscription_required",
+            "inference_scope_required",
+            "role_forbidden",
+            "source_device_required",
+        ] {
+            assert_ne!(safe_error(code), safe_error("unknown"), "{code}");
         }
     }
 }

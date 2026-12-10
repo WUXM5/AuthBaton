@@ -6,7 +6,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -52,17 +51,7 @@ impl Listener {
     /// Called only after the parent service has acquired its single-owner lock.
     pub fn bind(root: &Path) -> Result<Self> {
         let path = root.join("pi.sock");
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_socket() => {
-                fs::remove_file(&path).map_err(|_| "无法清理旧 pi socket")?
-            }
-            Ok(_) => return Err("pi socket 路径已被其他文件占用"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err("无法检查 pi socket"),
-        }
-        let listener = UnixListener::bind(&path).map_err(|_| "无法启动 pi 凭据接口")?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-            .map_err(|_| "无法保护 pi socket")?;
+        let listener = crate::platform::bind_socket(&path).map_err(|_| "无法启动 pi 凭据接口")?;
         listener
             .set_nonblocking(true)
             .map_err(|_| "无法设置 pi socket")?;

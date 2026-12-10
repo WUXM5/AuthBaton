@@ -178,43 +178,39 @@ private struct LocalLoginRow: View {
     let glyph: Glyph
     let title: String
     let detail: String
-    var primary = true
-    var before: () -> Void = {}
 
     var body: some View {
         HStack(spacing: 10) {
-            Icon(glyph, size: 15, color: primary ? Palette.deep : Palette.ink2)
+            Icon(glyph, size: 15, color: Palette.deep)
                 .frame(width: 27, height: 27)
-                .background(primary ? Palette.card : Palette.field, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+                .background(Palette.card, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 12, weight: .semibold))
                 Text(detail).font(.system(size: 11)).foregroundStyle(Palette.ink2).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button(service.accountBusy ? "正在导入…" : primary ? "导入本机登录" : "导入") {
-                before()
+            Button(service.accountBusy ? "正在导入…" : "导入本机登录") {
                 Task { await service.accountOperation("accounts.import", params: LoginParams(provider: provider)) }
             }
-            .buttonStyle(.pill(primary ? .primary : .secondary, height: 26))
+            .buttonStyle(.pill(.primary, height: 26))
             .disabled(service.accountBusy || service.directory?.busy == true)
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(primary ? Palette.wash : Palette.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(primary ? Palette.brand.opacity(0.18) : Palette.ring, lineWidth: 1))
+        .background(Palette.wash, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.brand.opacity(0.18), lineWidth: 1))
     }
 }
 
 private struct NewLoginRow: View {
     let provider: String
     let prominent: Bool
-    var note: String? = nil
     let open: (AccountSheet) -> Void
 
     var body: some View {
         HStack(spacing: 9) {
             Button("登录新账号") { open(.login(provider: provider, accountID: nil)) }
                 .buttonStyle(.pill(prominent ? .primary : .secondary, height: 26))
-            Text(note ?? (prominent ? "浏览器授权单独保存，不会影响本机其他客户端。" : "浏览器授权单独保存，不影响当前登录"))
+            Text(verbatim: prominent ? "浏览器授权单独保存，不会影响本机其他客户端。" : "浏览器授权单独保存，不影响当前登录")
                 .font(.system(size: 11)).foregroundStyle(Palette.ink3)
                 .fixedSize(horizontal: false, vertical: true)
         }

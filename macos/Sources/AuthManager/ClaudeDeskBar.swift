@@ -54,7 +54,7 @@ struct ClaudeDeskBar: View {
                 }
             }
             .padding(.horizontal, 14).frame(height: 44)
-            DesktopNotices(status: status, locked: locked, compact: true) { present(.desktop($0)) }
+            DesktopNotices(status: status, locked: locked) { present(.desktop($0)) }
         }
         .loopCard(radius: 14)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -133,12 +133,12 @@ struct ClaudeDeskPanel: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("同步与无感换号").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink2)
                 VStack(spacing: 0) {
-                    if status.installed { SyncStrip(status: status, locked: service.accountBusy || status.busy, embedded: true) { present(.desktop($0)) } }
+                    if status.installed { SyncStrip(status: status, locked: service.accountBusy || status.busy) { present(.desktop($0)) } }
                     if status.installed, let chrome = status.chromeSync {
-                        ChromeSyncStrip(chrome: chrome, locked: service.accountBusy || status.busy || chrome.busy, embedded: true) { present($0) }
+                        ChromeSyncStrip(chrome: chrome, locked: service.accountBusy || status.busy || chrome.busy) { present($0) }
                     }
                     if status.installed, let relay = status.codeRelay {
-                        CodeRelayStrip(relay: relay, locked: service.accountBusy || status.busy || relay.busy, embedded: true) { present($0) }
+                        CodeRelayStrip(relay: relay, locked: service.accountBusy || status.busy || relay.busy) { present($0) }
                     }
                 }
                 .loopCard(radius: 10)

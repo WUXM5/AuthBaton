@@ -5,8 +5,8 @@
 //! or proxy settings change (for both); a request of its own gets through; or, while its
 //! background requests do not, a probe of its host once a minute does. Read-only: no setting is
 //! changed and the probe carries no credential.
+use crate::cf::{CFTypeRef, Owned, string};
 use std::collections::hash_map::DefaultHasher;
-use std::ffi::c_void;
 use std::hash::{Hash, Hasher};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
@@ -215,20 +215,11 @@ fn reachable(url: &str) -> bool {
     .is_ok_and(|(exit, _)| exit == Some(0))
 }
 
-type CFTypeRef = *const c_void;
-// kCFStringEncodingUTF8, kCFPropertyListXMLFormat_v1_0 (writes dictionary keys in sorted order).
-const UTF8: u32 = 0x0800_0100;
+// kCFPropertyListXMLFormat_v1_0 (writes dictionary keys in sorted order).
 const XML: isize = 100;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
-    fn CFStringCreateWithBytes(
-        alloc: CFTypeRef,
-        bytes: *const u8,
-        len: isize,
-        encoding: u32,
-        external: u8,
-    ) -> CFTypeRef;
     fn CFPropertyListCreateData(
         alloc: CFTypeRef,
         list: CFTypeRef,
@@ -238,7 +229,6 @@ unsafe extern "C" {
     ) -> CFTypeRef;
     fn CFDataGetLength(data: CFTypeRef) -> isize;
     fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
-    fn CFRelease(value: CFTypeRef);
 }
 
 #[link(name = "SystemConfiguration", kind = "framework")]
@@ -251,20 +241,6 @@ unsafe extern "C" {
     ) -> CFTypeRef;
     fn SCDynamicStoreCopyProxies(store: CFTypeRef) -> CFTypeRef;
     fn SCDynamicStoreCopyValue(store: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
-}
-
-/// A Core Foundation object this code created or copied, released on drop.
-struct Owned(CFTypeRef);
-impl Drop for Owned {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { CFRelease(self.0) }
-        }
-    }
-}
-
-fn string(text: &str) -> Owned {
-    Owned(unsafe { CFStringCreateWithBytes(null(), text.as_ptr(), text.len() as isize, UTF8, 0) })
 }
 
 /// A digest of what decides whether requests get out: the proxy settings (manual, PAC), the

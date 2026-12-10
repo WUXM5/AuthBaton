@@ -8,7 +8,6 @@ struct ProviderStatus: Decodable, Equatable, Identifiable, Sendable {
     let summary: String
     let source: String
     let expiresAt: Double?
-    let details: [String]
 
     // pi takes its Codex login from AuthBaton only through the AuthBaton plugin; with its own sign-in it
     // does not follow the account in use.
@@ -44,7 +43,6 @@ struct RPCRequest: Encodable {
 
 struct LoginParams: Encodable, Sendable {
     var provider: String? = nil
-    var confirm_replace: Bool? = nil
     var attempt_id: String? = nil
     var code: String? = nil
     var id: String? = nil
@@ -92,6 +90,44 @@ struct LoginParams: Encodable, Sendable {
     var antigravity_action: String? = nil
     var ids: [String]? = nil
     var rule: AntigravityAccount.Rule? = nil
+}
+
+// What the views ask for, as the account operation and parameters the service takes. Written once here, where the
+// app's controller and the preview's stand-in both get it: the preview's checks read the parameters the app sends.
+extension ServiceController {
+    // Claude desktop sessions and sign-ins; account is the handle the service published.
+    func claudeDesktop(_ action: String, account: String? = nil, label: String? = nil, enabled: Bool? = nil, number: Int? = nil,
+                       snapshot: String? = nil, confirm: Bool? = nil) async {
+        await accountOperation("accounts.claude_desktop", params: LoginParams(
+            label: label, confirm: confirm, enabled: enabled, desktop_action: action, account: account, number: number,
+            snapshot: snapshot))
+    }
+
+    // Antigravity 桌面 (v0.43): account is the service's ID for an Antigravity account.
+    func antigravity(_ action: String, account: String? = nil, label: String? = nil, enabled: Bool? = nil, auto: Bool? = nil,
+                     hour: Int? = nil, ids: [String]? = nil, rule: AntigravityAccount.Rule? = nil, resetID: String? = nil,
+                     drag: Bool? = nil, confirm: Bool? = nil) async {
+        await accountOperation("accounts.antigravity", params: LoginParams(
+            label: label, confirm: confirm, enabled: enabled, reset_id: resetID, hour: hour, auto: auto, account: account, drag: drag,
+            antigravity_action: action, ids: ids, rule: rule))
+    }
+
+    // Safe network switching. The password, when there is one, goes to the service once and never comes back.
+    func network(_ action: String, phone: String? = nil, ssid: String? = nil, password: String? = nil) async {
+        await accountOperation("accounts.network", params: LoginParams(network_action: action, phone: phone, ssid: ssid, password: password))
+    }
+
+    // External account sources: pairing, syncing, letting go, and what this Mac may do with each row (contract 2.6).
+    func external(_ action: String, id: String? = nil, mode: String? = nil, enrollment: String? = nil, confirm: Bool? = nil,
+                  switchBack: Bool? = nil) async {
+        await accountOperation("accounts.external", params: LoginParams(
+            id: id, confirm: confirm, external_action: action, enrollment: enrollment, mode: mode, switch_back: switchBack))
+    }
+
+    // The authentication centre: pairing, and moving an account's renewal to it or back (id is the account's own).
+    func cloudAction(_ action: String, id: String? = nil, endpoint: String? = nil, label: String? = nil, confirm: Bool? = nil) async {
+        await accountOperation("accounts.cloud", params: LoginParams(id: id, label: label, confirm: confirm, cloud_action: action, endpoint: endpoint))
+    }
 }
 
 struct LoginResult: Decodable, Sendable { let attempt: LoginAttempt? }
@@ -190,7 +226,6 @@ struct ExternalSource: Decodable, Equatable, Identifiable, Sendable {
     var label: String? = nil
     var siteUrl: String? = nil
     var manageUrl: String? = nil
-    var deviceLabel: String? = nil
     // "connected" or "error"; "connecting" while a pairing runs, when nothing from it is usable yet.
     var state: String? = nil
     var error: String? = nil
@@ -227,7 +262,6 @@ struct AccountExternal: Decodable, Equatable, Sendable {
 struct ClientSource: Decodable, Equatable, Sendable {
     let id: String
     var identity: String? = nil
-    var evidence: String? = nil
 }
 
 // Each tool's relay has its own switch, on its own page.
@@ -283,12 +317,6 @@ struct CodexStrategyConfig: Decodable, Equatable, Sendable {
         var participate: Bool
         var below: Int = 2
     }
-    func rank(of id: String) -> Int { accounts.firstIndex { $0.id == id }! + 1 }
-    mutating func move(id: String, by offset: Int) {
-        let index = rank(of: id) - 1
-        let destination = index + offset
-        if accounts.indices.contains(destination) { accounts.swapAt(index, destination) }
-    }
     var input: CodexStrategyInput {
         CodexStrategyInput(enabled: enabled,
             accounts: accounts.map { .init(id: $0.id, order: $0.order, participate: $0.participate, below: $0.below) })
@@ -299,13 +327,16 @@ struct CodexStrategyStatus: Decodable, Equatable, Sendable {
     let phase: String?
     let busy: Bool
     let message: String
-    let lastAt: Double?
     let run: Run?
     var accountStates: [AccountState]? = nil
     // Where the rules would move each tool's login if its account reached its line now; the account each page
     // marks with ▶ 第 N 位 beside 在用.
     var nextClaude: String? = nil
     var nextCodex: String? = nil
+    // A switch from the tool's account would have nowhere to go now: every other account in its queue that could
+    // take over is at its line. Missing from an older service, which says nothing.
+    var depletedClaude: Bool? = nil
+    var depletedCodex: Bool? = nil
     // Each tool's queue as the relay goes through it now (12-01, auto order).
     var queue: Queues? = nil
     struct Queues: Decodable, Equatable, Sendable {
@@ -342,7 +373,6 @@ struct QueueStatus: Decodable, Equatable, Sendable {
     // Only while the person's order holds.
     var holdUntil: Double? = nil
     var notice: Bool? = nil
-    var movedAt: Double? = nil
     // The accounts that take part, in the order the relay goes through them now.
     let accounts: [Place]
     var switchBack: SwitchBack? = nil
@@ -350,9 +380,6 @@ struct QueueStatus: Decodable, Equatable, Sendable {
     var urgent: [String]? = nil
     struct Place: Decodable, Equatable, Sendable {
         let id: String
-        let position: Int
-        let tier: Int
-        var slackHours: Double? = nil
         var weekResetsAt: Double? = nil
         // One sentence on why it sits there, for the row's hover.
         let reason: String
@@ -427,9 +454,7 @@ struct AccountCloud: Decodable, Equatable, Sendable {
 }
 struct LoginNotice: Decodable, Equatable, Sendable {
     let state: String
-    let expiresAt: Double?
     let message: String
-    let source: String?
     var needsAttention: Bool { ["soon", "expired"].contains(state) }
 }
 struct DesktopConnection: Decodable, Equatable, Sendable {
@@ -468,7 +493,6 @@ struct ManagedAccount: Decodable, Equatable, Identifiable, Sendable {
     let lastOnline: Double?
     let lastRefresh: Double?
     let nextCheck: Double
-    let quota: [AccountQuota]
     let usage: QuotaStatus?
     let reset: QuotaResetAttempt?
     let renewalMode: String?
@@ -555,8 +579,6 @@ struct QuotaStatus: Decodable, Equatable, Sendable {
     let message: String
     let windows: [AccountQuota]
     let checkedAt: Double?
-    let attemptedAt: Double?
-    let nextUpdate: Double
     let refreshing: Bool
     let resetCredits: QuotaResetCredits?
     let claudeResets: ClaudeResetStatus?
@@ -600,7 +622,6 @@ struct ClaudeResetGrants: Decodable, Equatable, Sendable {
     let remaining: Int?
     let items: [ClaudeResetGrant]
     let cooldownUntil: String?
-    let weeklyResetsAt: String?
 }
 struct ClaudeResetGrant: Decodable, Equatable, Sendable {
     let label: String
@@ -628,7 +649,6 @@ struct ClaudeWeeklyReset: Decodable, Equatable, Sendable {
     let available: Bool?
     let perWeek: Int?
     let nextAvailableAt: String?
-    let weeklyResetsAt: String?
 }
 struct QuotaResetCredits: Decodable, Equatable, Sendable {
     let availableCount: Int
@@ -703,8 +723,12 @@ struct ResetHistoryEntry: Decodable, Identifiable, Sendable {
         default: "未提交"
         }
     }
-    static func time(_ value: Double) -> String {
-        Date(timeIntervalSince1970: value).formatted(.dateTime.year().month(.twoDigits).day(.twoDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits))
+    // "2026/12/09 15:05:09", or the time alone. Put together from the calendar, as When's clocks are: a Mac set to
+    // the 12-hour clock would format these digits without 上午 / 下午.
+    static func time(_ value: Double, day: Bool = true) -> String {
+        let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: Date(timeIntervalSince1970: value))
+        let clock = String(format: "%02d:%02d:%02d", parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
+        return day ? String(format: "%d/%02d/%02d ", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0) + clock : clock
     }
 }
 struct AccountResult: Decodable, Sendable {

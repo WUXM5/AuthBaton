@@ -87,6 +87,22 @@ impl Accounts {
         self.automation.message.clear();
         self.save()
     }
+    /// The rule set for an account, whether or not it takes part.
+    pub(super) fn rule(&self, id: &str) -> Option<&automation::Rule> {
+        self.db
+            .automation
+            .config
+            .accounts
+            .iter()
+            .find(|r| r.id == id)
+    }
+    /// The account a tool is signed in with: the one its default login is.
+    pub(super) fn signed_in(&self, provider: &str) -> Option<&Account> {
+        self.db
+            .accounts
+            .iter()
+            .find(|a| a.provider == provider && a.native)
+    }
     pub(super) fn strategy_snapshot(&self) -> Value {
         let store = &self.db.automation;
         // On and idle, there is nothing to add to "watching N accounts". What the strategy last did stays
@@ -109,6 +125,8 @@ impl Accounts {
             "last_at":store.last_at,
             "next_claude":self.next_target("claude"),
             "next_codex":self.next_target("codex"),
+            "depleted_claude":self.relay_depleted("claude"),
+            "depleted_codex":self.relay_depleted("codex"),
             "queue":{"claude":self.queue_snapshot("claude"),"codex":self.queue_snapshot("codex")},
             "account_states":store.config.accounts.iter().filter_map(|r|self.automation.account_messages.get(&r.id).map(|message|json!({"id":r.id,"message":message}))).collect::<Vec<_>>(),
             "run":store.run.as_ref().map(|r|json!({"id":r.id,"source":r.source,"target":r.target,"created_at":r.created_at,
@@ -160,9 +178,11 @@ impl Accounts {
             return false;
         }
         // An external row is ready while it may be switched to, its source connected and its
-        // account ready there; the access for a switch is leased when it happens.
+        // account ready there; the access for a switch is leased when it happens. Whose account
+        // it is must be known: a directory entry may name no ids, and the row then has an owner
+        // only while access leased for it is held.
         if self.is_external(&a.id) {
-            return self.external_switchable(&a.id).is_ok();
+            return a.metadata.is_some() && self.external_switchable(&a.id).is_ok();
         }
         match self.cloud.config.bindings.get(&a.id) {
             None => {
@@ -228,12 +248,7 @@ impl Accounts {
         current: &Account,
         observation: &automation::Observation,
     ) -> (Action, Option<String>) {
-        let config = &self.db.automation.config;
-        let Some(rule) = config
-            .accounts
-            .iter()
-            .find(|r| r.id == current.id && r.participate)
-        else {
+        let Some(rule) = self.rule(&current.id).filter(|r| r.participate) else {
             return (Action::None, None);
         };
         let latch = self.db.automation.latches.get(&current.id);
@@ -262,22 +277,26 @@ impl Accounts {
         }
         (automation::decide(rule.order, reset, target), kept)
     }
-    /// Where the rules would move the default login from `current`: the first account in relay order
-    /// (the queue's order while it follows the weeks, else the person's) that takes part, is not
-    /// `current`, is ready and is above its own line. The one rule both the switch and the page's
-    /// next account use.
-    fn relay_target(&self, current: &Account, fable: bool) -> Option<String> {
-        let rules = &self.db.automation.config.accounts;
+    /// The accounts the rules could move the default login to from `current`, in relay order (the
+    /// queue's order while it follows the weeks, else the person's): each that takes part, is not
+    /// `current` and is ready, with whether it is above its own line, or none while it has no
+    /// fresh reading. The one walk the switch, the page's next account and its word that the
+    /// queue is depleted go by.
+    fn relay_candidates<'a>(
+        &'a self,
+        current: &'a Account,
+        fable: bool,
+    ) -> impl Iterator<Item = (String, Option<bool>)> + 'a {
         self.relay_order(&current.provider)
             .into_iter()
             .filter(|id| *id != current.id)
-            .find_map(|id| {
-                let r = rules.iter().find(|r| r.id == id)?;
+            .filter_map(move |id| {
+                let r = self.rule(&id)?;
                 let account = self.db.accounts.iter().find(|a| a.id == r.id)?;
                 if !self.strategy_account_ready(account) {
                     return None;
                 }
-                let usage = self.quota.automation_observation(&account.id, now())?;
+                let usage = self.quota.automation_observation(&account.id, now());
                 // While Fable is in use, a target must have its Fable week above its line
                 // too, or the next check would move the login on again.
                 let fable_left = !fable
@@ -285,28 +304,46 @@ impl Accounts {
                         .quota
                         .fable_remaining(&account.id, now())
                         .is_none_or(|f| f > f64::from(r.below));
-                (usage.remaining > f64::from(r.below) && fable_left).then(|| account.id.clone())
+                Some((
+                    id,
+                    usage.map(|usage| usage.remaining > f64::from(r.below) && fable_left),
+                ))
             })
     }
-    /// The account of `provider` a switch would go to if the signed-in one reached its line now; none
-    /// while the rules are off, the signed-in account does not switch by rule, or a switch is blocked
-    /// (Codex 桌面 not connected). Each page's 在用 marks it.
-    fn next_target(&self, provider: &str) -> Option<String> {
+    /// Where the rules would move the default login from `current`: the first candidate above its
+    /// own line.
+    fn relay_target(&self, current: &Account, fable: bool) -> Option<String> {
+        self.relay_candidates(current, fable)
+            .find_map(|(id, above)| (above == Some(true)).then_some(id))
+    }
+    /// The signed-in account of `provider` while a switch could leave it at its line: none while
+    /// the rules are off, it does not switch by rule, or a switch is blocked (Codex 桌面 not
+    /// connected).
+    fn relay_source(&self, provider: &str) -> Option<&Account> {
         let config = &self.db.automation.config;
-        let current = self
-            .db
-            .accounts
-            .iter()
-            .find(|a| a.provider == provider && a.native)?;
-        let rule = config
-            .accounts
-            .iter()
-            .find(|r| r.id == current.id && r.participate)?;
+        let current = self.signed_in(provider)?;
+        let rule = self.rule(&current.id).filter(|r| r.participate)?;
         (config.enabled.on(provider)
             && rule.order.switches()
             && self.strategy_switch_blocker(current).is_none())
-            .then(|| self.relay_target(current, self.fable_in_use(current)))
-            .flatten()
+        .then_some(current)
+    }
+    /// The account of `provider` a switch would go to if the signed-in one reached its line now.
+    /// Each page's 在用 marks it.
+    fn next_target(&self, provider: &str) -> Option<String> {
+        let current = self.relay_source(provider)?;
+        self.relay_target(current, self.fable_in_use(current))
+    }
+    /// A switch from the signed-in account of `provider` has nowhere to go because the queue is
+    /// depleted: it has candidates, and a fresh reading puts each at or under its own line. One
+    /// that cannot be read now is not known to be there, so nothing is said.
+    fn relay_depleted(&self, provider: &str) -> bool {
+        self.relay_source(provider).is_some_and(|current| {
+            let mut candidates = self
+                .relay_candidates(current, self.fable_in_use(current))
+                .peekable();
+            candidates.peek().is_some() && candidates.all(|(_, above)| above == Some(false))
+        })
     }
     /// A Claude Code session on this account's default login sent a Fable request lately.
     pub(super) fn fable_in_use(&self, account: &Account) -> bool {
@@ -320,14 +357,7 @@ impl Accounts {
     /// The current Claude account's Fable week is at or under the account's line while Fable is
     /// in use. Outside use its Fable week counts for nothing, as other model limits do.
     pub(super) fn fable_low(&self, account: &Account) -> bool {
-        let Some(rule) = self
-            .db
-            .automation
-            .config
-            .accounts
-            .iter()
-            .find(|r| r.id == account.id && r.participate)
-        else {
+        let Some(rule) = self.rule(&account.id).filter(|r| r.participate) else {
             return false;
         };
         self.fable_in_use(account)
@@ -344,27 +374,14 @@ impl Accounts {
         account: &Account,
         observation: &automation::Observation,
     ) -> Option<String> {
-        let rule = self
-            .db
-            .automation
-            .config
-            .accounts
-            .iter()
-            .find(|r| r.id == account.id && r.participate)?;
+        let rule = self.rule(&account.id).filter(|r| r.participate)?;
         (rule.order.resets() && observation.remaining < 100.)
             .then(|| self.quota.expiring_credit(&account.id, now()))
             .flatten()
     }
     /// Plain-language state of an account the strategy leaves alone on this check.
     fn strategy_waiting(&self, account: &Account, observation: &automation::Observation) -> String {
-        let rule = self
-            .db
-            .automation
-            .config
-            .accounts
-            .iter()
-            .find(|r| r.id == account.id)
-            .unwrap();
+        let rule = self.rule(&account.id).unwrap();
         let depleted = observation.remaining <= f64::from(rule.below);
         if !depleted && !self.fable_low(account) {
             return format!("额度充足，高于见底线 {}%", rule.below);
@@ -596,15 +613,7 @@ impl Accounts {
     ) -> Result<()> {
         let request_id = random_id()?;
         let started_at = now();
-        let threshold = self
-            .db
-            .automation
-            .config
-            .accounts
-            .iter()
-            .find(|r| r.id == account.id)
-            .unwrap()
-            .below;
+        let threshold = self.rule(&account.id).unwrap().below;
         // A lapsing card spent inside an episode leaves that episode's latch as it is.
         let latched = self.db.automation.latches.contains_key(&account.id);
         if !latched {
@@ -679,17 +688,9 @@ impl Accounts {
         remaining: f64,
         kept: Option<String>,
     ) -> Result<()> {
-        let threshold = self
-            .db
-            .automation
-            .config
-            .accounts
-            .iter()
-            .find(|r| r.id == current.id)
-            .unwrap()
-            .below;
+        let threshold = self.rule(&current.id).unwrap().below;
         // Same episode rule as a desktop switch: the source must not spend a reset right after.
-        self.db.automation.latches.insert(
+        let earlier = self.db.automation.latches.insert(
             current.id.clone(),
             Latch {
                 request_id: random_id()?,
@@ -701,7 +702,11 @@ impl Accounts {
         self.save()?;
         if let Err(message) = self.activate_native(target_id) {
             if self.db.switch.is_none() {
-                self.db.automation.latches.remove(&current.id);
+                // Nothing moved: the episode is as it was, a reset already spent in it included.
+                match earlier {
+                    Some(latch) => self.db.automation.latches.insert(current.id.clone(), latch),
+                    None => self.db.automation.latches.remove(&current.id),
+                };
                 self.save()?;
             }
             return Err(message);
@@ -765,6 +770,7 @@ impl Accounts {
             phase: Phase::Preparing,
             created_at: now(),
             cancel_requested: false,
+            earlier_latch: None,
         });
         self.save()?; // Keep the batch ID even when prepare creates a receipt but its reply is lost.
         let client = self.desktop.client(&self.db.desktop);
@@ -869,16 +875,8 @@ impl Accounts {
             let (id, source, target) = (run.id.clone(), run.source.clone(), run.target.clone());
             // Switching away ends the source's episode: without this latch the now non-current
             // source would still be depleted and could spend a reset right after the switch.
-            let threshold = self
-                .db
-                .automation
-                .config
-                .accounts
-                .iter()
-                .find(|r| r.id == source)
-                .unwrap()
-                .below;
-            self.db.automation.latches.insert(
+            let threshold = self.rule(&source).unwrap().below;
+            let earlier = self.db.automation.latches.insert(
                 source,
                 Latch {
                     request_id: id,
@@ -887,6 +885,7 @@ impl Accounts {
                     kind: LatchKind::Switch,
                 },
             );
+            self.db.automation.run.as_mut().unwrap().earlier_latch = earlier;
             self.save()?;
             self.automation.switch_until = None;
             self.commit_desktop(&target, value)?;
@@ -896,7 +895,8 @@ impl Accounts {
         Ok(())
     }
     /// A batch that ends with its source still current never switched away, so its latch
-    /// must not hold that account's episode.
+    /// must not hold that account's episode: the episode is as the batch found it, a reset
+    /// already spent in it included.
     fn release_unused_switch_latch(&mut self) {
         let Some(run) = &self.db.automation.run else {
             return;
@@ -913,7 +913,10 @@ impl Accounts {
                 .get(&run.source)
                 .is_some_and(|l| l.kind == LatchKind::Switch && l.request_id == run.id)
         {
-            self.db.automation.latches.remove(&run.source);
+            match run.earlier_latch.clone() {
+                Some(latch) => self.db.automation.latches.insert(run.source.clone(), latch),
+                None => self.db.automation.latches.remove(&run.source),
+            };
         }
     }
     fn advance_automation(&mut self) -> Result<()> {

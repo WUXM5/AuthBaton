@@ -1,4 +1,5 @@
 use crate::credentials::{Bundle, NativeStore};
+use crate::network::config_quote;
 use crate::platform::{Platform, Result, private_dir, read_json, write_json};
 use crate::status::now;
 use serde::{Deserialize, Serialize};
@@ -118,19 +119,28 @@ impl Work {
             outcome.refreshed = true;
             return outcome;
         }
-        let result = (|| -> Result<Vec<Quota>> {
-            let binary = self.codex.as_ref().ok_or("未找到 Codex CLI")?;
-            let home = if let Some(native) = &self.native {
-                native.directory.clone()
-            } else {
-                private_dir(&self.profile)?;
-                // Names the vault generation this check starts from; see `codex_leftover`.
-                std::fs::write(self.profile.join("base"), generation(&self.bundle))
-                    .map_err(|_| "无法写入检查目录")?;
-                write_json(&self.profile.join("auth.json"), &self.bundle.credential)?;
+        let binary = self.codex.as_ref().ok_or("未找到 Codex CLI");
+        let home = match &self.native {
+            Some(native) => native.directory.clone(),
+            None => {
+                // Until the saved login is in the check's profile, Codex was handed nothing and
+                // the profile holds no result of this check to read back.
+                let staged = binary.and_then(|_| {
+                    private_dir(&self.profile)?;
+                    // Names the vault generation this check starts from; see `codex_leftover`.
+                    std::fs::write(self.profile.join("base"), generation(&self.bundle))
+                        .map_err(|_| "无法写入检查目录")?;
+                    write_json(&self.profile.join("auth.json"), &self.bundle.credential)
+                });
+                if let Err(message) = staged {
+                    outcome.message = message.into();
+                    return outcome;
+                }
                 self.profile.clone()
-            };
-            let mut rpc = CodexRpc::start(binary, &home, self.native.is_none())?;
+            }
+        };
+        let result = (|| -> Result<Vec<Quota>> {
+            let mut rpc = CodexRpc::start(binary?, &home, self.native.is_none())?;
             if self.cancel.load(Ordering::Acquire) {
                 return Err("检查已停止");
             }
@@ -209,11 +219,6 @@ impl Work {
             outcome.message = "检查后的凭据无法读取；未确认续期结果".into();
             return outcome;
         }
-        if outcome.bundle.metadata().is_err() {
-            outcome.state = "attention".into();
-            outcome.message = "检查后的凭据未通过校验".into();
-            return outcome;
-        }
         match result {
             Ok(quota) => {
                 outcome.online = true;
@@ -259,15 +264,7 @@ impl Work {
                 .and_then(|m| m.expires_at)
                 .is_none_or(|t| t <= now() + 600)
         {
-            let credential = &current.credential;
-            let scopes = credential["scopes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(" ");
-            let body = json!({"grant_type":"refresh_token","refresh_token":credential["refreshToken"],"client_id":credential["clientId"].as_str().unwrap_or("9d1c250a-e61b-44d9-88ed-5944d1962f5e"),"scope":scopes});
+            let body = crate::claude::refresh_body(&current.credential);
             if self.cancel.load(Ordering::Acquire) {
                 result.message = "检查已停止".into();
                 return result;
@@ -495,16 +492,6 @@ pub fn merge_refresh(bundle: &Bundle, response: &Value, time: u64) -> Result<Bun
     }
     result.metadata()?;
     Ok(result)
-}
-fn config_quote(value: &str) -> String {
-    format!(
-        "\"{}\"",
-        value
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n")
-            .replace('\r', "\\r")
-    )
 }
 pub fn http(
     url: &str,

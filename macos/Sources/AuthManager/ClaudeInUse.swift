@@ -27,11 +27,6 @@ extension ManagedAccount {
 }
 
 extension AccountDirectory {
-    // Claude's rules in relay order. The place of each is its 第 N 位.
-    var claudeRules: [CodexStrategyConfig.Rule] {
-        (strategy?.config.accounts ?? []).filter { rule in accounts.contains { $0.id == rule.id && $0.provider == "claude" } }
-    }
-
     // The saved rules with one account joining or leaving the relay. Joining without a rule switches only:
     // nothing spends a reset card until the person picks an order that does.
     func relayConfig(_ id: String, participate: Bool) -> CodexStrategyConfig? {
@@ -84,21 +79,7 @@ struct ClaudeStage: View {
                        present: present, switchTo: switchTo, joined: joined)
     }
 
-    // The next account while the rules are on and Code's account takes part and switches; when none in the
-    // queue can take over, that, with the best account outside it.
-    private var wing: RelayWingKind? {
-        guard let code = entries.first(where: { $0.inCode })?.cli, let rule = directory.rule(for: code.id),
-              directory.relayOn("claude"), rule.participate, rule.order.switches else { return nil }
-        let order = directory.relayOrder("claude")
-        // A switch back the queue waits to make (12-01): the wing turns to the account it goes back to.
-        if let back = directory.switchBack("claude"), let account = directory.accounts.first(where: { $0.id == back.target }) {
-            return .next(account, rank: (order.firstIndex(of: back.target) ?? 0) + 1, back: back)
-        }
-        if let id = directory.relayNext("claude"), let account = directory.accounts.first(where: { $0.id == id }) {
-            return .next(account, rank: (order.firstIndex(of: id) ?? 0) + 1)
-        }
-        return directory.claudeRules.contains(where: { $0.participate && $0.id != code.id }) ? .empty : nil
-    }
+    private var wing: RelayWingKind? { directory.relayWing("claude", current: entries.first(where: { $0.inCode })?.cli) }
 
     @ViewBuilder private func wingView(_ wing: RelayWingKind) -> some View {
         switch wing {
@@ -113,14 +94,8 @@ struct ClaudeStage: View {
         }
     }
 
-    // Outside the relay, switchable, and with the most left of what it has least of.
     private var spare: ClaudeEntry? {
-        entries.filter { candidate in
-            guard let account = candidate.cli, !candidate.inCode, directory.rule(for: account.id)?.participate != true,
-                  directory.primaryAction(for: account) == .switchTo, account.weekSpent == nil else { return false }
-            return (account.lowestPrimary ?? 0) > 0
-        }
-        .max { ($0.cli?.lowestPrimary ?? 0) < ($1.cli?.lowestPrimary ?? 0) }
+        directory.relaySpare(among: entries.compactMap(\.cli)).flatMap { spare in entries.first { $0.cli?.id == spare.id } }
     }
 }
 
@@ -179,16 +154,16 @@ struct ClaudeSlotCard: View {
             }
             Spacer(minLength: 0)
             if sides.contains(.desk), let status {
-                DesktopNotices(status: status, locked: deskLocked, compact: true) { present(.desktop($0)) }
+                DesktopNotices(status: status, locked: deskLocked) { present(.desktop($0)) }
                 // Without Claude 桌面 there is nothing to sync; the notice above says so.
-                if status.installed { SyncStrip(status: status, locked: deskLocked, embedded: true) { present(.desktop($0)) } }
+                if status.installed { SyncStrip(status: status, locked: deskLocked) { present(.desktop($0)) } }
                 if status.installed, let chrome = status.chromeSync {
-                    ChromeSyncStrip(chrome: chrome, locked: deskLocked || chrome.busy, embedded: true) { present($0) }
+                    ChromeSyncStrip(chrome: chrome, locked: deskLocked || chrome.busy) { present($0) }
                 }
             }
             // With Claude 桌面 in use its bar above holds this switch; with only Code, the Code slot does (11-22).
             if sides.contains(.code), !ClaudeUse.sides(use, directory).desk, let status, status.installed, let relay = status.codeRelay {
-                CodeRelayStrip(relay: relay, locked: deskLocked || relay.busy, embedded: true) { present($0) }
+                CodeRelayStrip(relay: relay, locked: deskLocked || relay.busy) { present($0) }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -274,7 +249,7 @@ struct ClaudeRelayDeck: View {
     let present: (ClaudeSheet) -> Void
     let switchTo: (ClaudeEntry, SwitchScope?) -> Void
 
-    private var saved: [String] { directory.claudeRules.map(\.id) }
+    private var saved: [String] { directory.relayRules("claude").map(\.id) }
     // The order the relay goes through now: the service's while the queue follows the week resets (12-01).
     private var shown: [String] { directory.relayOrder("claude") }
     private var order: [String] { draft ?? shown }
@@ -377,17 +352,9 @@ struct ClaudeRelayDeck: View {
         .opacity(dragging == id ? 0.4 : 1)
         .modifier(RowDrag(id: id, enabled: movable, dragging: $dragging))
         .onDrop(of: [UTType.text], delegate: RowDrop(target: id, dragging: $dragging, move: { from, to in
-            withAnimation(.easeOut(duration: 0.18)) { place(from, at: to) }
+            withAnimation(.easeOut(duration: 0.18)) { if let ids = moved(from, to: to, in: order) { draft = ids } }
         }, dropped: commit))
         .modifier(RelayReason(id: id, place: dragging == nil && openRow != id ? placed : nil))
-    }
-
-    private func place(_ id: String, at target: String) {
-        var ids = order
-        guard id != target, let from = ids.firstIndex(of: id), let to = ids.firstIndex(of: target) else { return }
-        ids.remove(at: from)
-        ids.insert(id, at: to)
-        draft = ids
     }
 
     // Let go: the order on screen takes effect at once and holds for 10 hours while auto order is on, with three seconds
@@ -404,6 +371,15 @@ struct ClaudeRelayDeck: View {
             if service.accountError != nil { self.draft = nil }
         }
     }
+}
+
+// A list with the dragged row in the place of the one it is over; nil when that moves nothing.
+func moved(_ id: String, to target: String, in ids: [String]) -> [String]? {
+    guard id != target, let from = ids.firstIndex(of: id), let to = ids.firstIndex(of: target) else { return nil }
+    var ids = ids
+    ids.remove(at: from)
+    ids.insert(id, at: to)
+    return ids
 }
 
 // Dragging over a row moves the dragged one into its place; the drop only ends the drag.
@@ -764,14 +740,7 @@ struct ClaudeRelayRow: View {
                 ResetCountChip(account: cli, directory: directory, count: count, help: "剩 \(count) 张重置卡", open: { present(.account($0)) })
             }
             primary
-            if let expand, cli != nil {
-                Button(action: expand) {
-                    Icon(.chevronRight, size: 11, color: Palette.ink3, weight: 2).frame(width: 22, height: 24).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("在这里展开")
-                .accessibilityLabel("展开 \(entry.name)")
-            }
+            if let expand, cli != nil { FoldButton(open: false, label: entry.name, action: expand) }
         }
     }
 
@@ -963,34 +932,12 @@ struct ClaudeDrawer: View {
     let join: (ClaudeEntry) -> (title: String, action: () -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button { withAnimation(.easeOut(duration: 0.18)) { opened.toggle() } } label: {
-                HStack(spacing: 7) {
-                    Icon(.tray, size: 13, color: Palette.ink2)
-                    Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
-                    Text("\(entries.count) 个账号 · " + (opened ? "只能手动换上" : entries.map(\.name).joined(separator: "、")))
-                        .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
-                    Spacer(minLength: 8)
-                    HStack(spacing: 4) {
-                        Text(opened ? "收起" : "展开")
-                        Icon(.chevronDown, size: 9, color: Palette.ink3, weight: 2.4).rotationEffect(.degrees(opened ? 180 : 0))
-                    }
-                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink2)
-                }
-                .padding(.horizontal, 4).frame(height: 26)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if opened {
-                ForEach(entries) { entry in
-                    ClaudeRelayRow(entry: entry, kind: .drawer, use: use, directory: directory, present: present,
-                                   switchTo: { switchTo(entry, $0) }, join: join(entry))
-                }
+        RelayDrawer(title: title, names: entries.map(\.name), open: $opened) {
+            ForEach(entries) { entry in
+                ClaudeRelayRow(entry: entry, kind: .drawer, use: use, directory: directory, present: present,
+                               switchTo: { switchTo(entry, $0) }, join: join(entry))
             }
         }
-        .padding(8)
-        .background(Palette.panel, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(Palette.ring, lineWidth: 1))
     }
 }
 
@@ -1043,9 +990,9 @@ struct ClaudeDeskRotation: View {
                     }
                     .opacity(dragging == handle ? 0.4 : 1)
                     .modifier(RowDrag(id: handle, enabled: movable, dragging: $dragging))
-                    .onDrop(of: [UTType.text], delegate: RotationDrop(target: handle, dragging: $dragging, move: { from, to in
-                        withAnimation(.easeOut(duration: 0.18)) { place(from, at: to) }
-                    }, commit: commit))
+                    .onDrop(of: [UTType.text], delegate: RowDrop(target: handle, dragging: $dragging, move: { from, to in
+                        withAnimation(.easeOut(duration: 0.18)) { if let ids = moved(from, to: to, in: shown.compactMap { $0.desk?.handle }) { draft = ids } }
+                    }, dropped: commit))
                 }
             }
         }
@@ -1054,38 +1001,15 @@ struct ClaudeDeskRotation: View {
         .modifier(DragEnd(dragging: $dragging, ended: commit))
     }
 
-    private func place(_ handle: String, at target: String) {
-        var handles = shown.compactMap { $0.desk?.handle }
-        guard handle != target, let from = handles.firstIndex(of: handle), let to = handles.firstIndex(of: target) else { return }
-        handles.remove(at: from)
-        handles.insert(handle, at: to)
-        draft = handles
-    }
-
     // Dropped: the desktop's number of the place it landed on, kept by the service as 移到第几位 keeps it.
     private func commit(_ handle: String) {
         guard let draft, let offset = draft.firstIndex(of: handle), let number = listed[offset].desk?.number,
               listed[offset].desk?.handle != handle else { self.draft = nil; return }
-        Task { await service.claudeDesktop("move", account: handle, number: number) }
-    }
-}
-
-struct RotationDrop: DropDelegate {
-    let target: String
-    @Binding var dragging: String?
-    let move: (String, String) -> Void
-    let commit: (String) -> Void
-
-    func validateDrop(info: DropInfo) -> Bool { dragging != nil }
-    func dropEntered(info: DropInfo) {
-        guard let dragging, dragging != target else { return }
-        move(dragging, target)
-    }
-    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
-    func performDrop(info: DropInfo) -> Bool {
-        if let dragging { commit(dragging) }
-        dragging = nil
-        return true
+        Task {
+            await service.claudeDesktop("move", account: handle, number: number)
+            // A move the service did not take leaves its numbers; the list goes back to them, as the queues do.
+            if service.accountError != nil { self.draft = nil }
+        }
     }
 }
 

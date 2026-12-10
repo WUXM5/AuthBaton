@@ -230,17 +230,23 @@ fn new_state(device: Option<String>) -> State {
     }
 }
 
+impl Shared {
+    fn new(root: Option<&Path>, state: State, monitored: bool) -> Arc<Shared> {
+        Arc::new(Shared {
+            root: root.map(Path::to_path_buf),
+            state: Mutex::new(state),
+            cancel: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            monitored: AtomicBool::new(monitored),
+        })
+    }
+}
+
 impl Runtime {
     /// No machine behind it: tests of the account service and builds without Wi-Fi.
     pub fn off() -> Runtime {
         Runtime {
-            shared: Arc::new(Shared {
-                root: None,
-                state: Mutex::new(new_state(None)),
-                cancel: AtomicBool::new(false),
-                stop: AtomicBool::new(false),
-                monitored: AtomicBool::new(false),
-            }),
+            shared: Shared::new(None, new_state(None), false),
             sys: None,
             helper: None,
             monitor: None,
@@ -258,13 +264,7 @@ impl Runtime {
         let mut state = new_state(device.clone());
         state.remembered = load_remembered(root);
         state.history = load_history(root);
-        let shared = Arc::new(Shared {
-            root: Some(root.to_path_buf()),
-            state: Mutex::new(state),
-            cancel: AtomicBool::new(false),
-            stop: AtomicBool::new(false),
-            monitored: AtomicBool::new(device.is_some()),
-        });
+        let shared = Shared::new(Some(root), state, device.is_some());
         let sys: Arc<dyn Sys> = Arc::new(RealSys {
             platform,
             helper: helper.clone(),
@@ -291,13 +291,7 @@ impl Runtime {
             state.history = load_history(root);
         }
         Runtime {
-            shared: Arc::new(Shared {
-                root: root.map(Path::to_path_buf),
-                state: Mutex::new(state),
-                cancel: AtomicBool::new(false),
-                stop: AtomicBool::new(false),
-                monitored: AtomicBool::new(false),
-            }),
+            shared: Shared::new(root, state, false),
             sys: Some(sys),
             helper: None,
             monitor: None,
@@ -727,7 +721,7 @@ fn run_switch(
             };
             return finish(shared, "not_found", false, Some(message), None);
         }
-        Join::Refused(_) | Join::Failed(_) if matches!(target, Target::Wifi(_)) => {
+        Join::Refused(_) if matches!(target, Target::Wifi(_)) => {
             // A refused join is how a wrong or changed password shows; never keep it.
             if !remember {
                 let _ = sys.forget_password(&ssid);
@@ -743,14 +737,13 @@ fn run_switch(
                 None,
             );
         }
+        // A join that failed any other way says nothing about the password: it stays.
         Join::Refused(_) | Join::Failed(_) => {
-            return finish(
-                shared,
-                "failed",
-                false,
-                Some("iPhone 热点拒绝加入，已连回原来的网络"),
-                None,
-            );
+            let message = match &target {
+                Target::Phone(_) => "iPhone 热点拒绝加入，已连回原来的网络",
+                Target::Wifi(_) => "没能加入这个 Wi-Fi，可以再试一次",
+            };
+            return finish(shared, "failed", false, Some(message), None);
         }
     }
     // 4. Check: an address on the new network, then the AI services answer through the proxy.
@@ -1426,8 +1419,7 @@ impl Sys for RealSys {
             .vault_write(&vault_id(ssid), &json!({"kind":"wifi","password":password}))
     }
     fn forget_password(&self, ssid: &str) -> Result<()> {
-        self.platform
-            .delete_key("io.github.wuxm5.authbaton.vault", &vault_id(ssid))
+        self.platform.vault_delete(&vault_id(ssid))
     }
     fn sleep(&self, duration: Duration) {
         std::thread::sleep(duration);
@@ -1515,6 +1507,25 @@ mod tests {
         }
         rt.snapshot()["operation"].clone()
     }
+    fn remember(rt: &Runtime, ssid: &str) {
+        rt.shared
+            .state
+            .lock()
+            .unwrap()
+            .remembered
+            .insert(ssid.into());
+    }
+    /// The wait for a quiet moment has run out.
+    fn expire(rt: &Runtime) {
+        rt.shared
+            .state
+            .lock()
+            .unwrap()
+            .operation
+            .as_mut()
+            .unwrap()
+            .deadline = Instant::now();
+    }
     fn event(session: &str, event: &str, request: &str) -> ModEvent {
         ModEvent {
             session: session.into(),
@@ -1582,12 +1593,7 @@ mod tests {
             .lock()
             .unwrap()
             .insert("Home".into(), "old-pass".into());
-        rt.shared
-            .state
-            .lock()
-            .unwrap()
-            .remembered
-            .insert("Home".into());
+        remember(&rt, "Home");
         fake.results
             .lock()
             .unwrap()
@@ -1596,6 +1602,32 @@ mod tests {
         assert_eq!(wait(&mut rt)["step"], "wrong_password");
         assert_eq!(fake.forgotten.lock().unwrap().as_slice(), ["Home"]);
         assert!(!rt.shared.state.lock().unwrap().remembered.contains("Home"));
+    }
+
+    #[test]
+    fn a_join_that_failed_without_being_refused_keeps_the_stored_password() {
+        let fake = Arc::new(Fake::default());
+        fake.stored
+            .lock()
+            .unwrap()
+            .insert("Home".into(), "home-pass".into());
+        let mut rt = runtime(fake.clone());
+        remember(&rt, "Home");
+        // networksetup timed out, or printed something other than its two refusals.
+        fake.results
+            .lock()
+            .unwrap()
+            .push_back(Join::Failed("timed out".into()));
+        switch(&mut rt, None, Some("Home"), None).unwrap();
+        let op = wait(&mut rt);
+        assert_eq!(op["step"], "failed", "{op}");
+        assert_eq!(op["message"], "没能加入这个 Wi-Fi，可以再试一次");
+        assert!(fake.forgotten.lock().unwrap().is_empty());
+        assert_eq!(
+            fake.stored.lock().unwrap().get("Home").map(String::as_str),
+            Some("home-pass")
+        );
+        assert!(rt.shared.state.lock().unwrap().remembered.contains("Home"));
     }
 
     #[test]
@@ -1629,12 +1661,7 @@ mod tests {
         fake.reachable.store(true, Ordering::Release);
         let mut rt = runtime(fake.clone());
         assert_eq!(rt.mod_event(&event("s1", "begin", "r1")), ModReply::Go);
-        rt.shared
-            .state
-            .lock()
-            .unwrap()
-            .remembered
-            .insert("Home".into());
+        remember(&rt, "Home");
         fake.stored
             .lock()
             .unwrap()
@@ -1677,21 +1704,9 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let mut rt = runtime(fake.clone());
         rt.mod_event(&event("s1", "begin", "r1"));
-        rt.shared
-            .state
-            .lock()
-            .unwrap()
-            .remembered
-            .insert("Home".into());
+        remember(&rt, "Home");
         switch(&mut rt, None, Some("Home"), None).unwrap();
-        rt.shared
-            .state
-            .lock()
-            .unwrap()
-            .operation
-            .as_mut()
-            .unwrap()
-            .deadline = Instant::now();
+        expire(&rt);
         let op = wait(&mut rt);
         assert_eq!(op["step"], "timeout");
         assert!(fake.joins.lock().unwrap().is_empty());
@@ -1717,23 +1732,11 @@ mod tests {
         rt.shared.monitored.store(true, Ordering::Release);
         // A reading from before the switch began does not count.
         rt.shared.state.lock().unwrap().sampled_at = Some(Instant::now());
-        rt.shared
-            .state
-            .lock()
-            .unwrap()
-            .remembered
-            .insert("Home".into());
+        remember(&rt, "Home");
         switch(&mut rt, None, Some("Home"), None).unwrap();
         std::thread::sleep(Duration::from_millis(80));
         assert_eq!(rt.snapshot()["operation"]["step"], "waiting");
-        rt.shared
-            .state
-            .lock()
-            .unwrap()
-            .operation
-            .as_mut()
-            .unwrap()
-            .deadline = Instant::now();
+        expire(&rt);
         assert_eq!(wait(&mut rt)["step"], "timeout");
         assert!(fake.joins.lock().unwrap().is_empty());
         // With a fresh quiet reading it goes ahead.

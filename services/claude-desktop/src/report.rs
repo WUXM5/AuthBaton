@@ -2,12 +2,12 @@
 //! A read-only picture of everything, shared by the CLI's `doctor` and the app.
 //!
 //! AuthManager: [`crate::api::overview`] builds on this. There is no login agent to report on;
-//! the background sync's heartbeat is [`crate::watch::Heartbeat`].
+//! the background sync's heartbeat is [`crate::watch::Heartbeat`]. cc-same's `ago` labels are
+//! left out: the window words times itself.
 
 use crate::config::{LastSync, PendingRestart, State};
 use crate::ctx::Ctx;
 use crate::desktop;
-use crate::fsx;
 use crate::model::*;
 use crate::plan::build_plan;
 use crate::scan;
@@ -239,19 +239,5 @@ pub fn overview(ctx: &Ctx) -> Overview {
         pending_restart: state.pending_restart.clone(),
         config: cfg,
         app,
-    }
-}
-
-/// Days since the Unix epoch seconds `t`, for "2 min ago" style labels.
-pub fn ago(t: f64) -> String {
-    let secs = (fsx::now_secs() - t).max(0.0);
-    match secs {
-        s if s < 45.0 => "just now".into(),
-        s if s < 90.0 => "a minute ago".into(),
-        s if s < 3600.0 => format!("{} min ago", (s / 60.0).round() as u64),
-        s if s < 5400.0 => "an hour ago".into(),
-        s if s < 86400.0 => format!("{} hours ago", (s / 3600.0).round() as u64),
-        s if s < 172800.0 => "yesterday".into(),
-        s => format!("{} days ago", (s / 86400.0).round() as u64),
     }
 }

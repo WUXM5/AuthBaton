@@ -71,6 +71,16 @@ struct SheetError: View {
     }
 }
 
+// What went wrong as a line of small type, where a banner is too much; nothing when nothing did.
+struct ErrorNote: View {
+    let text: String?
+    var body: some View {
+        if let text {
+            Text(text).font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 // MARK: 换上
 
 struct SwitchSheet: View {

@@ -1,5 +1,5 @@
 //! Synthetic failure tests. Include as a child module of `accounts`.
-//! The helper below stores fixtures in this test's temporary directory; it never uses Keychain.
+//! The store helper keeps fixtures in this test's temporary directory; it never uses Keychain.
 use super::*;
 #[path = "automation_boundary_tests.rs"]
 mod automation_boundary_tests;
@@ -30,7 +30,7 @@ mod usage_clients_tests;
 #[path = "warmup_boundary_tests.rs"]
 mod warmup_boundary_tests;
 use crate::login::LoginState;
-use crate::platform::{read_json, write_json};
+use crate::platform::{FAKE_STORE, read_json, write_json};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -108,38 +108,6 @@ impl Drop for Fixture {
     }
 }
 
-const FAKE_STORE: &str = r#"#!/usr/bin/python3
-import base64, json, pathlib, sys
-root = pathlib.Path(__file__).resolve().parent
-request = json.load(sys.stdin)
-operation = request['operation']
-if operation.startswith('db.'):
-    path = pathlib.Path(request['path']).resolve()
-    if not path.is_relative_to(root):
-        raise SystemExit(2)
-else:
-    name = base64.urlsafe_b64encode((request['service'] + '\0' + request['account']).encode()).decode()
-    path = root / ('key-' + name)
-if operation in ('read', 'db.read'):
-    result = {'status': 'ok', 'value': path.read_text()} if path.exists() else {'status': 'missing'}
-elif operation in ('write', 'db.write'):
-    if (operation == 'write' and (root / 'fail-write').exists()) or (operation == 'db.write' and (root / 'fail-db').exists()):
-        result = {'status': 'failed'}
-    else:
-        if not (operation == 'write' and (root / 'drop-write').exists()):
-            path.write_text(request['value'])
-        result = {'status': 'ok'}
-elif operation == 'delete':
-    if (root / 'fail-delete').exists():
-        result = {'status': 'failed'}
-    else:
-        path.unlink(missing_ok=True)
-        result = {'status': 'ok'}
-else:
-    result = {'status': 'invalid'}
-print(json.dumps(result))
-"#;
-
 const FAKE_CODEX: &str = r#"#!/usr/bin/python3
 import json, os, pathlib, sys
 root = pathlib.Path(__file__).resolve().parent
@@ -182,23 +150,49 @@ fn claude(owner: &str, refresh: &str) -> Bundle {
 
 fn account(id: &str, bundle: &Bundle, native: bool) -> Account {
     Account {
-        id: id.into(),
-        provider: bundle.provider.clone(),
-        label: id.into(),
         metadata: Some(bundle.metadata().unwrap()),
         native,
         automatic: true,
         state: "saved".into(),
-        message: String::new(),
-        last_local: None,
-        last_online: None,
-        last_refresh: None,
         next_check: 0,
-        failures: 0,
-        quota: vec![],
-        pending_profile: None,
         warmup: None,
-        warmup_off: None,
+        ..Account::new(id.into(), &bundle.provider, id.into())
+    }
+}
+
+/// The rule of an account that takes part in the relay.
+fn rule(id: &str, order: crate::automation::Order, below: u8) -> crate::automation::Rule {
+    crate::automation::Rule {
+        id: id.into(),
+        order,
+        participate: true,
+        below,
+    }
+}
+
+/// The account of a tool that is signed in.
+fn signed_in(m: &Accounts, provider: &str) -> String {
+    m.signed_in(provider).unwrap().id.clone()
+}
+
+/// A check of `bundle`, saved as account `id` and not the default login, on a Mac without the
+/// Codex CLI.
+fn work(
+    fixture: &Fixture,
+    id: &str,
+    bundle: Bundle,
+    transport: crate::maintenance::Transport,
+) -> Work {
+    Work {
+        id: id.into(),
+        bundle,
+        platform: fixture.platform.clone(),
+        profile: fixture.root.join("check"),
+        codex: None,
+        native: None,
+        cancel: Arc::new(AtomicBool::new(false)),
+        renewed: Default::default(),
+        transport,
     }
 }
 
@@ -309,6 +303,28 @@ fn scheduler_writes_back_a_held_result_and_never_regrants_over_it() {
         assert_eq!(manager.db.accounts[0].state, "saved");
         assert!(!manager.unsaved.contains_key("a"));
     }
+}
+
+#[test]
+fn scheduler_leaves_a_due_account_alone_while_a_cloud_job_runs() {
+    let fixture = Fixture::new();
+    let mut manager = fixture.manager();
+    let a = claude("a", "SYNTHETIC_REFRESH");
+    fixture.platform.vault_write("a", &a.encoded()).unwrap();
+    manager.db.accounts.push(account("a", &a, false));
+    // A transfer, removal, pairing or leaving in flight.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    manager.cloud.job = Some(std::thread::spawn(move || {
+        let _ = held.recv();
+        Err("synthetic")
+    }));
+    manager.last_scan = 0;
+    manager.tick();
+    drop(release);
+    let _ = manager.cloud.job.take().unwrap().join();
+    assert!(manager.job.is_none());
+    assert_eq!(manager.db.accounts[0].state, "saved");
+    assert_eq!(manager.db.accounts[0].message, "");
 }
 
 #[test]
@@ -439,19 +455,62 @@ fn recovery_rejects_unknown_credentials_without_clearing_journal() {
     assert_eq!(fixture.platform.vault_read("b").unwrap(), target.encoded());
 }
 
+/// A token that carries `claims`; nothing here checks a signature.
+fn jwt(claims: Value) -> String {
+    format!("x.{}.x", URL_SAFE_NO_PAD.encode(claims.to_string()))
+}
+
+#[test]
+fn a_store_without_a_login_is_not_a_store_that_cannot_be_read() {
+    let fixture = Fixture::new();
+    let unasked = |_: &Bundle| -> Result<String> { Err("synthetic: the owner is not asked") };
+    for mode in ["file", "auto", "keyring"] {
+        let mut native = fixture.native();
+        native.mode = mode.into();
+        // Nothing stored: whoever asks whether there is a login hears that there is none,
+        let platform = &fixture.platform;
+        assert!(native.login(platform).unwrap().is_none(), "{mode}");
+        assert!(native.login_or_projection(platform).unwrap().is_none());
+        assert!(native.cloud_existing(platform).unwrap().is_none());
+        assert!(
+            native
+                .recover_switch(platform, &[], &unasked)
+                .unwrap()
+                .is_none()
+        );
+        // and whoever needs the login is told it is missing.
+        let missing = if mode == "keyring" {
+            "原生钥匙串凭据不存在"
+        } else {
+            "原生凭据不存在"
+        };
+        assert_eq!(native.read(platform).err(), Some(missing));
+        assert_eq!(native.cloud_read(platform).err(), Some(missing));
+    }
+    // A credential that cannot be read is an error to each of them, never "no login".
+    let native = fixture.native();
+    let platform = &fixture.platform;
+    let file = native.directory.join(".credentials.json");
+    fs::write(&file, b"SYNTHETIC_NOT_JSON").unwrap();
+    let unreadable = Some("认证存储格式无效");
+    assert_eq!(native.login(platform).err(), unreadable);
+    assert_eq!(native.login_or_projection(platform).err(), unreadable);
+    assert_eq!(native.cloud_existing(platform).err(), unreadable);
+    assert_eq!(
+        native.recover_switch(platform, &[], &unasked).err(),
+        unreadable
+    );
+    assert_eq!(
+        native.initialize(platform, &claude("a", "SYNTHETIC_REFRESH")),
+        Err("原生认证已经存在，不能按空账号初始化")
+    );
+    assert_eq!(fs::read(&file).unwrap(), b"SYNTHETIC_NOT_JSON");
+}
+
 fn codex_bundle() -> Bundle {
-    let id = format!(
-        "x.{}.x",
-        URL_SAFE_NO_PAD.encode(
-            json!({"https://api.openai.com/auth":{
-        "chatgpt_user_id":"synthetic-user","chatgpt_account_id":"synthetic-account"}})
-            .to_string()
-        )
-    );
-    let access = format!(
-        "x.{}.x",
-        URL_SAFE_NO_PAD.encode(json!({"exp":9999999999u64}).to_string())
-    );
+    let id = jwt(json!({"https://api.openai.com/auth":{
+        "chatgpt_user_id":"synthetic-user","chatgpt_account_id":"synthetic-account"}}));
+    let access = jwt(json!({"exp":9999999999u64}));
     Bundle {
         provider: "codex".into(),
         identity: Value::Null,
@@ -727,7 +786,7 @@ fn requested_quota_reads_as_refreshing_from_request_until_result() {
     assert!(!refreshing(&manager));
     manager.db.accounts[0].pending_profile = None;
     assert!(refreshing(&manager));
-    manager.quota.invalidate("native");
+    manager.quota.forget("native");
     // An account the scheduler skips is refused instead of staying queued forever.
     manager.db.accounts[0].native = false;
     manager.db.accounts[0].state = "unsaved".into();
@@ -898,10 +957,7 @@ fn scheduler_advances_between_accounts_without_refreshing_native_shadow() {
             crate::credentials::claims(bundle.credential["tokens"]["id_token"].as_str().unwrap())
                 .unwrap();
         claims["https://api.openai.com/auth"]["chatgpt_user_id"] = json!(id);
-        bundle.credential["tokens"]["id_token"] = json!(format!(
-            "x.{}.x",
-            URL_SAFE_NO_PAD.encode(claims.to_string())
-        ));
+        bundle.credential["tokens"]["id_token"] = json!(jwt(claims));
         fixture.platform.vault_write(id, &bundle.encoded()).unwrap();
         manager.db.accounts.push(account(id, &bundle, false));
     }
@@ -944,15 +1000,8 @@ fn codex_save_failure_or_false_ack_never_marks_rotation_successful() {
         fixture.platform.vault_write("c", &old.encoded()).unwrap();
         fs::write(fixture.root.join(failure), b"synthetic").unwrap();
         let result = Work {
-            renewed: Default::default(),
-            transport: crate::maintenance::http,
-            id: "c".into(),
-            bundle: old.clone(),
-            platform: fixture.platform.clone(),
-            profile: fixture.root.join("check"),
             codex: Some(fixture.codex(false)),
-            native: None,
-            cancel: Arc::new(AtomicBool::new(false)),
+            ..work(&fixture, "c", old.clone(), crate::maintenance::http)
         }
         .run();
         assert_eq!(result.state, "unsaved");
@@ -969,15 +1018,8 @@ fn codex_quota_success_cannot_hide_corrupt_persisted_credentials() {
     let old = codex_bundle();
     fixture.platform.vault_write("c", &old.encoded()).unwrap();
     let result = Work {
-        renewed: Default::default(),
-        transport: crate::maintenance::http,
-        id: "c".into(),
-        bundle: old,
-        platform: fixture.platform.clone(),
-        profile: fixture.root.join("check"),
         codex: Some(fixture.codex(true)),
-        native: None,
-        cancel: Arc::new(AtomicBool::new(false)),
+        ..work(&fixture, "c", old, crate::maintenance::http)
     }
     .run();
     assert!(!result.online && !result.refreshed);
@@ -1049,18 +1091,7 @@ fn claude_http_rotation_failed_save_is_retried_without_second_grant() {
     fixture.platform.vault_write("a", &old.encoded()).unwrap();
     fs::write(fixture.root.join("fail-write"), b"synthetic").unwrap();
     REFRESH_CALLS.store(0, Ordering::Relaxed);
-    let outcome = Work {
-        renewed: Default::default(),
-        id: "a".into(),
-        bundle: old.clone(),
-        platform: fixture.platform.clone(),
-        profile: fixture.root.join("unused"),
-        codex: None,
-        native: None,
-        cancel: Arc::new(AtomicBool::new(false)),
-        transport: grant_transport,
-    }
-    .run();
+    let outcome = work(&fixture, "a", old.clone(), grant_transport).run();
     assert_eq!(outcome.state, "unsaved");
     assert!(!outcome.refreshed);
     assert_eq!(REFRESH_CALLS.load(Ordering::Relaxed), 1);
@@ -1105,18 +1136,7 @@ fn claude_keeps_committed_refresh_when_later_profile_request_fails() {
     let fixture = Fixture::new();
     let old = claude("a", "SYNTHETIC_OLD_REFRESH");
     fixture.platform.vault_write("a", &old.encoded()).unwrap();
-    let outcome = Work {
-        renewed: Default::default(),
-        id: "a".into(),
-        bundle: old,
-        platform: fixture.platform.clone(),
-        profile: fixture.root.join("unused"),
-        codex: None,
-        native: None,
-        cancel: Arc::new(AtomicBool::new(false)),
-        transport: profile_outage_transport,
-    }
-    .run();
+    let outcome = work(&fixture, "a", old, profile_outage_transport).run();
     assert!(outcome.refreshed);
     assert!(!outcome.online);
     assert_eq!(outcome.state, "retry");
@@ -1159,14 +1179,7 @@ fn a_renewed_claude_login_is_announced_once_saved_before_the_check_goes_on() {
     RENEWED_BY_PROFILE.store(false, Ordering::Release);
     let outcome = Work {
         renewed: renewed.clone(),
-        id: "a".into(),
-        bundle: old,
-        platform: fixture.platform.clone(),
-        profile: fixture.root.join("unused"),
-        codex: None,
-        native: None,
-        cancel: Arc::new(AtomicBool::new(false)),
-        transport: renewed_transport,
+        ..work(&fixture, "a", old, renewed_transport)
     }
     .run();
     assert!(outcome.refreshed);
@@ -1204,15 +1217,8 @@ fn cancellation_prevents_initial_refresh_and_401_followup_refresh() {
         let cancel = Arc::new(AtomicBool::new(initially_cancelled));
         *CANCEL_ON_PROFILE.lock().unwrap() = Some(cancel.clone());
         let result = Work {
-            renewed: Default::default(),
-            id: "a".into(),
-            bundle,
-            platform: fixture.platform.clone(),
-            profile: fixture.root.join("unused"),
-            codex: None,
-            native: None,
             cancel,
-            transport: cancelling_transport,
+            ..work(&fixture, "a", bundle, cancelling_transport)
         }
         .run();
         assert!(!result.refreshed && !result.online);
@@ -1233,10 +1239,7 @@ fn file_import_is_offline_paused_and_keeps_native_and_duplicate_credentials() {
             crate::credentials::claims(bundle.credential["tokens"]["id_token"].as_str().unwrap())
                 .unwrap();
         claims["https://api.openai.com/auth"]["chatgpt_user_id"] = json!(name);
-        bundle.credential["tokens"]["id_token"] = json!(format!(
-            "x.{}.x",
-            URL_SAFE_NO_PAD.encode(claims.to_string())
-        ));
+        bundle.credential["tokens"]["id_token"] = json!(jwt(claims));
         let path = manager.sources.codex_home.join(if name == "current" {
             "auth.json".to_string()
         } else {
@@ -1290,15 +1293,8 @@ fn codex_hidden_permanent_refresh_failure_is_not_treated_as_quota_outage() {
         fixture.platform.vault_write("c", &old.encoded()).unwrap();
         fs::write(fixture.root.join(failure), b"synthetic").unwrap();
         let result = Work {
-            renewed: Default::default(),
-            transport: crate::maintenance::http,
-            id: "c".into(),
-            bundle: old.clone(),
-            platform: fixture.platform.clone(),
-            profile: fixture.root.join("check"),
             codex: Some(fixture.codex(false)),
-            native: None,
-            cancel: Arc::new(AtomicBool::new(false)),
+            ..work(&fixture, "c", old.clone(), crate::maintenance::http)
         }
         .run();
         assert!(!result.online && !result.refreshed);
@@ -1314,6 +1310,46 @@ fn codex_hidden_permanent_refresh_failure_is_not_treated_as_quota_outage() {
         if failure == "revoked-auth" {
             assert!(!fixture.root.join("quota-called").exists());
         }
+    }
+}
+
+#[test]
+fn a_codex_check_that_never_reaches_the_cli_says_why_and_reads_nothing_back() {
+    for leftover in [false, true] {
+        let fixture = Fixture::new();
+        let current = codex_bundle();
+        fixture
+            .platform
+            .vault_write("c", &current.encoded())
+            .unwrap();
+        let profile = fixture.root.join("check");
+        if leftover {
+            // What an interrupted check of an earlier login left in the profile.
+            let mut earlier = current.clone();
+            earlier.credential["tokens"]["refresh_token"] = json!("SYNTHETIC_EARLIER_REFRESH");
+            private_dir(&profile).unwrap();
+            fs::write(
+                profile.join("base"),
+                crate::maintenance::generation(&earlier),
+            )
+            .unwrap();
+            write_json(&profile.join("auth.json"), &earlier.credential).unwrap();
+        }
+        // No Codex CLI on this Mac: the saved login is never handed to one.
+        let result = Work {
+            profile,
+            ..work(&fixture, "c", current.clone(), crate::maintenance::http)
+        }
+        .run();
+        assert_eq!(result.state, "retry", "{leftover}");
+        assert_eq!(result.message, "未找到 Codex CLI");
+        assert!(!result.refreshed);
+        assert!(result.bundle == current);
+        assert_eq!(
+            fixture.platform.vault_read("c").unwrap(),
+            current.encoded(),
+            "{leftover}"
+        );
     }
 }
 

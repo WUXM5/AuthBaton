@@ -13,11 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::{
-    fs::{FileTypeExt, PermissionsExt},
-    net::{UnixListener, UnixStream},
-};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -116,17 +112,8 @@ pub struct Listener {
 impl Listener {
     pub fn bind(root: &Path) -> Result<Self, &'static str> {
         let path = root.join("claude-mod.sock");
-        match fs::symlink_metadata(&path) {
-            Ok(m) if m.file_type().is_socket() => {
-                fs::remove_file(&path).map_err(|_| "无法清理 Claude Code 插件 socket")?;
-            }
-            Ok(_) => return Err("Claude Code 插件 socket 路径被占用"),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Err("无法检查 Claude Code 插件 socket"),
-        }
-        let listener = UnixListener::bind(&path).map_err(|_| "无法启动 Claude Code 插件接口")?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-            .map_err(|_| "无法保护 Claude Code 插件 socket")?;
+        let listener =
+            crate::platform::bind_socket(&path).map_err(|_| "无法启动 Claude Code 插件接口")?;
         listener
             .set_nonblocking(true)
             .map_err(|_| "无法设置 Claude Code 插件 socket")?;
@@ -196,7 +183,7 @@ fn serve(stream: &mut UnixStream, handler: &mut impl Handler) -> io::Result<Opti
     // An accepted socket inherits the listener's non-blocking flag on macOS.
     stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(Duration::from_millis(400)))?;
-    same_user(stream)?;
+    crate::platform::same_user(stream)?;
     let request = Deadline {
         stream,
         until: Instant::now() + Duration::from_secs(1),
@@ -291,17 +278,6 @@ fn read_request(stream: impl Read) -> Result<(Route, Vec<u8>), &'static str> {
     let mut body = vec![0; length];
     reader.read_exact(&mut body).map_err(|_| BAD)?;
     Ok((route, body))
-}
-
-fn same_user(stream: &UnixStream) -> io::Result<()> {
-    let (mut uid, mut gid) = (0, 0);
-    // SAFETY: getpeereid only writes the two out-parameters for this connected socket.
-    if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0
-        || uid != unsafe { libc::geteuid() }
-    {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(())
 }
 
 #[cfg(test)]

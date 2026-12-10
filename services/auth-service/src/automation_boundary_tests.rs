@@ -44,18 +44,8 @@ fn setup(f: &Fixture) -> Accounts {
         Config {
             enabled: crate::automation::Enabled::both(true),
             accounts: vec![
-                Rule {
-                    id: "a".into(),
-                    order: Order::SwitchOnly,
-                    participate: true,
-                    below: 2,
-                },
-                Rule {
-                    id: "b".into(),
-                    order: Order::SwitchOnly,
-                    participate: true,
-                    below: 2,
-                },
+                rule("a", Order::SwitchOnly, 2),
+                rule("b", Order::SwitchOnly, 2),
             ],
         },
         true,
@@ -260,7 +250,7 @@ fn auth_partial_failure_never_resumes_and_leaves_no_auth_journal() {
         m.db.automation.run.as_ref().unwrap().phase,
         Phase::Switching
     );
-    poll_desktop(&mut m);
+    super::desktop_boundary_tests::poll(&mut m);
     assert_eq!(
         m.db.automation.run.as_ref().unwrap().phase,
         Phase::Switching
@@ -578,12 +568,7 @@ fn v7_migration_keeps_each_accounts_earliest_trigger_as_its_single_line() {
         ("c", Order::ResetFirst),
         ("d", Order::SwitchFirst),
     ] {
-        rules.push(Rule {
-            id: id.into(),
-            order,
-            participate: true,
-            below: 0,
-        });
+        rules.push(rule(id, order, 0));
         if !m.db.accounts.iter().any(|a| a.id == id) {
             let mut extra = m.db.accounts[1].clone();
             extra.id = id.into();
@@ -1034,6 +1019,47 @@ fn switching_away_ends_the_episode_so_the_source_is_not_also_reset() {
     assert!(m.automation.account_messages["a"].contains("额度充足"));
 }
 
+#[test]
+fn a_batch_that_never_switched_keeps_the_episodes_reset_latch() {
+    let f = Fixture::new();
+    let mut m = setup(&f);
+    m.db.automation.config.accounts[0].order = Order::ResetFirst;
+    m.reset_transport = Some(group_reset_success);
+    // The episode's one card.
+    m.automation_tick();
+    m.finish_reset();
+    assert_eq!(m.db.automation.latches["a"].kind, LatchKind::Reset);
+    // A newer reading is still at the line: the fallback is a batch, whose login never lands.
+    fs::write(f.root.join("fail-completion"), b"1").unwrap();
+    quota(&mut m, "a", low, now());
+    m.automation.next_check = 0;
+    settle(&mut m);
+    assert_eq!(
+        m.db.automation.run.as_ref().unwrap().phase,
+        Phase::Switching
+    );
+    assert_eq!(m.db.automation.latches["a"].kind, LatchKind::Switch);
+    m.automation.switch_until = Some(0);
+    m.automation_tick();
+    m.forget_strategy(true).unwrap();
+    assert!(m.db.accounts[0].native);
+    assert_eq!(m.db.automation.latches["a"].kind, LatchKind::Reset);
+    assert_eq!(
+        f.manager().db.automation.latches["a"].kind,
+        LatchKind::Reset
+    );
+    // The relay is turned on again in the same episode: no second card.
+    let mut config = m.db.automation.config.clone();
+    config.enabled.codex = true;
+    m.configure_strategy(config, true).unwrap();
+    quota(&mut m, "a", low, now());
+    m.automation_tick();
+    assert!(m.reset_job.is_none());
+    assert_eq!(m.db.reset_attempts.len(), 1);
+    m.stop_strategy("codex", true).unwrap();
+    settle(&mut m);
+}
+
 const GRANT: &str = "grant_launch";
 // The real shape: an idle five-hour window has no reset time, and utilization is not capped.
 fn claude_usage(week_used: u64) -> Value {
@@ -1042,6 +1068,15 @@ fn claude_usage(week_used: u64) -> Value {
         "cedar_ember":{"eligible":true,"at_limit":false,"next_grant_id":GRANT,"grants":[{"id":GRANT,"label":"Synthetic launch",
             "resets_total":1,"resets_left":1,"usable_now":true,"paused":false,"use_requires_limit":false,
             "ends_at":"2099-01-01T00:00:00Z","clears":["five_hour","seven_day"]}]}})
+}
+/// Claude account c beside the Codex pair: saved, not signed in, its access good for an hour.
+fn claude_c(f: &Fixture, m: &mut Accounts) -> Bundle {
+    let mut c = claude("c", "SYNTHETIC_REFRESH_C");
+    c.credential["expiresAt"] = json!((now() + 3600) * 1000);
+    f.platform.vault_write("c", &c.encoded()).unwrap();
+    m.db.accounts.push(account("c", &c, false));
+    m.save().unwrap();
+    c
 }
 fn claude_quota(m: &mut Accounts, bundle: &Bundle, transport: crate::maintenance::Transport) {
     m.quota.claude_transport = Some(transport);
@@ -1083,21 +1118,12 @@ fn claude_reset_only_spends_one_grant_per_episode_and_codex_never_switches_to_cl
     CLAIMS.lock().unwrap().clear();
     let f = Fixture::new();
     let mut m = setup(&f);
-    let mut c = claude("c", "SYNTHETIC_REFRESH_C");
-    c.credential["expiresAt"] = json!((now() + 3600) * 1000);
-    f.platform.vault_write("c", &c.encoded()).unwrap();
-    m.db.accounts.push(account("c", &c, false));
-    m.save().unwrap();
+    let c = claude_c(&f, &mut m);
     m.claude_reset_transport = Some(claim);
     claude_quota(&mut m, &c, claude_high);
     let mut config = m.db.automation.config.clone();
     config.accounts[1].participate = false;
-    config.accounts.push(Rule {
-        id: "c".into(),
-        order: Order::ResetOnly,
-        participate: true,
-        below: 2,
-    });
+    config.accounts.push(rule("c", Order::ResetOnly, 2));
     m.configure_strategy(config.clone(), true).unwrap();
     // A depleted Codex account never switches to a Claude account, however much it has left.
     let usage = m.quota.automation_observation("a", now()).unwrap();
@@ -1184,11 +1210,7 @@ fn a_manual_claude_reset_spends_the_next_grant_without_the_view_naming_it() {
     CLAIMS.lock().unwrap().clear();
     let f = Fixture::new();
     let mut m = setup(&f);
-    let mut c = claude("c", "SYNTHETIC_REFRESH_C");
-    c.credential["expiresAt"] = json!((now() + 3600) * 1000);
-    f.platform.vault_write("c", &c.encoded()).unwrap();
-    m.db.accounts.push(account("c", &c, false));
-    m.save().unwrap();
+    let c = claude_c(&f, &mut m);
     m.claude_reset_transport = Some(claim);
     // Nothing to name before a fresh reading; Codex credits are always named by the view.
     assert!(m.next_grant("c", None).is_err());
@@ -1253,11 +1275,7 @@ fn a_manual_claude_reset_spends_the_chosen_kind_even_when_it_is_not_the_next_gra
     CLAIMS.lock().unwrap().clear();
     let f = Fixture::new();
     let mut m = setup(&f);
-    let mut c = claude("c", "SYNTHETIC_REFRESH_C");
-    c.credential["expiresAt"] = json!((now() + 3600) * 1000);
-    f.platform.vault_write("c", &c.encoded()).unwrap();
-    m.db.accounts.push(account("c", &c, false));
-    m.save().unwrap();
+    let c = claude_c(&f, &mut m);
     m.claude_reset_transport = Some(claim);
     claude_quota(&mut m, &c, two_kinds);
     // The view sees one offer per kind with its count and end, never a grant ID.
@@ -1335,16 +1353,13 @@ fn depleted_claude_switches_in_place_beside_running_clients() {
         );
         m.quota.stop(now());
     }
-    let rule = |id: &str| Rule {
-        id: id.into(),
-        order: Order::SwitchOnly,
-        participate: true,
-        below: 2,
-    };
     m.configure_strategy(
         Config {
             enabled: crate::automation::Enabled::both(true),
-            accounts: vec![rule("c"), rule("d")],
+            accounts: vec![
+                rule("c", Order::SwitchOnly, 2),
+                rule("d", Order::SwitchOnly, 2),
+            ],
         },
         true,
     )
@@ -1405,6 +1420,92 @@ fn depleted_claude_switches_in_place_beside_running_clients() {
     assert!(m.strategy_snapshot()["next_claude"].is_null());
 }
 
+#[test]
+fn a_failed_fallback_switch_keeps_the_episodes_reset_latch() {
+    use crate::claude_locks::RefreshLocks;
+    use crate::claude_resets::{Access as ClaudeAccess, Request as ClaudeRequest};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CLAIMS: AtomicUsize = AtomicUsize::new(0);
+    fn claim(_: &ClaudeAccess, request: &ClaudeRequest) -> Result<(u16, Value)> {
+        match request {
+            ClaudeRequest::Status => Ok((200, claude_usage(101))),
+            ClaudeRequest::Claim { .. } => {
+                CLAIMS.fetch_add(1, Ordering::SeqCst);
+                Ok((200, json!({"result":"reset"})))
+            }
+        }
+    }
+    CLAIMS.store(0, Ordering::SeqCst);
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let native = f.native();
+    let mut c = claude("c", "SYNTHETIC_REFRESH_C");
+    let mut d = claude("d", "SYNTHETIC_REFRESH_D");
+    for bundle in [&mut c, &mut d] {
+        bundle.credential["expiresAt"] = json!((now() + 3600) * 1000);
+    }
+    native.initialize(&f.platform, &c).unwrap();
+    f.platform.vault_write("c", &c.encoded()).unwrap();
+    f.platform.vault_write("d", &d.encoded()).unwrap();
+    m.native_override = Some(native.clone());
+    m.client_running = |_| true;
+    m.desktop.connected = false;
+    m.claude_reset_transport = Some(claim);
+    m.db.accounts.push(account("c", &c, true));
+    m.db.accounts.push(account("d", &d, false));
+    m.save().unwrap();
+    let read = |m: &mut Accounts| {
+        for (id, bundle, transport) in [("c", &c, claude_low as _), ("d", &d, claude_high as _)] {
+            m.quota.claude_transport = Some(transport);
+            m.quota.start_claude(
+                id,
+                crate::quota::ClaudeAccess::from_bundle(bundle),
+                None,
+                now(),
+            );
+            m.quota.stop(now());
+        }
+    };
+    read(&mut m);
+    m.configure_strategy(
+        Config {
+            enabled: crate::automation::Enabled::both(true),
+            accounts: vec![
+                rule("c", Order::ResetFirst, 2),
+                rule("d", Order::SwitchOnly, 2),
+            ],
+        },
+        true,
+    )
+    .unwrap();
+    // The episode's one card.
+    m.automation_tick();
+    assert!(m.reset_job.is_some());
+    m.finish_reset();
+    assert_eq!(CLAIMS.load(Ordering::SeqCst), 1);
+    assert_eq!(m.db.automation.latches["c"].kind, LatchKind::Reset);
+    // A newer reading is still at the line: the fallback is a switch, and it fails while an
+    // official refresh holds the locks.
+    let locks = RefreshLocks::acquire(&native.directory).unwrap();
+    let retry = |m: &mut Accounts| {
+        read(m);
+        m.automation.retry_after.clear(); // the wait has passed
+        m.automation.next_check = 0;
+        m.automation_tick();
+    };
+    retry(&mut m);
+    assert!(native.read(&f.platform).unwrap() == c);
+    assert_eq!(m.db.automation.latches["c"].kind, LatchKind::Reset);
+    // The next try finds the episode as it was: no second card.
+    retry(&mut m);
+    assert!(m.reset_job.is_none());
+    assert_eq!(CLAIMS.load(Ordering::SeqCst), 1);
+    drop(locks);
+    retry(&mut m);
+    assert!(native.read(&f.platform).unwrap() == d);
+    assert_eq!(m.db.automation.latches["c"].kind, LatchKind::Switch);
+}
+
 // The real shape of November 2026: the Fable week is a model-scoped weekly limit.
 fn fable_usage(week_used: u64, fable_used: u64) -> Value {
     let mut usage = claude_usage(week_used);
@@ -1460,19 +1561,13 @@ fn the_fable_week_moves_the_claude_login_only_while_claude_code_uses_fable() {
     assert_eq!(m.quota.fable_remaining("c", now()), Some(2.0));
     assert_eq!(m.quota.fable_remaining("e", now()), Some(50.0));
     // c resets first: a card is usable, its main quota is 60% left, its Fable week 2%.
-    let rule = |id: &str, order| Rule {
-        id: id.into(),
-        order,
-        participate: true,
-        below: 3,
-    };
     m.configure_strategy(
         Config {
             enabled: crate::automation::Enabled::both(true),
             accounts: vec![
-                rule("c", Order::ResetFirst),
-                rule("d", Order::SwitchOnly),
-                rule("e", Order::SwitchOnly),
+                rule("c", Order::ResetFirst, 3),
+                rule("d", Order::SwitchOnly, 3),
+                rule("e", Order::SwitchOnly, 3),
             ],
         },
         true,
@@ -1662,21 +1757,12 @@ fn a_claim_the_server_keeps_refusing_waits_longer_each_time() {
     POSTS.store(0, Ordering::SeqCst);
     let f = Fixture::new();
     let mut m = setup(&f);
-    let mut c = claude("c", "SYNTHETIC_REFRESH_C");
-    c.credential["expiresAt"] = json!((now() + 3600) * 1000);
-    f.platform.vault_write("c", &c.encoded()).unwrap();
-    m.db.accounts.push(account("c", &c, false));
-    m.save().unwrap();
+    let c = claude_c(&f, &mut m);
     m.claude_reset_transport = Some(claim);
     let mut config = m.db.automation.config.clone();
     config.accounts[0].participate = false;
     config.accounts[1].participate = false;
-    config.accounts.push(Rule {
-        id: "c".into(),
-        order: Order::ResetOnly,
-        participate: true,
-        below: 2,
-    });
+    config.accounts.push(rule("c", Order::ResetOnly, 2));
     m.configure_strategy(config, true).unwrap();
     m.desktop.connected = false;
     let mut waits = vec![];
@@ -1843,21 +1929,12 @@ fn a_claude_grant_lapsing_within_30_minutes_is_claimed_before_the_line() {
     CLAIMS.lock().unwrap().clear();
     let f = Fixture::new();
     let mut m = setup(&f);
-    let mut c = claude("c", "SYNTHETIC_REFRESH_C");
-    c.credential["expiresAt"] = json!((now() + 3600) * 1000);
-    f.platform.vault_write("c", &c.encoded()).unwrap();
-    m.db.accounts.push(account("c", &c, false));
-    m.save().unwrap();
+    let c = claude_c(&f, &mut m);
     m.claude_reset_transport = Some(claim);
     let mut config = m.db.automation.config.clone();
     config.accounts[0].participate = false;
     config.accounts[1].participate = false;
-    config.accounts.push(Rule {
-        id: "c".into(),
-        order: Order::SwitchFirst,
-        participate: true,
-        below: 3,
-    });
+    config.accounts.push(rule("c", Order::SwitchFirst, 3));
     m.configure_strategy(config, true).unwrap();
     // 90% of the week left, far above the 3% line; the grant ends in 20 minutes.
     claude_quota(&mut m, &c, lapsing);
@@ -1876,22 +1953,6 @@ fn a_claude_grant_lapsing_within_30_minutes_is_claimed_before_the_line() {
     assert_eq!(CLAIMS.lock().unwrap().len(), 1);
 }
 
-// One poll of the desktop and whatever it starts, as the service tick runs them.
-fn poll_desktop(m: &mut Accounts) {
-    m.desktop.last_poll = 0;
-    m.desktop_tick();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while m.desktop.job.is_some() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "desktop did not settle"
-        );
-        if m.desktop.job.as_ref().is_some_and(|j| j.is_finished()) {
-            m.desktop_tick();
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-}
 #[test]
 fn a_login_whose_reply_was_lost_is_finished_from_the_desktop_and_sessions_resume() {
     // 2026-11-28: Codex 26.11 replaces its main window when the account changes, so the bridge's
@@ -1906,7 +1967,7 @@ fn a_login_whose_reply_was_lost_is_finished_from_the_desktop_and_sessions_resume
         Phase::Switching
     );
     assert!(m.db.accounts[0].native);
-    poll_desktop(&mut m);
+    super::desktop_boundary_tests::poll(&mut m);
     settle(&mut m);
     assert!(m.db.automation.run.is_none());
     assert!(m.db.accounts[1].native);
@@ -1951,7 +2012,7 @@ fn a_run_stopped_for_checking_blocks_only_the_next_desktop_switch() {
     assert!(m.ensure_idle().is_ok());
     assert!(m.request_desktop_switch("a").is_err());
     // The desktop is still polled: the login that landed is finished, so the page shows the target.
-    poll_desktop(&mut m);
+    super::desktop_boundary_tests::poll(&mut m);
     assert!(m.desktop.connected);
     assert!(m.db.accounts[1].native);
     assert_eq!(m.db.desktop.selected.as_deref(), Some("b"));
@@ -2027,21 +2088,8 @@ fn claude_pair(f: &Fixture, m: &mut Accounts) {
 }
 fn switch_only(ids: &[&str]) -> Vec<Rule> {
     ids.iter()
-        .map(|id| Rule {
-            id: (*id).into(),
-            order: Order::SwitchOnly,
-            participate: true,
-            below: 2,
-        })
+        .map(|id| rule(id, Order::SwitchOnly, 2))
         .collect()
-}
-fn signed_in(m: &Accounts, provider: &str) -> String {
-    m.db.accounts
-        .iter()
-        .find(|a| a.provider == provider && a.native)
-        .unwrap()
-        .id
-        .clone()
 }
 
 #[test]
@@ -2128,4 +2176,67 @@ fn a_codex_run_waiting_to_be_checked_does_not_hold_back_claudes_relay() {
     // Turning Claude's off does not cancel the Codex run.
     m.stop_strategy("claude", true).unwrap();
     assert!(!m.db.automation.run.as_ref().unwrap().cancel_requested);
+}
+
+#[test]
+fn the_queue_is_called_depleted_only_when_fresh_readings_put_every_candidate_at_its_line() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_pair(&f, &mut m);
+    m.configure_strategy(
+        Config {
+            enabled: Enabled::both(true),
+            accounts: switch_only(&["c", "d"]),
+        },
+        true,
+    )
+    .unwrap();
+    let told = |m: &Accounts| {
+        let strategy = m.strategy_snapshot();
+        (
+            strategy["next_claude"].clone(),
+            strategy["depleted_claude"].clone(),
+        )
+    };
+    // d is above its line: it is next, and nothing is depleted.
+    assert_eq!(told(&m), (json!("d"), json!(false)));
+    // A fresh reading puts d at its line too.
+    m.quota.record_claude("d", None, 99.0, now());
+    assert_eq!(told(&m), (Value::Null, json!(true)));
+    assert_eq!(m.strategy_snapshot()["depleted_codex"], false);
+    // The same reading once it is too old to go by: not known, so not said.
+    m.quota.record_claude("d", None, 99.0, now() - 301);
+    assert_eq!(told(&m), (Value::Null, json!(false)));
+    // An account that needs signing in again is no candidate, at its line or not.
+    m.quota.record_claude("d", None, 99.0, now());
+    m.db.accounts[1].state = "reauth".into();
+    assert_eq!(told(&m), (Value::Null, json!(false)));
+    m.db.accounts[1].state = "saved".into();
+    assert_eq!(told(&m), (Value::Null, json!(true)));
+    // Nothing is said about a relay that is off, or an account that only resets.
+    m.db.automation.config.accounts[0].order = Order::ResetOnly;
+    assert_eq!(told(&m), (Value::Null, json!(false)));
+    m.db.automation.config.accounts[0].order = Order::SwitchOnly;
+    m.db.automation.config.enabled.claude = false;
+    assert_eq!(told(&m), (Value::Null, json!(false)));
+    m.db.automation.config.enabled.claude = true;
+    // While Fable is in use, a Fable week at the line counts as the main quota does.
+    m.quota
+        .record_reading("d", (0.0, None), (10.0, None), Some(99.0), None, now());
+    assert_eq!(told(&m), (json!("d"), json!(false)));
+    m.claude_mod.fable_at = Some(now());
+    assert_eq!(told(&m), (Value::Null, json!(true)));
+}
+
+#[test]
+fn a_switch_that_is_blocked_is_not_called_a_depleted_queue() {
+    let f = Fixture::new();
+    let mut m = setup(&f);
+    quota(&mut m, "b", low, now());
+    let strategy = m.strategy_snapshot();
+    assert!(strategy["next_codex"].is_null());
+    assert_eq!(strategy["depleted_codex"], true);
+    // Codex 桌面 is gone: no switch can happen, whatever the queue has left.
+    m.desktop.connected = false;
+    assert_eq!(m.strategy_snapshot()["depleted_codex"], false);
 }

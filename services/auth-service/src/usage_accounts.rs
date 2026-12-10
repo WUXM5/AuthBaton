@@ -20,30 +20,15 @@ impl Accounts {
     }
 
     fn usage_current(&self) -> [(&'static str, Option<String>); 5] {
-        let native = |provider: &str| {
-            self.db
-                .accounts
-                .iter()
-                .find(|a| a.provider == provider && a.native)
-                .map(|a| a.id.clone())
-        };
+        let native = |provider: &str| self.signed_in(provider).map(|a| a.id.clone());
         // Claude Desktop's own sign-in ("Chat 在用"), when it is an account managed here.
         let chat = self.claude_desktop.desktop_identity().and_then(|desk| {
-            self.db
-                .accounts
-                .iter()
-                .find(|a| {
-                    a.provider == "claude"
-                        && !self.is_external(&a.id)
-                        && a.metadata
-                            .as_ref()
-                            .and_then(|m| parse_claude_owner(&m.owner))
-                            .is_some_and(|(account, org)| {
-                                account == desk.account_uuid
-                                    && desk.org_uuid.as_deref().is_none_or(|o| o == org)
-                            })
+            self.local_claude_owners()
+                .find(|(_, account, org)| {
+                    *account == desk.account_uuid
+                        && desk.org_uuid.as_deref().is_none_or(|o| o == *org)
                 })
-                .map(|a| a.id.clone())
+                .map(|(a, ..)| a.id.clone())
         });
         // The Code tab's requests carry the leased account while seamless switching is in
         // effect, the desktop's own sign-in otherwise.

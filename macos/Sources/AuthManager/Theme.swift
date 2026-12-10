@@ -79,16 +79,8 @@ enum Tone {
 extension View {
     // Hero cards are raised; everything else sits flat with a hairline.
     // The shadow belongs to the card's shape; on the whole view SwiftUI would give every child its own.
-    func loopCard(radius: CGFloat = 15, raised: Bool = false) -> some View {
-        self.background {
-            RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Palette.card)
-                .shadow(color: .black.opacity(raised ? 0.06 : 0), radius: raised ? 12 : 0, y: raised ? 9 : 0)
-        }
-        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Palette.ring, lineWidth: 1))
-    }
-
     // 在用 with a wing on its right: square on that side, and when joined its shadow is the pair's (joinedShadow).
-    func loopCard(radius: CGFloat, joined: Bool, raised: Bool) -> some View {
+    func loopCard(radius: CGFloat = 15, joined: Bool = false, raised: Bool = false) -> some View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: radius, bottomLeadingRadius: radius, bottomTrailingRadius: joined ? 0 : radius,
                                            topTrailingRadius: joined ? 0 : radius, style: .continuous)
         return self.background {
@@ -151,12 +143,6 @@ struct PageHeader<Trailing: View>: View {
             Spacer(minLength: 14)
             HStack(spacing: 7) { trailing }
         }
-    }
-}
-
-extension PageHeader where Trailing == EmptyView {
-    init(title: String, subtitle: Text? = nil, provider: String? = nil) {
-        self.init(title: title, subtitle: subtitle, provider: provider) { EmptyView() }
     }
 }
 
@@ -652,9 +638,9 @@ enum When {
             day = nil
         } else if tomorrow {
             day = "明天"
-        } else if let week, week.contains(at) {
+        } else if let week, at < week.end {
             day = "周" + weekday(parts.weekday)
-        } else if let week, let next = calendar.dateInterval(of: .weekOfYear, for: week.end), next.contains(at) {
+        } else if let week, let next = calendar.dateInterval(of: .weekOfYear, for: week.end), at < next.end {
             day = "下周" + weekday(parts.weekday)
         } else {
             day = "\(parts.month ?? 0)月\(parts.day ?? 0)日"

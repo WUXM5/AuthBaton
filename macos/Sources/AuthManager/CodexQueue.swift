@@ -34,24 +34,7 @@ struct CodexStage: View {
         }
     }
 
-    // The account the rules would switch to now. Where no switch can happen (Codex 桌面 not connected, only the CLI)
-    // the page's band says why; the card only says that the queue has nobody left. Only Codex switches through a
-    // desktop connection.
-    private var wing: RelayWingKind? {
-        guard let current = directory.current(provider), let rule = directory.rule(for: current.id),
-              directory.relayOn(provider), rule.participate, rule.order.switches else { return nil }
-        let rules = directory.relayRules(provider)
-        let order = directory.relayOrder(provider)
-        // A switch back the queue waits to make (12-01): the wing turns to the account it goes back to.
-        if let back = directory.switchBack(provider), let account = directory.accounts.first(where: { $0.id == back.target }) {
-            return .next(account, rank: (order.firstIndex(of: back.target) ?? 0) + 1, back: back)
-        }
-        if let id = directory.relayNext(provider), let account = directory.accounts.first(where: { $0.id == id }) {
-            return .next(account, rank: (order.firstIndex(of: id) ?? 0) + 1)
-        }
-        let reachable = provider != "codex" || directory.desktop.map({ $0.enabled && $0.connected }) == true
-        return reachable && rules.contains(where: { $0.participate && $0.id != current.id }) ? .empty : nil
-    }
+    private var wing: RelayWingKind? { directory.relayWing(provider, current: directory.current(provider)) }
 
     @ViewBuilder private func wingView(_ wing: RelayWingKind) -> some View {
         switch wing {
@@ -62,13 +45,7 @@ struct CodexStage: View {
         }
     }
 
-    private var spare: ManagedAccount? {
-        directory.accounts.filter { account in
-            account.provider == provider && !account.native && directory.rule(for: account.id)?.participate != true
-                && directory.primaryAction(for: account) == .switchTo && (account.lowestPrimary ?? 0) > 0
-        }
-        .max { ($0.lowestPrimary ?? 0) < ($1.lowestPrimary ?? 0) }
-    }
+    private var spare: ManagedAccount? { directory.relaySpare(among: directory.accounts.filter { $0.provider == provider }) }
 }
 
 // MARK: 自动接力队列
@@ -167,17 +144,9 @@ struct CodexRelayDeck: View {
         .opacity(dragging == account.id ? 0.4 : 1)
         .modifier(RowDrag(id: account.id, enabled: movable, dragging: $dragging))
         .onDrop(of: [UTType.text], delegate: RowDrop(target: account.id, dragging: $dragging, move: { from, to in
-            withAnimation(.easeOut(duration: 0.18)) { place(from, at: to) }
+            withAnimation(.easeOut(duration: 0.18)) { if let ids = moved(from, to: to, in: order) { draft = ids } }
         }, dropped: commit))
         .modifier(RelayReason(id: account.id, place: dragging == nil && openRow != account.id ? placed : nil))
-    }
-
-    private func place(_ id: String, at target: String) {
-        var ids = order
-        guard id != target, let from = ids.firstIndex(of: id), let to = ids.firstIndex(of: target) else { return }
-        ids.remove(at: from)
-        ids.insert(id, at: to)
-        draft = ids
     }
 
     // Let go: the order on screen takes effect at once and holds for 10 hours while auto order is on, with three seconds
@@ -289,14 +258,7 @@ struct CodexRelayRow: View {
                     CodexRowActions(account: account, directory: directory, open: open)
                 }
                 AccountMenu(account: account, directory: directory, open: open)
-                if let expand {
-                    Button(action: expand) {
-                        Icon(.chevronRight, size: 11, color: Palette.ink3, weight: 2).frame(width: 22, height: 24).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("在这里展开")
-                    .accessibilityLabel("展开 \(account.displayName)")
-                }
+                if let expand { FoldButton(open: false, label: account.displayName, action: expand) }
             }
             .fixedSize().frame(minWidth: 186, alignment: .trailing)
         }
@@ -432,37 +394,9 @@ struct CodexDrawer: View {
 
     var body: some View {
         let rules = directory.strategy?.config.accounts.count ?? 0
-        VStack(alignment: .leading, spacing: 6) {
-            Button { withAnimation(.easeOut(duration: 0.18)) { opened.toggle() } } label: {
-                HStack(spacing: 7) {
-                    Icon(.tray, size: 13, color: Palette.ink2)
-                    Text("不参与自动接力").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
-                    Text("\(accounts.count) 个账号 · " + (opened ? "只能手动换上" : accounts.map(\.displayName).joined(separator: "、")))
-                        .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
-                    Spacer(minLength: 8)
-                    // The service keeps at most 32 rules; near the limit, say how many are left.
-                    if rules >= 24 {
-                        Text("\(rules) / \(RelayRules.limit) 个账号").font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(rules >= RelayRules.limit ? Palette.attentionText : Palette.ink3)
-                            .help(rules >= RelayRules.limit ? "接力最多 \(RelayRules.limit) 个账号；先移除不用的账号，再加入新的" : "接力最多 \(RelayRules.limit) 个账号")
-                    }
-                    HStack(spacing: 4) {
-                        Text(opened ? "收起" : "展开")
-                        Icon(.chevronDown, size: 9, color: Palette.ink3, weight: 2.4).rotationEffect(.degrees(opened ? 180 : 0))
-                    }
-                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink2)
-                }
-                .padding(.horizontal, 4).frame(height: 26)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if opened {
-                ForEach(accounts) { account in row(account, rules: rules) }
-            }
+        RelayDrawer(title: "不参与自动接力", names: accounts.map(\.displayName), open: $opened, rules: rules) {
+            ForEach(accounts) { account in row(account, rules: rules) }
         }
-        .padding(8)
-        .background(Palette.panel, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(Palette.ring, lineWidth: 1))
     }
 
     private func row(_ account: ManagedAccount, rules: Int) -> some View {
@@ -502,10 +436,7 @@ struct CodexDrawer: View {
             CodexRowQuota(account: account, directory: directory, wide: wide).frame(width: wide ? 452 : 298, alignment: .leading)
             if wide { Spacer(minLength: 0) }
             HStack(spacing: 6) {
-                Button("加入接力") {
-                    service.clearAccountError()
-                    Task { await RelayRules.save(directory.relayConfig(account.id, participate: true), service) }
-                }
+                Button("加入接力") { RelayRules.join(account.id, directory, service) }
                 .buttonStyle(.pill(.link))
                 .disabled(service.accountBusy || full || directory.strategy == nil || account.transferRunning)
                 .help(full ? "接力最多 \(RelayRules.limit) 个账号；先移除不用的账号" : "加入后排在队列最后")

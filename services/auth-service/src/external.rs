@@ -11,7 +11,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
-const VAULT: &str = "io.github.wuxm5.authbaton.vault";
 pub const MODES: [&str; 3] = ["view", "reset", "switch"];
 /// A source's name until the center gives its own.
 pub const PLACEHOLDER: &str = "外部来源";
@@ -303,15 +302,7 @@ fn post(
     body: &Value,
 ) -> Reply {
     let url = format!("{site_url}{path}");
-    let quote = |s: &str| {
-        format!(
-            "\"{}\"",
-            s.replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('\n', "\\n")
-                .replace('\r', "\\r")
-        )
-    };
+    let quote = crate::network::config_quote;
     let mut headers = vec![
         format!("CF-Access-Client-Id: {}", access.0),
         format!("CF-Access-Client-Secret: {}", access.1),
@@ -531,18 +522,7 @@ pub fn lease_of(v: &Value, entry: &Value) -> Result<Lease> {
         let token = bundle.credential["tokens"]["access_token"]
             .as_str()
             .ok_or("缺少 Access")?;
-        let claims = crate::credentials::claims(token)?;
-        let auth = &claims["https://api.openai.com/auth"];
-        if metadata.owner
-            != format!(
-                "codex:{}:{}",
-                auth["chatgpt_user_id"]
-                    .as_str()
-                    .or(auth["user_id"].as_str())
-                    .unwrap_or(""),
-                auth["chatgpt_account_id"].as_str().unwrap_or("")
-            )
-        {
+        if metadata.owner != crate::credentials::access_owner(token)? {
             return Err(IDENTITY_CHANGED);
         }
     }
@@ -1055,10 +1035,16 @@ impl Runtime {
     }
     /// A newer lease replaces the one held; it keeps when access was last asked for to be used.
     fn keep(&mut self, key: String, mut lease: Lease) {
-        if let Some(old) = self.leases.get(&key) {
+        if let Some(old) = self.leases.get_mut(&key) {
             if old.metadata.owner != lease.metadata.owner {
                 self.failed
                     .insert(key, (now(), IDENTITY_CHANGED.to_string()));
+                return;
+            }
+            // A reply from before the login was renewed, in after the one from after it: its
+            // access is revoked.
+            if old.version > lease.version {
+                old.used_at = old.used_at.max(lease.used_at);
                 return;
             }
             lease.used_at = lease.used_at.max(old.used_at);
@@ -1076,7 +1062,7 @@ impl Runtime {
     }
     /// Deletes a source's pairing from the Vault; the center revokes the device on its own page.
     pub fn forget_pairing(&self, platform: &Platform, source: &str) -> Result<()> {
-        platform.delete_key(VAULT, &vault_key(source))
+        platform.vault_delete(&vault_key(source))
     }
 }
 

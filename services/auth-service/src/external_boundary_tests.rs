@@ -1,5 +1,6 @@
 //! External account sources (contract 2026-11-27 §2.8). A synthetic center answers every request;
 //! no test reaches a real network, Keychain or center.
+use super::cloud_boundary_tests::{finish_desktop, row};
 use super::*;
 use crate::external::Fail;
 use std::cell::RefCell;
@@ -160,20 +161,6 @@ impl Center {
             .count()
     }
 }
-fn row<'a>(m: &'a Accounts, id: &str) -> &'a Account {
-    m.db.accounts.iter().find(|a| a.id == id).unwrap()
-}
-fn finish_desktop(m: &mut Accounts) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while let Some(job) = m.desktop.job.as_ref() {
-        assert!(std::time::Instant::now() < deadline);
-        if job.is_finished() {
-            m.desktop_tick();
-        } else {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-}
 /// A full Codex login of this Mac.
 fn local_codex(user: &str) -> Bundle {
     let t = token(user, 1);
@@ -226,12 +213,7 @@ fn sync(m: &mut Accounts) {
     m.external_tick();
 }
 fn relay_rule(id: &str) -> crate::automation::Rule {
-    crate::automation::Rule {
-        id: id.into(),
-        order: crate::automation::Order::SwitchFirst,
-        participate: true,
-        below: 5,
-    }
+    rule(id, crate::automation::Order::SwitchFirst, 5)
 }
 
 #[test]
@@ -739,6 +721,12 @@ fn leases_become_access_only_bundles_and_anything_carrying_a_refresh_token_is_re
     other["identity"]["account_uuid"] = json!("mallory");
     assert_eq!(
         lease_of(&other, &claude_entry("orbit")).err(),
+        Some(crate::external::IDENTITY_CHANGED)
+    );
+    let mut other = codex_lease("nova", 1);
+    other["credential"]["access_token"] = json!(token("orbit", 1));
+    assert_eq!(
+        lease_of(&other, &codex_entry("nova")).err(),
         Some(crate::external::IDENTITY_CHANGED)
     );
     assert!(lease_of(&codex_lease("nova", 1), &claude_entry("nova")).is_err());
@@ -1446,6 +1434,61 @@ fn a_refused_quota_read_names_the_version_held_once_a_minute_and_never_a_lease_j
     assert!(!m.external_access_refused("not-an-external-row"));
 }
 
+/// Access already on its way was asked for naming no version: a 401 that meets it is passed on
+/// once that access is in, not counted as passed on already.
+#[test]
+fn a_refusal_that_meets_a_lease_on_its_way_names_the_version_afterwards() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let center = Center::new(vec![codex_entry("nova")]);
+    connect(&mut m);
+    let nova = ext(&m, "ref-nova");
+    let key = m.external_key(&nova).unwrap();
+    m.external.leased_at.insert(key, now() - 60);
+    let named = || {
+        let calls = center.calls.borrow();
+        let naming = |(op, body): &&(String, Value)| op == "lease" && body["rejected_version"] == 1;
+        calls.iter().filter(naming).count()
+    };
+    mode(&mut m, &nova, "switch");
+    assert!(
+        m.external_use_gate(&nova).is_err(),
+        "asks, and waits for it"
+    );
+    assert!(m.external_refreshing(&nova));
+    assert!(m.external_access_refused(&nova));
+    assert_eq!(named(), 0);
+    m.external_tick();
+    assert!(m.external_access_refused(&nova));
+    assert_eq!(named(), 1);
+}
+
+/// Access for a quota read and access for a use are asked for side by side. The reply from before
+/// a renewal may come in after the one from after it: its access is revoked already.
+#[test]
+fn a_lease_that_comes_in_after_a_newer_one_does_not_replace_it() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let center = Center::new(vec![codex_entry("nova")]);
+    connect(&mut m);
+    let nova = ext(&m, "ref-nova");
+    let key = m.external_key(&nova).unwrap();
+    let source = m.external.config.sources[0].clone();
+    let entry = source.entry("ref-nova").unwrap().clone();
+    for (tag, purpose, version) in [("lease", "quota", 2), ("use", "use", 1)] {
+        let lease = codex_lease("nova", version);
+        center.leases.borrow_mut().insert("ref-nova".into(), lease);
+        let (platform, source, entry) = (f.platform.clone(), source.clone(), entry.clone());
+        m.external
+            .start(&format!("{tag}:{key}"), &source.id.clone(), move || {
+                crate::external::lease(&platform, &source, &entry, purpose, None)
+            });
+    }
+    m.external_tick();
+    assert_eq!(m.external.lease(&key).unwrap().version, 2);
+    assert!(m.external.use_ready(&key), "the use was asked for");
+}
+
 #[test]
 fn antigravity_accounts_get_no_rows_keep_a_mode_each_and_their_whole_login_is_handed_over() {
     let f = Fixture::new();
@@ -1545,4 +1588,76 @@ fn antigravity_accounts_get_no_rows_keep_a_mode_each_and_their_whole_login_is_ha
     m.external_command("disconnect", None, None, None, true, false)
         .unwrap();
     assert!(m.external.config.antigravity.is_empty());
+}
+
+#[test]
+fn a_row_the_directory_gives_no_ids_for_waits_for_its_lease_before_a_rule_acts_on_it() {
+    use crate::automation::{Config, Order};
+    fn low(request: &crate::codex_api::Request) -> crate::codex_api::Response {
+        let mut response = codex_reading(request);
+        if let crate::codex_api::Request::Usage = request {
+            response.body["rate_limit"]["primary_window"]["used_percent"] = json!(99);
+        }
+        response
+    }
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let mut entry = codex_entry("nova");
+    entry.as_object_mut().unwrap().remove("identity");
+    let center = Center::new(vec![entry]);
+    connect(&mut m);
+    let nova = ext(&m, "ref-nova");
+    // Whose it is comes from the access leased for it.
+    assert_eq!(
+        row(&m, &nova).metadata.as_ref().unwrap().owner,
+        "codex:nova:workspace-nova"
+    );
+    mode(&mut m, &nova, "switch");
+    m.configure_strategy(
+        Config {
+            enabled: crate::automation::Enabled::both(true),
+            accounts: vec![rule(&nova, Order::ResetFirst, 5)],
+        },
+        true,
+    )
+    .unwrap();
+    m.reset_transport = Some(|_, request| Ok(low(request)));
+    let read_low = |m: &mut Accounts| {
+        m.quota.transport = Some(|_, request| Ok(low(request)));
+        m.quota_tick();
+        m.quota.stop(now());
+    };
+    read_low(&mut m);
+    assert!(m.quota.automation_observation(&nova, now()).is_some());
+    // The center renews the login: the lease held is dropped, and the owner with it, while the
+    // reading at the line is still fresh.
+    center.accounts.borrow_mut()[0]["credential_version"] = json!(2);
+    center
+        .leases
+        .borrow_mut()
+        .insert("ref-nova".into(), codex_lease("nova", 2));
+    m.external_command("sync", None, None, None, false, false)
+        .unwrap();
+    m.external_tick();
+    assert!(row(&m, &nova).metadata.is_none());
+    m.automation_tick();
+    assert!(m.reset_job.is_none() && m.db.reset_attempts.is_empty());
+    assert_eq!(
+        m.automation.account_messages[&nova],
+        "等待有效认证，尚未发起额度操作"
+    );
+    // The next lease brings the owner back, and the rule spends the card.
+    m.external.tried.clear(); // the wait between asks has passed
+    m.external_tick();
+    m.external_tick();
+    assert!(row(&m, &nova).metadata.is_some());
+    read_low(&mut m);
+    m.automation.next_check = 0;
+    m.automation_tick();
+    assert!(m.reset_job.is_some());
+    m.finish_reset();
+    assert_eq!(
+        m.db.reset_attempts[0].outcome,
+        crate::resets::Outcome::Reset
+    );
 }

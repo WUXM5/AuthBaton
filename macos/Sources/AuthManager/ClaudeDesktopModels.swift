@@ -41,20 +41,14 @@ struct ClaudeDesktopStatus: Decodable, Equatable, Sendable {
         var extensionDir: String? = nil
         let connected: Bool
         let claudeExtInstalled: Bool
-        var claudeExtEnabled: Bool = false
         var claudeExtVersion: String? = nil
-        var claudeExtMayDisable: Bool = false
         // off, not_installed, waiting_extension, syncing, awaiting_login, synced, mismatch, missing_session, error
         let state: String
         let message: String
         var busy: Bool = false
         var chromeEmail: String? = nil
-        var chromeHandle: String? = nil
-        var desktopMatches: Bool = false
         var desktopSaved: Bool = false
-        var oauthArmedUntil: Double? = nil
         var savedAccounts: [SavedAccount] = []
-        var lastSyncAt: Double? = nil
         var lastError: String? = nil
 
         var isInstalled: Bool { installState == "installed" || installState == "needs_update" }
@@ -62,18 +56,12 @@ struct ClaudeDesktopStatus: Decodable, Equatable, Sendable {
         struct SavedAccount: Decodable, Equatable, Sendable, Identifiable {
             let handle: String
             let email: String
-            var orgs: [Org] = []
             var cookieCount: Int = 0
-            let savedAt: Double
             let updatedAt: Double
             let inChrome: Bool
             let inDesktop: Bool
 
             var id: String { handle }
-
-            struct Org: Decodable, Equatable, Sendable {
-                let name: String
-            }
         }
     }
 
@@ -85,11 +73,9 @@ struct ClaudeDesktopStatus: Decodable, Equatable, Sendable {
         let state: String
         let message: String
         var activeLabel: String? = nil
-        var sameTeam: Bool? = nil
         var busy: Bool = false
         var lastError: String? = nil
         var relayedCount: Int = 0
-        var lastSwitchAt: Double? = nil
 
         var isInstalled: Bool { installState == "installed" || installState == "needs_update" }
         // On, with a newer plugin in AuthBaton than the one installed; updating asks for the admin password (12-02).

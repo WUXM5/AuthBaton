@@ -23,12 +23,15 @@ fn organization(account: &Account) -> Option<&str> {
     owner.splitn(3, ':').nth(2).filter(|org| !org.is_empty())
 }
 
+/// The ids of `a` that `b` has too, in `a`'s order.
+fn common(a: &[String], b: &[String]) -> Vec<String> {
+    a.iter().filter(|id| b.contains(id)).cloned().collect()
+}
+
 impl Accounts {
-    /// One tool's participating rules, in the person's order.
-    fn tool_rules(&self, provider: &str) -> Vec<&Rule> {
-        self.db
-            .automation
-            .config
+    /// One tool's participating rules in `config`, in the person's order.
+    fn tool_rules<'a>(&self, config: &'a Config, provider: &str) -> Vec<&'a Rule> {
+        config
             .accounts
             .iter()
             .filter(|r| {
@@ -65,7 +68,7 @@ impl Accounts {
             .collect();
         let paces = auto_order::paces(&self.db.automation.rates, &ids, time / 86400);
         let inputs: Vec<Input> = self
-            .tool_rules(provider)
+            .tool_rules(&self.db.automation.config, provider)
             .into_iter()
             .filter_map(|rule| {
                 let account = self.db.accounts.iter().find(|a| a.id == rule.id)?;
@@ -94,7 +97,7 @@ impl Accounts {
                 .map(|s| s.id)
                 .collect()
         } else {
-            self.tool_rules(provider)
+            self.tool_rules(&self.db.automation.config, provider)
                 .into_iter()
                 .map(|r| r.id.clone())
                 .collect()
@@ -118,25 +121,13 @@ impl Accounts {
     /// A changed order of one tool's participating accounts: the person dragged the queue.
     pub(super) fn order_moved(&self, old: &Config, new: &Config, provider: &str) -> bool {
         let ids = |config: &Config| -> Vec<String> {
-            config
-                .accounts
-                .iter()
-                .filter(|r| {
-                    r.participate
-                        && self
-                            .db
-                            .accounts
-                            .iter()
-                            .any(|a| a.id == r.id && a.provider == provider)
-                })
+            self.tool_rules(config, provider)
+                .into_iter()
                 .map(|r| r.id.clone())
                 .collect()
         };
         let (old, new) = (ids(old), ids(new));
-        let kept = |a: &[String], b: &[String]| -> Vec<String> {
-            a.iter().filter(|id| b.contains(id)).cloned().collect()
-        };
-        kept(&old, &new) != kept(&new, &old)
+        common(&old, &new) != common(&new, &old)
     }
     /// The person's own order holds for 10 hours after they dragged a tool's queue or switched it.
     pub(super) fn hold(&mut self, provider: &str) {
@@ -226,13 +217,7 @@ impl Accounts {
     /// every few seconds how each queue's order moved.
     pub(super) fn order_tick(&mut self) {
         let time = now();
-        let signed_in = |provider: &str| {
-            self.db
-                .accounts
-                .iter()
-                .find(|a| a.provider == provider && a.native)
-                .map(|a| a.id.clone())
-        };
+        let signed_in = |provider: &str| self.signed_in(provider).map(|a| a.id.clone());
         let current = auto_order::Tools {
             codex: signed_in("codex"),
             claude: signed_in("claude"),
@@ -307,9 +292,6 @@ impl Accounts {
                 continue;
             }
             // Positions among the accounts in both orders, so one joining or leaving moves no one.
-            let common = |a: &[String], b: &[String]| -> Vec<String> {
-                a.iter().filter(|id| b.contains(id)).cloned().collect()
-            };
             let (old, new) = (common(&before, &placed), common(&placed, &before));
             for (i, id) in new.iter().enumerate() {
                 let j = old.iter().position(|o| o == id).unwrap();
@@ -452,15 +434,8 @@ impl Accounts {
             return None;
         }
         let time = now();
-        let current = self
-            .db
-            .accounts
-            .iter()
-            .find(|a| a.provider == provider && a.native)?;
-        let rule = config
-            .accounts
-            .iter()
-            .find(|r| r.id == current.id && r.participate)?;
+        let current = self.signed_in(provider)?;
+        let rule = self.rule(&current.id).filter(|r| r.participate)?;
         // An account set to only reset is never switched away from, and one that needs signing in
         // again is left to the person.
         if rule.order == Order::ResetOnly
@@ -483,13 +458,7 @@ impl Accounts {
         // pause): an account ahead whose Fable week is at its line is no place to go back to, the
         // next Fable request would move the login away again.
         let fable = self.fable_lately(current);
-        let floor = |id: &str| {
-            config
-                .accounts
-                .iter()
-                .find(|r| r.id == id)
-                .map_or(0.0, |r| f64::from(r.below))
-        };
+        let floor = |id: &str| self.rule(id).map_or(0.0, |r| f64::from(r.below));
         // The first account ahead that can take the login now; one waiting for its five hours to
         // refill is shown until then, when nothing ahead can.
         let mut refilling = None;
@@ -624,13 +593,7 @@ impl Accounts {
             self.automation
                 .back_after
                 .insert(provider.into(), now() + 120);
-            let Some(current) = self
-                .db
-                .accounts
-                .iter()
-                .find(|a| a.provider == provider && a.native)
-                .map(|a| a.id.clone())
-            else {
+            let Some(current) = self.signed_in(provider).map(|a| a.id.clone()) else {
                 continue;
             };
             let result = if provider == "claude" {
@@ -679,12 +642,7 @@ impl Accounts {
         } else {
             self.relay_order(provider)
         };
-        let current = self
-            .db
-            .accounts
-            .iter()
-            .find(|a| a.provider == provider && a.native)
-            .map(|a| a.id.as_str());
+        let current = self.signed_in(provider).map(|a| a.id.as_str());
         let accounts: Vec<Value> = order
             .iter()
             .enumerate()

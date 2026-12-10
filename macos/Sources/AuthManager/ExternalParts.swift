@@ -604,10 +604,7 @@ struct ExternalRow: View {
                             .help("用 1 张重置卡" + (dates.first.map { "；最早 \(When.day($0))到期" } ?? ""))
                     }
                     let full = (directory.strategy?.config.accounts.count ?? 0) >= RelayRules.limit
-                    Button("加入接力") {
-                        service.clearAccountError()
-                        Task { await RelayRules.save(directory.relayConfig(account.id, participate: true), service) }
-                    }
+                    Button("加入接力") { RelayRules.join(account.id, directory, service) }
                     .buttonStyle(.pill(.secondary))
                     .disabled(locked || full || directory.strategy == nil)
                     .help(full ? "接力最多 \(RelayRules.limit) 个账号；先移除不用的账号" : "加入后排在队列最后")
@@ -679,13 +676,7 @@ struct ExternalMenuItems: View {
             Task { if ag { await service.antigravity("refresh", account: account.id) } else { await service.checkQuota(id: account.id) } }
         }
         .disabled(querying || external.blocked || !held)
-        if external.allowsSwitch, held {
-            let joined = directory.rule(for: account.id)?.participate == true
-            Button(joined ? "移出自动接力" : "加入自动接力") {
-                if let config = directory.relayConfig(account.id, participate: !joined) { Task { await RelayRules.save(config, service) } }
-            }
-            .disabled(directory.strategy == nil)
-        }
+        if external.allowsSwitch, held { relayMembershipItem(account.id, directory, service) }
         Button("执行记录") { open(.history(account.id)) }
         Divider()
         Button("去来源网页 ↗") { ExternalLink.open(external.manageUrl ?? directory.source(of: account)?.manageUrl) }

@@ -20,7 +20,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const VAULT: &str = "io.github.wuxm5.authbaton.vault";
 const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 const BINARY: &str = "Antigravity.app/Contents/Resources/bin/language_server";
 /// Where the language server sends its requests; the proxy is resolved for it.
@@ -105,7 +104,7 @@ impl System for Mac {
         self.platform.vault_write(key, value)
     }
     fn vault_delete(&self, key: &str) -> Result<()> {
-        self.platform.delete_key(VAULT, key)
+        self.platform.vault_delete(key)
     }
     fn installed(&self) -> bool {
         self.binary().is_some()

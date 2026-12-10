@@ -1,5 +1,6 @@
 //! Derived from cc-switch `src-tauri/src/proxy/usage/parser.rs` (4.0.50, MIT): the token counts
-//! session logs fill in. The proxy-response parsers that follow upstream are left out.
+//! session logs fill in. The proxy-response parsers that follow upstream are left out, with the
+//! helpers only they called.
 //! Response Parser - 从 API 响应中提取 token 使用量
 //!
 //! 支持多种 API 格式：
@@ -10,36 +11,6 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-fn openai_cache_read_tokens(usage: &Value) -> u32 {
-    // 每环要求「存在且非 0」：显式 0 按未上报处理，链继续向后找（#8041：
-    // 部分中转把靠前字段硬编码为桩 0，真值只在低顺位字段）。官方端点同值
-    // 非 0 不受影响；真 0 命中时各候选同为 0/缺失，结果不变。
-    fn provided_nonzero(value: Option<&Value>) -> Option<&Value> {
-        value.filter(|value| value.as_u64().is_some_and(|tokens| tokens > 0))
-    }
-    provided_nonzero(usage.get("cache_read_input_tokens"))
-        .or_else(|| provided_nonzero(usage.pointer("/input_tokens_details/cached_tokens")))
-        .or_else(|| provided_nonzero(usage.pointer("/prompt_tokens_details/cached_tokens")))
-        // DeepSeek Chat 的文档化缓存命中字段，末位兜底：官方端点目前把同值
-        // 镜像进未文档化的 prompt_tokens_details.cached_tokens（上面标准字段
-        // 非 0 时已命中），仅当上游只发文档字段、不发镜像时本兜底生效（如部分
-        // 中转），并防御未文档化镜像将来消失。prompt_tokens 本身已含命中+未命中
-        // （miss 见 prompt_cache_miss_tokens，仅作参考、无需在此扣减），
-        // 故命中数直接作 cache_read 即可。
-        .or_else(|| provided_nonzero(usage.get("prompt_cache_hit_tokens")))
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as u32
-}
-
-fn openai_cache_write_tokens(usage: &Value) -> u32 {
-    usage
-        .get("cache_creation_input_tokens")
-        .or_else(|| usage.pointer("/input_tokens_details/cache_write_tokens"))
-        .or_else(|| usage.pointer("/prompt_tokens_details/cache_write_tokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as u32
-}
 
 /// Claude usage 中按 1 小时 TTL 写入的缓存 token（`cache_creation_input_tokens` 的子集）
 pub(crate) fn claude_cache_creation_1h_tokens(usage: &Value) -> u32 {
@@ -60,25 +31,6 @@ pub fn dedup_scope_for_app<'a>(
     provider_id: &'a str,
 ) -> Option<(&'a str, &'a str)> {
     (!matches!(app_type, "claude" | "claude-desktop")).then_some((app_type, provider_id))
-}
-
-fn response_id(body: &Value, field: &str) -> Option<String> {
-    body.get(field)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-}
-
-/// 读取 Gemini usageMetadata 的 token 计数字段。
-///
-/// Generative Language API 序列化为 JSON 数字，而 Vertex AI 遵循 protobuf 的
-/// int64→JSON string 映射返回字符串；两种形状都要认，否则 Vertex 形状的
-/// usage 会被整体丢弃。
-fn gemini_token_count(value: &Value) -> Option<u32> {
-    value
-        .as_u64()
-        .or_else(|| value.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
-        .map(|n| n as u32)
 }
 
 /// Token 使用量统计

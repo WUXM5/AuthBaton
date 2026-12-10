@@ -21,6 +21,18 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.47.5", month: 12, day: 11, items: [
+            .init(title: "一轮见底不会多用一张重置卡",
+                  detail: "「先重置」的账号用过卡还是见底，接着换号又没换成时，以前过一分钟可能再用一张。现在同一轮见底最多用一张。"),
+            .init(title: "Antigravity 重新登录后，新登录不会再丢",
+                  detail: "给桌面正在用的号重新登录，以前新登录可能在下次换号或重启后被旧的盖回去，又要重新登录。现在新登录会同时交给桌面。"),
+            .init(title: "云端同步、转换时，本机账号照常续期",
+                  detail: "以前这时候恰好该检查的账号会被标成「需处理」，之后不再自动检查和续期，要手动点一次检查才恢复。"),
+            .init(title: "切 Wi-Fi 超时不再删掉记住的密码",
+                  detail: "以前加入 Wi-Fi 超时也会提示「密码不对」并删掉记住的密码。现在只有密码真的被拒才删。"),
+            .init(title: "还修了二十多处小问题",
+                  detail: "比如「队列里都见底了」只在真的都见底时出现；改完见底线紧接着改别的规则，后改的不会被改回去；12 小时制下执行记录的时间不再读错。"),
+        ]),
         ReleaseNote(version: "0.47.4", month: 12, day: 10, items: [
             .init(title: "登录续期时，桌面 Code 的对话不再中断",
                   detail: "以前账号的登录刚续期的那一两秒里，Claude 桌面的 Code 对话可能报「OAuth access token has been revoked」然后停下。现在会等新登录到了再接着发；开着自动接力时，实在等不到就换同 Team 的下一个号。"),

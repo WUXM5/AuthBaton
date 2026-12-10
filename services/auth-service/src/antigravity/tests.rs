@@ -8,6 +8,8 @@ const DESKTOP: u16 = 1;
 #[derive(Default)]
 struct Fake {
     keychain: Mutex<Option<Vec<u8>>>,
+    /// The keychain cannot be read.
+    keychain_down: AtomicBool,
     vault: Mutex<HashMap<String, Value>>,
     desktop: AtomicBool,
     agy: AtomicBool,
@@ -23,6 +25,11 @@ struct Fake {
     login_as: Mutex<Option<Value>>,
     cancelled: AtomicBool,
     claim_failures: Mutex<u32>,
+    /// Where the service keeps its files, to note what they say when a reset claim arrives.
+    watch_disk: Mutex<Option<PathBuf>>,
+    disk_at_claim: Mutex<Option<store::State>>,
+    /// No private server starts.
+    isolate_down: AtomicBool,
 }
 
 struct FakeSystem(Arc<Fake>);
@@ -121,6 +128,9 @@ impl Fake {
                     .ok_or("Antigravity 语言服务报错")
             }
             "ClaimBankedQuotaReset" => {
+                if let Some(root) = &*self.watch_disk.lock().unwrap() {
+                    *self.disk_at_claim.lock().unwrap() = store::load(root).ok();
+                }
                 let mut failures = self.claim_failures.lock().unwrap();
                 if *failures > 0 {
                     *failures -= 1;
@@ -187,6 +197,9 @@ impl Fake {
 
 impl System for FakeSystem {
     fn read_login(&self) -> Result<Option<Vec<u8>>> {
+        if self.0.keychain_down.load(Ordering::Acquire) {
+            return Err("keychain unavailable");
+        }
         Ok(self.0.keychain.lock().unwrap().clone())
     }
     fn write_login(&self, raw: &[u8]) -> Result<()> {
@@ -228,6 +241,9 @@ impl System for FakeSystem {
         self.0.call(at.port, method, body)
     }
     fn isolate(&self, credential: Option<&Value>) -> Result<Box<dyn Isolated>> {
+        if self.0.isolate_down.load(Ordering::Acquire) {
+            return Err("无法启动 Antigravity 语言服务");
+        }
         let port = 100 + self.0.next_port.fetch_add(1, Ordering::AcqRel);
         self.0
             .files
@@ -372,6 +388,11 @@ impl Lab {
     }
     fn snapshot(&self, now: u64) -> Value {
         self.runtime.snapshot(now)
+    }
+    /// The service starts again over the same files and the same Antigravity.
+    fn restart(&mut self) {
+        self.runtime.stop();
+        self.runtime = Runtime::with(&self.root, Box::new(FakeSystem(self.fake.clone())));
     }
     fn id(&self, email: &str) -> String {
         self.snapshot(NOW)["accounts"]
@@ -612,6 +633,79 @@ fn an_account_google_refuses_needs_signing_in_again_and_cannot_be_switched_to() 
 }
 
 #[test]
+fn signing_in_again_as_the_desktop_s_account_gives_the_desktop_the_new_sign_in() {
+    let mut lab = Lab::new();
+    let (nova, orbit) = lab.two_accounts();
+    let in_keychain = |lab: &Lab| {
+        let raw = lab.fake.keychain.lock().unwrap().clone()?;
+        let held = login::decode(&raw).ok()?;
+        login::refresh_token(&held).map(str::to_string)
+    };
+    // The desktop is signed in with nova ("1//nova"); the person signs nova in again. While agy
+    // runs the desktop's copy cannot be replaced, so the new sign-in is not taken either.
+    *lab.fake.login_as.lock().unwrap() = Some(credential("nova@example.com", "1//nova-2"));
+    lab.fake.agy.store(true, Ordering::Release);
+    lab.command("login", None, false).unwrap();
+    lab.settle(NOW + 1);
+    let snapshot = lab.snapshot(NOW + 1);
+    assert_eq!(snapshot["operation"]["ok"], false);
+    assert_eq!(snapshot["operation"]["message"], AGY_SIGN_IN);
+    assert_eq!(refresh_in_vault(&lab, &nova).as_deref(), Some("1//nova"));
+    assert_eq!(in_keychain(&lab).as_deref(), Some("1//nova"));
+    lab.fake.agy.store(false, Ordering::Release);
+    let told = lab.fake.methods(Some(DESKTOP), "HasAuthToken").len();
+    lab.command("login", None, false).unwrap();
+    lab.settle(NOW + 2);
+    assert_eq!(lab.snapshot(NOW + 2)["operation"]["ok"], true);
+    assert_eq!(refresh_in_vault(&lab, &nova).as_deref(), Some("1//nova-2"));
+    assert_eq!(in_keychain(&lab).as_deref(), Some("1//nova-2"));
+    assert_eq!(
+        lab.fake.methods(Some(DESKTOP), "HasAuthToken").len(),
+        told + 1,
+        "the desktop is told"
+    );
+    // Nothing puts the old sign-in back: a start, 换上 the same account, a switch away.
+    lab.restart();
+    lab.settle(NOW + 3);
+    assert_eq!(refresh_in_vault(&lab, &nova).as_deref(), Some("1//nova-2"));
+    lab.command("switch", Some(&nova), true).unwrap();
+    lab.settle(NOW + 4);
+    assert_eq!(refresh_in_vault(&lab, &nova).as_deref(), Some("1//nova-2"));
+    lab.command("switch", Some(&orbit), true).unwrap();
+    lab.settle(NOW + 5);
+    assert_eq!(refresh_in_vault(&lab, &nova).as_deref(), Some("1//nova-2"));
+    assert_eq!(in_keychain(&lab).as_deref(), Some("1//orbit"));
+    // A sign-in for an account the desktop does not hold goes to the Vault alone, as does any
+    // while the desktop is signed out.
+    *lab.fake.login_as.lock().unwrap() = Some(credential("nova@example.com", "1//nova-3"));
+    lab.command("login", None, false).unwrap();
+    lab.settle(NOW + 6);
+    assert_eq!(refresh_in_vault(&lab, &nova).as_deref(), Some("1//nova-3"));
+    assert_eq!(in_keychain(&lab).as_deref(), Some("1//orbit"));
+    *lab.fake.keychain.lock().unwrap() = None;
+    *lab.fake.login_as.lock().unwrap() = Some(credential("orbit@example.com", "1//orbit-2"));
+    lab.command("login", None, false).unwrap();
+    lab.settle(NOW + 7);
+    assert_eq!(
+        refresh_in_vault(&lab, &orbit).as_deref(),
+        Some("1//orbit-2")
+    );
+    assert_eq!(in_keychain(&lab), None);
+}
+
+#[test]
+fn a_sign_in_is_saved_while_the_keychain_cannot_be_read() {
+    let mut lab = Lab::new();
+    let (nova, _) = lab.two_accounts();
+    lab.fake.keychain_down.store(true, Ordering::Release);
+    *lab.fake.login_as.lock().unwrap() = Some(credential("nova@example.com", "1//nova-2"));
+    lab.command("login", None, false).unwrap();
+    lab.settle(NOW + 1);
+    assert_eq!(lab.snapshot(NOW + 1)["operation"]["ok"], true);
+    assert_eq!(refresh_in_vault(&lab, &nova).as_deref(), Some("1//nova-2"));
+}
+
+#[test]
 fn the_relay_switches_away_when_gemini_reaches_its_line() {
     let mut lab = Lab::new();
     let (nova, orbit) = lab.two_accounts();
@@ -644,6 +738,56 @@ fn the_relay_switches_away_when_gemini_reaches_its_line() {
         .unwrap()
         .clone();
     assert_eq!(row["latch"], "switched");
+}
+
+/// The relay's `depleted`: the relay would switch from the signed-in account now and has nowhere to,
+/// each other account being at its line. Not when one of them cannot be told, or needs signing in,
+/// or no switch would happen anyway.
+#[test]
+fn depleted_says_every_other_account_in_the_queue_is_at_its_line() {
+    let mut lab = Lab::new();
+    let (nova, orbit) = lab.two_accounts();
+    lab.rule(&nova, true, Order::SwitchFirst, 5);
+    lab.rule(&orbit, true, Order::SwitchFirst, 5);
+    lab.relay(true);
+    let relay = |lab: &Lab, now: u64| lab.snapshot(now)["relay"].clone();
+    let depleted = |lab: &Lab, now: u64| relay(lab, now)["depleted"].clone();
+    lab.command("refresh", None, false).unwrap();
+    lab.settle(NOW + 1);
+    assert_eq!(relay(&lab, NOW + 1)["next"], orbit);
+    assert_eq!(depleted(&lab, NOW + 1), false);
+    // orbit's Gemini goes down to its line: nova has nowhere to go.
+    let five = Some("2026-12-07T16:00:00Z");
+    lab.set_quota("orbit@example.com", quota(0.9, five, 0.04, json!([])));
+    lab.command("refresh", None, false).unwrap();
+    lab.settle(NOW + 60);
+    assert_eq!(relay(&lab, NOW + 60)["next"], Value::Null);
+    assert_eq!(depleted(&lab, NOW + 60), true);
+    // A reading too old to pick a target is too old to say so.
+    assert_eq!(depleted(&lab, NOW + 60 + relay::FRESH + 1), false);
+    // No switch would happen: agy runs, the relay is off, nova is only ever reset.
+    lab.fake.agy.store(true, Ordering::Release);
+    lab.settle(NOW + 80);
+    assert_eq!(depleted(&lab, NOW + 80), false);
+    lab.fake.agy.store(false, Ordering::Release);
+    lab.settle(NOW + 100);
+    assert_eq!(depleted(&lab, NOW + 100), true);
+    lab.relay(false);
+    assert_eq!(depleted(&lab, NOW + 100), false);
+    lab.relay(true);
+    lab.rule(&nova, true, Order::ResetOnly, 5);
+    assert_eq!(depleted(&lab, NOW + 100), false);
+    lab.rule(&nova, true, Order::SwitchFirst, 5);
+    assert_eq!(depleted(&lab, NOW + 100), true);
+    // An account that needs signing in is not one to switch to: nobody is left to ask.
+    lab.fake
+        .expired
+        .lock()
+        .unwrap()
+        .insert("orbit@example.com".into());
+    lab.command("refresh", Some(&orbit), false).unwrap();
+    lab.settle(NOW + 101);
+    assert_eq!(depleted(&lab, NOW + 101), false);
 }
 
 #[test]
@@ -729,6 +873,107 @@ fn the_relay_uses_a_card_first_once_and_with_one_request_id_across_retries() {
     assert_eq!(row["latch"], Value::Null);
     assert_eq!(row["quota"]["groups"][0]["windows"][0]["remaining"], 100.0);
     assert_eq!(snapshot["records"][0]["kind"], "reset");
+}
+
+/// nova, alone in the relay and only ever reset, at its line with one card.
+fn low_with_a_card(lab: &mut Lab) -> String {
+    let (nova, _) = lab.two_accounts();
+    lab.rule(&nova, true, Order::ResetOnly, 5);
+    lab.relay(true);
+    let card = json!([{"resetId":"r-1","displayLabel":"Weekly reset","remainingCount":1,"claimable":true}]);
+    lab.set_quota(
+        "nova@example.com",
+        quota(0.02, Some("2026-12-07T16:00:00Z"), 0.5, card),
+    );
+    nova
+}
+
+fn latch(lab: &Lab, id: &str, now: u64) -> Value {
+    let snapshot = lab.snapshot(now);
+    let accounts = snapshot["accounts"].as_array().unwrap();
+    accounts.iter().find(|a| a["id"] == id).unwrap()["latch"].clone()
+}
+
+#[test]
+fn a_reset_that_never_went_out_spends_nothing_and_is_asked_for_again() {
+    let mut lab = Lab::new();
+    let nova = low_with_a_card(&mut lab);
+    // No private server starts: the request cannot go out.
+    lab.fake.isolate_down.store(true, Ordering::Release);
+    lab.command("refresh", Some(&nova), false).unwrap();
+    let mut at = NOW + 60;
+    lab.settle(at);
+    assert!(lab.fake.methods(None, "ClaimBankedQuotaReset").is_empty());
+    assert_eq!(latch(&lab, &nova, at), Value::Null, "the card is not spent");
+    assert!(
+        store::load(&lab.root).unwrap().claims.is_empty(),
+        "no outcome to wait for"
+    );
+    // However often that happens, the card is used once the request can go out.
+    for _ in 0..CLAIM_ATTEMPTS {
+        at += QUOTA_RETRY;
+        lab.settle(at);
+    }
+    assert!(lab.fake.methods(None, "ClaimBankedQuotaReset").is_empty());
+    lab.fake.isolate_down.store(false, Ordering::Release);
+    at += QUOTA_RETRY;
+    lab.settle(at);
+    assert_eq!(lab.fake.methods(None, "ClaimBankedQuotaReset").len(), 1);
+    assert_eq!(latch(&lab, &nova, at), Value::Null, "back above the line");
+}
+
+#[test]
+fn a_reset_whose_outcome_stays_unknown_is_the_episode_s_one() {
+    let mut lab = Lab::new();
+    let nova = low_with_a_card(&mut lab);
+    *lab.fake.claim_failures.lock().unwrap() = u32::from(CLAIM_ATTEMPTS);
+    lab.command("refresh", Some(&nova), false).unwrap();
+    let mut at = NOW + 60;
+    lab.settle(at);
+    for _ in 0..CLAIM_ATTEMPTS + 1 {
+        at += QUOTA_RETRY;
+        lab.settle(at);
+    }
+    // Sent with one request ID until given up; it may have gone through, so no other card follows.
+    let sends = lab.fake.methods(None, "ClaimBankedQuotaReset");
+    assert_eq!(sends.len(), usize::from(CLAIM_ATTEMPTS));
+    assert!(
+        sends
+            .iter()
+            .all(|s| s["requestId"] == sends[0]["requestId"])
+    );
+    assert!(store::load(&lab.root).unwrap().claims.is_empty());
+    assert_eq!(latch(&lab, &nova, at), "reset");
+}
+
+#[test]
+fn a_retry_that_cannot_go_out_leaves_a_reset_that_did_as_the_episode_s_one() {
+    let mut lab = Lab::new();
+    let nova = low_with_a_card(&mut lab);
+    *lab.fake.claim_failures.lock().unwrap() = 1;
+    *lab.fake.watch_disk.lock().unwrap() = Some(lab.root.clone());
+    lab.command("refresh", Some(&nova), false).unwrap();
+    let mut at = NOW + 60;
+    lab.settle(at);
+    assert_eq!(lab.fake.methods(None, "ClaimBankedQuotaReset").len(), 1);
+    // It went out and may have gone through, and the service was killed there: its files are as
+    // they were when the request left. Asked again under the same ID only after the restart, and
+    // given up on when no retry can go out.
+    lab.fake.isolate_down.store(true, Ordering::Release);
+    lab.runtime.stop();
+    let sent = lab.fake.disk_at_claim.lock().unwrap().take().unwrap();
+    store::save(&lab.root, &sent).unwrap();
+    lab.restart();
+    for _ in 0..CLAIM_ATTEMPTS {
+        at += QUOTA_RETRY;
+        lab.settle(at);
+        assert_eq!(latch(&lab, &nova, at), "reset");
+    }
+    assert!(store::load(&lab.root).unwrap().claims.is_empty());
+    lab.fake.isolate_down.store(false, Ordering::Release);
+    at += QUOTA_RETRY;
+    lab.settle(at);
+    assert_eq!(lab.fake.methods(None, "ClaimBankedQuotaReset").len(), 1);
 }
 
 #[test]
@@ -1293,6 +1538,43 @@ fn removing_from_the_centre_removes_it_on_every_mac_and_signs_the_desktop_out() 
 }
 
 #[test]
+fn a_read_begun_before_the_cloud_had_an_account_does_not_remove_it() {
+    let shelf = centre();
+    let mut a = Lab::new();
+    let (_, orbit) = a.two_accounts();
+    read(&a, &shelf, NOW);
+    a.settle(NOW);
+    // The job that sends orbit up began five seconds ago; the centre answers now.
+    let begun = crate::status::now() - 5;
+    a.command("cloud_put", Some(&orbit), true).unwrap();
+    a.settle(begun);
+    assert_eq!(calls(&shelf), ["sync.put"]);
+    // A directory read that began after the job and reached the centre before it: no orbit there yet.
+    a.runtime.set_cloud(
+        Some(cloud::Link {
+            api: api(&shelf),
+            rows: vec![],
+            checked_at: begun + 1,
+        }),
+        begun + 1,
+    );
+    a.settle(begun + 40);
+    let snapshot = a.snapshot(begun + 40);
+    let card = snapshot["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == orbit)
+        .expect("orbit is still here");
+    assert_eq!(card["cloud"]["origin"], "this");
+    // A read that began once the centre had it and does not list it: removed on another Mac.
+    shelf.lock().unwrap().entries.clear();
+    read(&a, &shelf, crate::status::now() + 1);
+    a.settle(begun + 80);
+    assert!(refresh_in_vault(&a, &orbit).is_none());
+}
+
+#[test]
 fn a_mac_that_has_the_account_already_is_linked_and_unpairing_keeps_every_sign_in() {
     let shelf = centre();
     let mut a = Lab::new();
@@ -1598,6 +1880,51 @@ fn switching_down_to_cards_takes_the_desktop_off_and_out_of_the_relay() {
         Some("1//vega"),
         "kept for its cards"
     );
+}
+
+#[test]
+fn a_newer_sign_in_at_the_source_waits_while_the_desktop_holds_the_account() {
+    let mut lab = Lab::new();
+    let (_, orbit) = lab.two_accounts();
+    let shelf = source();
+    shelf.lock().unwrap().logins.insert(
+        "r1".into(),
+        ("vega@example.com".into(), 1, "1//vega".into()),
+    );
+    lab.set_quota(
+        "vega@example.com",
+        quota(0.5, Some("2026-12-07T16:00:00Z"), 0.5, json!([])),
+    );
+    lend(
+        &lab,
+        &shelf,
+        vec![entry("r1", "vega@example.com", "switch", 1)],
+    );
+    lab.settle(NOW);
+    let vega = lab.id("vega@example.com");
+    lab.command("switch", Some(&vega), true).unwrap();
+    lab.settle(NOW + 20);
+    assert_eq!(lab.fake.signed_in().as_deref(), Some("vega@example.com"));
+    // The source signs vega in again. The desktop holds the copy from before: taken now, the new
+    // one would be replaced by that copy at the next switch.
+    shelf.lock().unwrap().logins.insert(
+        "r1".into(),
+        ("vega@example.com".into(), 2, "1//vega-2".into()),
+    );
+    lend(
+        &lab,
+        &shelf,
+        vec![entry("r1", "vega@example.com", "switch", 2)],
+    );
+    lab.settle(NOW + 40);
+    assert_eq!(shelf.lock().unwrap().asked.len(), 1, "not asked for yet");
+    assert_eq!(refresh_in_vault(&lab, &vega).as_deref(), Some("1//vega"));
+    // Once the desktop moved on it is taken, and stays.
+    lab.command("switch", Some(&orbit), true).unwrap();
+    lab.settle(NOW + 60);
+    lab.settle(NOW + 80);
+    assert_eq!(shelf.lock().unwrap().asked.len(), 2);
+    assert_eq!(refresh_in_vault(&lab, &vega).as_deref(), Some("1//vega-2"));
 }
 
 #[test]

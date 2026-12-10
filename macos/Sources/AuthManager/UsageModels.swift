@@ -8,10 +8,6 @@ import SwiftUI
 struct UsageSummary: Decodable, Equatable, Sendable {
     let totalRequests: Int
     let totalCost: String
-    let totalInputTokens: Int
-    let totalOutputTokens: Int
-    let totalCacheCreationTokens: Int
-    let totalCacheReadTokens: Int
     // Input, output and both cache counts: what the model processed.
     let realTotalTokens: Int
     let cacheHitRate: Double
@@ -96,7 +92,6 @@ struct UsageLogPage: Decodable, Equatable, Sendable {
     let data: [UsageLog]
     let total: Int
     let page: Int
-    let pageSize: Int
 }
 
 // One model's price, US dollars per million tokens.
@@ -120,13 +115,10 @@ struct UsagePricing: Decodable, Equatable, Sendable {
 struct UsageServiceStatus: Decodable, Equatable, Sendable {
     struct Run: Decodable, Equatable, Sendable {
         let at: Double
-        let ok: Bool
-        let error: String?
     }
     let available: Bool
     let running: Bool
     let last: Run?
-    let prices: Run?
 }
 
 // What the page asks `usage-service query`; the keys are the binary's.
@@ -515,8 +507,10 @@ final class UsageStore: ObservableObject {
         return try JSONDecoder().decode(type, from: try await backend.query(request))
     }
 
-    // The dashboard for the current filters; a newer request wins over one still running.
-    func reload() {
+    // The dashboard for the current filters; a newer request wins over one still running. Other filters list
+    // other requests, from their first page. With the same filters (an import ended, a new day) the page of
+    // requests being read stays, and stays on screen until it has been read again.
+    func reload(sameFilters: Bool = false) {
         generation += 1
         let mine = generation
         var request = scope("dashboard")
@@ -525,8 +519,8 @@ final class UsageStore: ObservableObject {
             request.previousEnd = Int(to.timeIntervalSince1970)
         }
         loading = true
-        logs = nil
-        if logPage != 0 { logPage = 0 }
+        if !(sameFilters && tab == .logs) { logs = nil }
+        if !sameFilters, logPage != 0 { logPage = 0 }
         Task {
             do {
                 let result = try await decode(UsageDashboard.self, request)
@@ -548,7 +542,8 @@ final class UsageStore: ObservableObject {
         request.pageSize = Self.logPageSize
         let mine = generation
         Task {
-            guard let page = try? await decode(UsageLogPage.self, request), mine == generation else { return }
+            // Two pages asked for in a row can answer in either order: only the one being shown is kept.
+            guard let page = try? await decode(UsageLogPage.self, request), mine == generation, page.page == logPage else { return }
             logs = page
         }
     }
@@ -632,9 +627,9 @@ final class UsageStore: ObservableObject {
         day = today
         if changed || newDay {
             await refreshToday()
-            if pageVisible { reload() }
+            if pageVisible { reload(sameFilters: true) }
         } else if firstSeen && pageVisible && dashboard != nil && dashboard?.lastSync == nil {
-            reload()
+            reload(sameFilters: true)
         }
         // The import asked for has run (its start is after the ask), or there is no service to run it.
         if syncing, let asked = syncAsked,

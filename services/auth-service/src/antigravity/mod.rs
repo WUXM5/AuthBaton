@@ -68,6 +68,7 @@ const WARM_POLL: Duration = if cfg!(test) {
 const WARM_PROMPT: &str = "Reply with the single word: ready";
 const AGY: &str = "agy 正在运行：它会把旧登录写回去。先退出 agy 再换号";
 const AGY_LEAVE: &str = "agy 正在运行：它会把旧登录写回去。先退出 agy，再让桌面离开这个账号";
+const AGY_SIGN_IN: &str = "agy 正在运行：它会把旧登录写回去。先退出 agy，再重新登录这个账号";
 const EXTERNAL_ONLY_RESET: &str = "这个外部账号只能用重置卡；要换上，先把它改成「可换上本机」";
 const RECORDS_SHOWN: usize = 20;
 
@@ -621,7 +622,20 @@ impl Runtime {
         let queue = queue_ids(&state, &live, now);
         let next = current
             .as_deref()
-            .and_then(|id| relay::target(id, &candidates(&state, &live, &queue), now));
+            .map(|id| relay::next(id, &candidates(&state, &live, &queue), now));
+        // The relay would switch from this account now, and has nowhere to: each other one is at
+        // its line.
+        let depleted = next == Some(relay::Next::Depleted)
+            && state.relay.enabled
+            && look.is_some_and(|l| !l.agy)
+            && current
+                .as_deref()
+                .and_then(|id| state.account(id).ok())
+                .is_some_and(|a| a.rule.participate && a.rule.order.switches());
+        let next = match next {
+            Some(relay::Next::To(id)) => Some(id),
+            _ => None,
+        };
         let accounts: Vec<Value> = state
             .accounts
             .iter()
@@ -684,6 +698,7 @@ impl Runtime {
                 "hold_until": state.relay.hold_until.filter(|t| *t > now),
                 "queue": queue,
                 "next": next,
+                "depleted": depleted,
             },
             "operation": operation,
             "records": records,
@@ -869,8 +884,7 @@ fn plan(shared: &Shared, now: u64, habits: impl FnOnce() -> Habits) -> Option<Jo
         }
     }
     if state.relay.enabled && !look.agy && now >= live.relay_after {
-        if let Some(job) = relay_job(&mut state, live, &look, now) {
-            save(shared, &state, live);
+        if let Some(job) = relay_job(&state, live, &look, now) {
             return Some(job);
         }
         // 可用重置卡: only the person spends its cards.
@@ -1011,7 +1025,7 @@ fn candidates<'a>(state: &'a State, live: &'a Live, queue: &[String]) -> Vec<rel
         .collect()
 }
 
-fn relay_job(state: &mut State, live: &Live, look: &Look, now: u64) -> Option<Job> {
+fn relay_job(state: &State, live: &Live, look: &Look, now: u64) -> Option<Job> {
     let Signed::Known(id) = &look.signed else {
         return None;
     };
@@ -1031,14 +1045,11 @@ fn relay_job(state: &mut State, live: &Live, look: &Look, now: u64) -> Option<Jo
         )
     };
     match action {
-        Action::Reset(card) => {
-            state.account_mut(id).ok()?.latch = relay::latch_after(&Action::Reset(card.clone()));
-            Some(Job::Claim {
-                account: id.clone(),
-                reset: card,
-                trigger: "relay".into(),
-            })
-        }
+        Action::Reset(card) => Some(Job::Claim {
+            account: id.clone(),
+            reset: card,
+            trigger: "relay".into(),
+        }),
         Action::Switch(to) => Some(Job::Switch { to, by: By::Auto }),
         Action::None => None,
     }
@@ -1292,7 +1303,7 @@ fn run(shared: &Shared, job: Job, now: u64) {
         }
         Job::CloudSync => cloud::round(shared, now),
         Job::CloudPut(id) => {
-            let result = cloud::send_up(shared, &id, now);
+            let result = cloud::send_up(shared, &id);
             finish(shared, "cloud_put", Some(&id), result, now);
         }
         Job::CloudRemove(id) => {
@@ -1670,14 +1681,8 @@ fn upsert(shared: &Shared, email: &str, credential: &Value, now: u64) -> Result<
         state.accounts.push(Account {
             id: id.clone(),
             email: email.into(),
-            name: None,
             added_at: now,
-            rule: store::Rule::default(),
-            warmup: store::Warmup::default(),
-            needs_login: false,
-            latch: None,
-            cloud: None,
-            external: None,
+            ..Default::default()
         });
     } else if let Ok(account) = state.account_mut(&id) {
         account.needs_login = false;
@@ -1767,7 +1772,8 @@ fn switch(shared: &Shared, to: &str, by: By, now: u64) -> Result<String> {
 /// Uses one banked reset, with a request ID saved before it is sent so a retry cannot use two.
 fn claim(shared: &Shared, account: &str, reset: &str, trigger: &str, now: u64) -> Result<String> {
     let system = &*shared.system;
-    let request_id = {
+    // A claim made here has not gone out yet; one found here may have, before a restart too.
+    let (request_id, new) = {
         let mut state = shared.state.lock().unwrap();
         let known = state
             .claims
@@ -1775,7 +1781,7 @@ fn claim(shared: &Shared, account: &str, reset: &str, trigger: &str, now: u64) -
             .find(|c| c.account == account && c.reset_id == reset)
             .map(|c| c.request_id.clone());
         match known {
-            Some(id) => id,
+            Some(id) => (id, false),
             None => {
                 let id = platform::random_id()?;
                 state.claims.push(Claim {
@@ -1786,15 +1792,24 @@ fn claim(shared: &Shared, account: &str, reset: &str, trigger: &str, now: u64) -
                     trigger: trigger.into(),
                     attempts: 0,
                 });
+                // The relay's one reset of this low episode, saved with the claim before it goes
+                // out.
+                if trigger == "relay"
+                    && let Ok(a) = state.account_mut(account)
+                {
+                    a.latch = Some(Latch::Reset);
+                }
                 store::save(&shared.root, &state)?;
-                id
+                (id, true)
             }
         }
     };
-    let sent = (|| {
+    let mut sent = false;
+    let outcome = (|| {
         let (email, given) = credential(shared, account)?;
         let mut server = system.isolate(Some(&given))?;
         take(system, &mut *server, &email, &given)?;
+        sent = true;
         let reply = system.call(
             &server.endpoint(),
             "ClaimBankedQuotaReset",
@@ -1806,7 +1821,7 @@ fn claim(shared: &Shared, account: &str, reset: &str, trigger: &str, now: u64) -
     })();
     let mut state = shared.state.lock().unwrap();
     let mut live = shared.live.lock().unwrap();
-    let result = match sent {
+    let result = match outcome {
         Ok(reply) => {
             state
                 .claims
@@ -1845,16 +1860,26 @@ fn claim(shared: &Shared, account: &str, reset: &str, trigger: &str, now: u64) -
     {
         a.needs_login = true;
     }
-    if let Some(entry) = state
-        .claims
-        .iter_mut()
-        .find(|c| c.account == account && c.reset_id == reset)
-    {
+    let mine = |c: &Claim| c.account == account && c.reset_id == reset;
+    if new && !sent {
+        // It never went out: no outcome to wait for, no card spent and no reset of this episode.
+        // The rule that asked for it looks again after a while.
+        state.claims.retain(|c| !mine(c));
+        if trigger == "relay"
+            && let Ok(a) = state.account_mut(account)
+        {
+            a.latch = None;
+        }
+        if trigger == "expiring" {
+            live.tried.remove(reset);
+        }
+        if trigger != "person" {
+            live.relay_after = now + QUOTA_RETRY;
+        }
+    } else if let Some(entry) = state.claims.iter_mut().find(|c| mine(c)) {
         entry.attempts += 1;
         if entry.attempts >= CLAIM_ATTEMPTS {
-            state
-                .claims
-                .retain(|c| !(c.account == account && c.reset_id == reset));
+            state.claims.retain(|c| !mine(c));
         }
     }
     live.claim_after = now + QUOTA_RETRY;
@@ -2080,6 +2105,26 @@ fn sign_in_new(shared: &Shared, now: u64) -> Result<(String, String)> {
         Some(email) => email,
         None => email_of(system, &at)?,
     };
+    // The desktop signed in with this account takes the new sign-in too: the copy it holds is kept
+    // into the account at the next switch or start, over this one. Never while agy runs. A keychain
+    // that cannot be read is not known to hold this account, and the sign-in is saved all the same.
+    let _signing = shared.signing.lock().unwrap();
+    let held = system
+        .read_login()
+        .ok()
+        .flatten()
+        .and_then(|raw| login::decode(&raw).ok())
+        .and_then(|held| login::email(&held))
+        .is_some_and(|held| held == email);
+    if held {
+        if system.agy_running() {
+            return Err(AGY_SIGN_IN);
+        }
+        system.write_login(login::encode(&saved)?.as_bytes())?;
+        if let Some(at) = system.desktop() {
+            let _ = system.call(&at, "HasAuthToken", &json!({}), SHORT);
+        }
+    }
     let (id, new) = upsert(shared, &email, &saved, now)?;
     let message = if new {
         format!("已添加 {email}")

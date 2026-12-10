@@ -30,6 +30,7 @@ import Vision
     let isRefreshing = false
     var canRestart: Bool { !isConnecting }
     let socketPath = NSHomeDirectory() + "/Library/Application Support/AuthManager/service.sock"
+    var watchingChromeSync = false
     // Recorded instead of sent: "method {json params}".
     var calls: [String] = []
     var failNext: String?
@@ -45,30 +46,6 @@ import Vision
             accountError = nil
             accountErrorID = nil
         }
-    }
-    func cloudAction(_ action: String, id: String? = nil, endpoint: String? = nil, label: String? = nil, confirm: Bool? = nil) async {
-        await accountOperation("accounts.cloud", params: LoginParams(id: id, label: label, confirm: confirm, cloud_action: action, endpoint: endpoint))
-    }
-    func external(_ action: String, id: String? = nil, mode: String? = nil, enrollment: String? = nil, confirm: Bool? = nil,
-                  switchBack: Bool? = nil) async {
-        await accountOperation("accounts.external", params: LoginParams(
-            id: id, confirm: confirm, external_action: action, enrollment: enrollment, mode: mode, switch_back: switchBack))
-    }
-    func claudeDesktop(_ action: String, account: String? = nil, label: String? = nil, enabled: Bool? = nil, number: Int? = nil,
-                       snapshot: String? = nil, confirm: Bool? = nil) async {
-        await accountOperation("accounts.claude_desktop", params: LoginParams(
-            label: label, confirm: confirm, enabled: enabled, desktop_action: action, account: account, number: number,
-            snapshot: snapshot))
-    }
-    func network(_ action: String, phone: String? = nil, ssid: String? = nil, password: String? = nil) async {
-        await accountOperation("accounts.network", params: LoginParams(network_action: action, phone: phone, ssid: ssid, password: password))
-    }
-    func antigravity(_ action: String, account: String? = nil, label: String? = nil, enabled: Bool? = nil, auto: Bool? = nil,
-                     hour: Int? = nil, ids: [String]? = nil, rule: AntigravityAccount.Rule? = nil, resetID: String? = nil,
-                     drag: Bool? = nil, confirm: Bool? = nil) async {
-        await accountOperation("accounts.antigravity", params: LoginParams(
-            label: label, confirm: confirm, enabled: enabled, reset_id: resetID, hour: hour, auto: auto, account: account, drag: drag,
-            antigravity_action: action, ids: ids, rule: rule))
     }
     // Passive: keeps the service reading traffic. Not a request the checks count.
     func watchNetwork() async {}
@@ -108,6 +85,19 @@ enum Fixture {
     static func iso(_ offset: Double) -> String { ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: now + offset)) }
     static func credit(_ id: String, _ days: Double) -> [String: Any] {
         ["id": id, "reset_type": "codex_rate_limits", "status": "available", "expires_at": iso(days * 86400)]
+    }
+    // The relay's saved rules and switches, or one account by its ID: taken out of the directory, changed, put back.
+    static func config(_ data: inout [String: Any], _ edit: (inout [String: Any]) -> Void) {
+        var strategy = data["strategy"] as! [String: Any]
+        var config = strategy["config"] as! [String: Any]
+        edit(&config)
+        strategy["config"] = config
+        data["strategy"] = strategy
+    }
+    static func change(_ data: inout [String: Any], _ id: String, _ edit: (inout [String: Any]) -> Void) {
+        var list = data["accounts"] as! [[String: Any]]
+        if let index = list.firstIndex(where: { $0["id"] as? String == id }) { edit(&list[index]) }
+        data["accounts"] = list
     }
     // Claude desktop with three signed-in accounts whose session lists match, one older folder.
     // The Claude page of the 11-22 redesign (canvas 待确认, Gemini 稿 A): a*** in Claude 桌面, beta-3 in Code,
@@ -191,6 +181,7 @@ enum Fixture {
         strategy["config"] = config
         strategy["next_claude"] = variant == "inusenone" || variant == "inuserulesoff" || variant == "inuseone" ? NSNull()
             : (variant == "inusesame" || variant == "inuselow" ? "c-b2" : "c-a")
+        strategy["depleted_claude"] = variant == "inusenone"
         data["strategy"] = strategy
         switch variant {
         case "inusecode": UserDefaults.standard.set(ClaudeUse.code.rawValue, forKey: ClaudeUse.key)
@@ -426,15 +417,13 @@ enum Fixture {
         accounts += rows + codexRows
         data["accounts"] = accounts
         if queued {
-            var strategy = data["strategy"] as! [String: Any]
-            var config = strategy["config"] as! [String: Any]
-            var rules = config["accounts"] as! [[String: Any]]
-            let place = rules.firstIndex { $0["id"] as? String == "c-b2" } ?? rules.count
-            rules.insert(contentsOf: [["id": "x-c", "order": "switch_only", "participate": true, "below": 5],
-                                      ["id": "x-e", "order": "reset_first", "participate": true, "below": 3]], at: place)
-            config["accounts"] = rules
-            strategy["config"] = config
-            data["strategy"] = strategy
+            config(&data) { config in
+                var rules = config["accounts"] as! [[String: Any]]
+                let place = rules.firstIndex { $0["id"] as? String == "c-b2" } ?? rules.count
+                rules.insert(contentsOf: [["id": "x-c", "order": "switch_only", "participate": true, "below": 5],
+                                          ["id": "x-e", "order": "reset_first", "participate": true, "below": 3]], at: place)
+                config["accounts"] = rules
+            }
         }
         data["external"] = ["sources": [[
             "id": "src-lab", "label": "lab-center", "site_url": "https://lab-center.example.invalid", "manage_url": manage,
@@ -734,34 +723,23 @@ enum Fixture {
             if scenario == "offconnected" {
                 data["desktop"] = ["enabled": true, "port": 9522, "connected": true, "managed": true, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
             }
-            var strategy = data["strategy"] as! [String: Any]
-            var config = strategy["config"] as! [String: Any]
-            config["enabled"] = ["codex": false, "claude": false]
-            strategy["config"] = config
-            strategy["message"] = ""
-            data["strategy"] = strategy
+            config(&data) { $0["enabled"] = ["codex": false, "claude": false] }
         case "switchonly":
             // Strategy off, and every rule only switches: nothing here may promise a reset.
-            var strategy = data["strategy"] as! [String: Any]
-            var config = strategy["config"] as! [String: Any]
-            config["enabled"] = ["codex": false, "claude": false]
-            config["accounts"] = (config["accounts"] as! [[String: Any]]).map { rule -> [String: Any] in
-                var rule = rule
-                rule["order"] = "switch_only"
-                return rule
+            config(&data) { config in
+                config["enabled"] = ["codex": false, "claude": false]
+                config["accounts"] = (config["accounts"] as! [[String: Any]]).map { rule -> [String: Any] in
+                    var rule = rule
+                    rule["order"] = "switch_only"
+                    return rule
+                }
             }
-            strategy["config"] = config
-            strategy["message"] = ""
-            data["strategy"] = strategy
         case "staged":
             // The account in use signed in again while its client was running: the new login waits to be saved.
-            data["accounts"] = (data["accounts"] as! [[String: Any]]).map { account -> [String: Any] in
-                guard account["id"] as? String == "synthetic-claude" else { return account }
-                var account = account
+            change(&data, "synthetic-claude") { account in
                 account["state"] = "attention"
                 account["message"] = "新授权已暂存，请退出官方客户端后点「本地检查」保存"
                 account["staged"] = true
-                return account
             }
         case "empty":
             data["accounts"] = []
@@ -791,14 +769,12 @@ enum Fixture {
             second["native"] = false; second["state"] = "healthy"; second["message"] = ""; second["expires_at"] = now + 3600
             list.append(second)
             data["accounts"] = list
-            var strategy = data["strategy"] as! [String: Any]
-            var config = strategy["config"] as! [String: Any]
-            config["enabled"] = ["codex": true, "claude": false]
-            config["accounts"] = (config["accounts"] as! [[String: Any]])
-                + [["id": "synthetic-claude", "order": "switch_first", "participate": true, "below": 3],
-                   ["id": "synthetic-claude-b", "order": "switch_first", "participate": true, "below": 3]]
-            strategy["config"] = config
-            data["strategy"] = strategy
+            config(&data) { config in
+                config["enabled"] = ["codex": true, "claude": false]
+                config["accounts"] = (config["accounts"] as! [[String: Any]])
+                    + [["id": "synthetic-claude", "order": "switch_first", "participate": true, "below": 3],
+                       ["id": "synthetic-claude-b", "order": "switch_first", "participate": true, "below": 3]]
+            }
         case "chatlinked":
             // The account Chat uses has its Code account now.
             var desktop = claudeDesktop(now)
@@ -985,6 +961,8 @@ enum Fixture {
                 + [["id": "synthetic-claude", "order": "switch_first", "participate": true, "below": 4],
                    ["id": "synthetic-claude-b", "order": "switch_first", "participate": true, "below": 4]]
             strategy["config"] = config
+            // The only other account in the queue is at its line.
+            strategy["depleted_claude"] = true
             data["strategy"] = strategy
         case "switchblock":
             // Saved logins a switch must not use yet: one needs a new login, one an unsaved renewal,
@@ -1008,12 +986,10 @@ enum Fixture {
             }
             data["accounts"] = list
             // Rules for 01–28, left out of the relay: with the 4 above that is the 32 the service takes.
-            var strategy = data["strategy"] as! [String: Any]
-            var config = strategy["config"] as! [String: Any]
-            config["accounts"] = (config["accounts"] as! [[String: Any]])
-                + (1...28).map { ["id": String(format: "synthetic-extra-%02d", $0), "order": "switch_only", "participate": false, "below": 3] }
-            strategy["config"] = config
-            data["strategy"] = strategy
+            config(&data) { config in
+                config["accounts"] = (config["accounts"] as! [[String: Any]])
+                    + (1...28).map { ["id": String(format: "synthetic-extra-%02d", $0), "order": "switch_only", "participate": false, "below": 3] }
+            }
         default: break
         }
         // What the service's relay_target gives Codex: an account only while Codex 桌面 is connected (11-25).
@@ -1059,19 +1035,14 @@ enum Fixture {
                 account["state"] = "cloud_transfer"; account["automatic"] = false; account["message"] = "云端交接中"
             }
         }
-        func change(_ id: String, _ edit: (inout [String: Any]) -> Void) {
-            var list = data["accounts"] as! [[String: Any]]
-            if let index = list.firstIndex(where: { $0["id"] as? String == id }) { edit(&list[index]) }
-            data["accounts"] = list
-        }
         switch name {
         case "cloudmix":
             // Codex: nova renewed by the centre, last used on lab Mac mini too. Claude (the in-use page): Code's beta-3 came
             // from another Mac, beta-2 went up from this one; desk-only can never go up.
-            change("synthetic-nova") { renewed(&$0, renewal("cloud-nova", usedBy: [lab, here])) }
+            change(&data, "synthetic-nova") { renewed(&$0, renewal("cloud-nova", usedBy: [lab, here])) }
             inUse(&data, "inuse", now: now)
-            change("c-b3") { renewed(&$0, renewal("cloud-b3", origin: "other", usedBy: [here, lab])) }
-            change("c-b2") { renewed(&$0, renewal("cloud-b2", usedBy: [here])) }
+            change(&data, "c-b3") { renewed(&$0, renewal("cloud-b3", origin: "other", usedBy: [here, lab])) }
+            change(&data, "c-b2") { renewed(&$0, renewal("cloud-b2", usedBy: [here])) }
             // Claude 桌面 in use on the account only it has signed in: its card's 转到云端续期… says why it cannot go up.
             var desktop = data["claude_desktop"] as! [String: Any]
             desktop["accounts"] = (desktop["accounts"] as! [[String: Any]]).map { row -> [String: Any] in
@@ -1083,32 +1054,28 @@ enum Fixture {
         case "cloudtransfer":
             // The four states of a move: to the centre under way (个人) and failed (lab team), back to this Mac under
             // way (nova) and failed (orbit, in use).
-            change("synthetic-p") { renewed(&$0, renewal(nil, maintainer: "local", transfer: ["direction": "to_cloud", "running": true])) }
-            change("synthetic-team") {
+            change(&data, "synthetic-p") { renewed(&$0, renewal(nil, maintainer: "local", transfer: ["direction": "to_cloud", "running": true])) }
+            change(&data, "synthetic-team") {
                 renewed(&$0, renewal(nil, maintainer: "local", transfer: ["direction": "to_cloud", "running": false, "error": "认证中心连接超时"]))
             }
-            change("synthetic-nova") { renewed(&$0, renewal("cloud-nova", transfer: ["direction": "to_local", "running": true], usedBy: [here])) }
-            change("synthetic-orbit") {
+            change(&data, "synthetic-nova") { renewed(&$0, renewal("cloud-nova", transfer: ["direction": "to_local", "running": true], usedBy: [here])) }
+            change(&data, "synthetic-orbit") {
                 renewed(&$0, renewal("cloud-orbit", transfer: ["direction": "to_local", "running": false, "error": "认证中心返回 503，未能迁回凭据。"],
                                      usedBy: [here]))
             }
         case "cloudtrouble":
             // The centre could not renew the Claude account in use; nova is fine. One state is newer than this build.
-            change("synthetic-nova") { renewed(&$0, renewal("cloud-nova", usedBy: [here])) }
-            change("synthetic-claude") { renewed(&$0, renewal("cloud-claude", error: "续期被拒（刷新凭据已失效），需重新登录以恢复云端续期。", usedBy: [here])) }
-            change("synthetic-p") { $0["state"] = "synthetic_future"; $0["message"] = "合成：这个版本不认识的状态" }
+            change(&data, "synthetic-nova") { renewed(&$0, renewal("cloud-nova", usedBy: [here])) }
+            change(&data, "synthetic-claude") { renewed(&$0, renewal("cloud-claude", error: "续期被拒（刷新凭据已失效），需重新登录以恢复云端续期。", usedBy: [here])) }
+            change(&data, "synthetic-p") { $0["state"] = "synthetic_future"; $0["message"] = "合成：这个版本不认识的状态" }
         case "cloudother":
             // Another Mac: nova just came from 测试 MacBook Pro through the centre, with no relay rule yet.
             pairCloud(&data, this: "lab Mac mini", other: "测试 MacBook Pro")
             data["accounts"] = (data["accounts"] as! [[String: Any]]).filter { ["synthetic-orbit", "synthetic-nova", "synthetic-claude"].contains($0["id"] as? String ?? "") }
-            change("synthetic-nova") {
+            change(&data, "synthetic-nova") {
                 renewed(&$0, renewal("cloud-nova", origin: "other", fresh: true, usedBy: [["label": "测试 MacBook Pro", "at": now - 120, "this": false]]))
             }
-            var strategy = data["strategy"] as! [String: Any]
-            var config = strategy["config"] as! [String: Any]
-            config["accounts"] = (config["accounts"] as! [[String: Any]]).filter { $0["id"] as? String == "synthetic-orbit" }
-            strategy["config"] = config
-            data["strategy"] = strategy
+            config(&data) { $0["accounts"] = ($0["accounts"] as! [[String: Any]]).filter { $0["id"] as? String == "synthetic-orbit" } }
         default: break
         }
     }
@@ -1358,7 +1325,7 @@ extension NSWindow {
         return text().filter { normalize($0).contains(key) }.count
     }
 
-    static func click(_ window: NSWindow, _ point: NSPoint) {
+    static func click(_ window: NSWindow, _ point: NSPoint, settle wait: Double = 0.5) {
         func event(_ type: NSEvent.EventType) -> NSEvent {
             NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
@@ -1370,7 +1337,7 @@ extension NSWindow {
         NSApp.postEvent(event(.leftMouseUp), atStart: false)
         window.sendEvent(event(.leftMouseDown))
         if let up = NSApp.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true) { window.sendEvent(up) }
-        settle()
+        settle(wait)
     }
 
     // A right-click: a view's context menu opens from the right mouse-down, and runs the same tracking loop a "…" menu does.
@@ -1616,6 +1583,14 @@ extension NSWindow {
               let strategy = json["strategy"] as? [String: Any] else { return [] }
         return strategy["accounts"] as? [[String: Any]] ?? []
     }
+    // A scenario with one part of its directory edited: what the service would publish next. The stub keeps its own.
+    func publish(_ scenario: String, _ part: String = "strategy", edit: (inout [String: Any]) -> Void) {
+        var data = Fixture.directory(scenario)
+        var edited = data[part] as! [String: Any]
+        edit(&edited)
+        data[part] = edited
+        state.directory = try! Fixture.decoder.decode(AccountDirectory.self, from: JSONSerialization.data(withJSONObject: data))
+    }
 
     let only = Set((ProcessInfo.processInfo.environment["PREVIEW_ONLY"] ?? "").split(separator: ",").compactMap { Int($0) })
     func section(_ number: Int, _ title: String, _ run: () -> Void) {
@@ -1813,6 +1788,34 @@ extension NSWindow {
         check.expect(rules.count == 4 && rules.first { $0["id"] as? String == "synthetic-p" }?["order"] as? String == "reset_only"
                      && (check.lastCall("accounts.strategy") ?? "").contains("\"confirm\":true"), "点了就发：完整的 4 条规则、confirm:true，12345678 改成只重置")
         check.expect(main.attachedSheet == nil, "改规则不弹确认框")
+        print("  → 见底线等 0.6 秒才发")
+        state.calls.removeAll()
+        // The step is 26 by 24 and has no text OCR reads.
+        if let plus = Driver.controls(beside: "剩余2%", size: 25).first {
+            Driver.click(plus.window, plus.point, settle: 0.2)
+            // Inside the wait the service saves 只重置 for 12345678.
+            publish("connected") { strategy in
+                var config = strategy["config"] as! [String: Any]
+                config["accounts"] = (config["accounts"] as! [[String: Any]]).map { $0["id"] as? String == "synthetic-p" ? $0.merging(["order": "reset_only"]) { $1 } : $0 }
+                strategy["config"] = config
+            }
+            Driver.settle(1)
+            let rule = sentRules(check.lastCall("accounts.strategy")).first { $0["id"] as? String == "synthetic-p" }
+            check.expect(rule?["below"] as? Int == 3 && rule?["order"] as? String == "reset_only",
+                         "到点发的是服务那时的规则加新见底线 3%，不把这 0.6 秒里存下的「只重置」改回")
+            state.failNext = "合成失败：规则没有保存"
+            Driver.click(plus.window, plus.point)
+            Driver.settle(1)
+            check.expect(Driver.visible("剩余2%") && !Driver.visible("剩余4%", wait: 0.3), "没存上的见底线不留在行里，回到服务存的 2%")
+        } else {
+            check.expect(false, "找到见底线的「+」")
+        }
+        print("  → 没有下一个号")
+        // No next account alone does not say the queue is used up: other clients may block the switch, or a reading be stale.
+        publish("connected") { $0["next_codex"] = NSNull() }
+        check.expect(!Driver.visible("队列里都见底了", wait: 0.6), "桌面连着、没有下一个号、服务没说队列见底：不写「队列里都见底了」")
+        publish("connected") { $0["next_codex"] = NSNull(); $0["depleted_codex"] = true }
+        check.visible("队列里都见底了", "服务说队列见底才写")
     }
     section(7, "Codex 桌面并进 Codex 页：页头胶囊写连接状态，连接详情里重开、端口和热切换；没接管时页面上方写明并给出接管") {
         Fixture.load("unmanaged", into: state)
@@ -2192,6 +2195,9 @@ extension NSWindow {
         check.expect(ids.filter { !$0.hasPrefix("c-") } == codex.reversed() && ids.filter { $0.hasPrefix("c-") } == claude,
                      "拖动后的顺序：Codex 规则换成新顺序，Claude 规则原样")
         check.expect(directory.relayConfig("codex", order: Array(codex.dropLast())) == nil, "少了一个号的顺序不发")
+        check.expect(moved("c", to: "a", in: ["a", "b", "c"]) == ["c", "a", "b"] && moved("a", to: "c", in: ["a", "b", "c"]) == ["b", "c", "a"]
+                     && moved("a", to: "a", in: ["a", "b"]) == nil && moved("x", to: "a", in: ["a", "b"]) == nil,
+                     "拖到哪一行就占哪一行的位置，其余顺移；拖回原位或不在列表里的不动")
         Fixture.load("connected", into: state)
         select(.claude)
         RelayUndo.shared.offer("nova 已移到第 1 位", provider: "codex", order: codex)
@@ -2211,6 +2217,10 @@ extension NSWindow {
         check.expect(Driver.visible("执行记录") && Driver.visible("12345678"), "从账号打开的执行记录筛选到这个账号")
         check.expect(Driver.visible("已用 1 张重置卡"), "记录里写结果")
         check.expect(Driver.visible("旧记录"), "旧记录标明来源未知")
+        // A Mac set to the 12-hour clock would write 03:05:09 with no 下午 if the system formatted these.
+        let afternoon = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 15, minute: 5, second: 9))!.timeIntervalSince1970
+        check.expect(ResetHistoryEntry.time(afternoon) == "2026/12/09 15:05:09" && ResetHistoryEntry.time(afternoon + 2, day: false) == "15:05:11",
+                     "记录的时间固定写 24 小时制：\(ResetHistoryEntry.time(afternoon))")
         Driver.press("完成", .exact)
     }
     section(23, "Claude 用重置卡：确认后才用；有多类卡时可以选，默认官方下一张那一类，请求只带类别不带卡号") {
@@ -2329,6 +2339,26 @@ extension NSWindow {
         Driver.press("改回真文件夹", .exact)
         let fix = check.lastCall("accounts.claude_desktop") ?? ""
         check.expect(fix.contains("\"desktop_action\":\"fix_symlinks\"") && fix.contains("\"confirm\":true"), "「改回真文件夹」发送 fix_symlinks")
+        // Chrome 登录同步 waiting for its extension can last for days: the wait is polled closely only while its sheet is open.
+        @MainActor func chromeSync(connected: Bool) {
+            var data = Fixture.directory("default")
+            var desktop = data["claude_desktop"] as! [String: Any]
+            desktop["chrome_sync"] = ["enabled": true, "install_state": "installed", "extension_id": "synthetic", "connected": connected,
+                                      "claude_ext_installed": true, "claude_ext_enabled": true, "claude_ext_may_disable": false,
+                                      "state": connected ? "synced" : "waiting_extension", "message": "", "busy": false,
+                                      "desktop_matches": true, "desktop_saved": true, "saved_accounts": [Any]()]
+            data["claude_desktop"] = desktop
+            state.directory = try! Fixture.decoder.decode(AccountDirectory.self, from: JSONSerialization.data(withJSONObject: data))
+        }
+        chromeSync(connected: false)
+        check.expect(!state.watchingChromeSync, "Chrome 登录同步在等扩展连上、框没开：不加快轮询")
+        let chromeSheet = open(ChromeSyncSheet(close: {}, openUninstall: {}), size: NSSize(width: 520, height: 420))
+        check.expect(Driver.visible("把扩展拖进Chrome") && state.watchingChromeSync, "打开 Chrome 登录同步的框：等扩展连上这段时间加快轮询")
+        chromeSync(connected: true)
+        check.expect(Driver.visible("已连上Chrome扩展") && state.watchingChromeSync, "连上后框换成管理页，仍算开着")
+        chromeSheet.contentView = nil
+        check.expect(!state.watchingChromeSync, "框关掉后不再加快")
+        chromeSheet.orderOut(nil)
         // Left to itself the page would drop Claude 桌面 once it is gone; someone who said they use both still sees why.
         UserDefaults.standard.set(ClaudeUse.both.rawValue, forKey: ClaudeUse.key)
         Fixture.load("desktopmissing", into: state)
@@ -2740,6 +2770,9 @@ extension NSWindow {
         state.calls.removeAll()
         if !Driver.press("换上", .exact) { check.expect(false, "找到推荐卡上的「换上」") }
         check.expect((check.lastCall("accounts.activate") ?? "").contains("\"c-lab\""), "推荐不参与但有余量的 lab，一键换上")
+        // An older service, or one whose other accounts have no fresh reading, gives no next account and does not say this.
+        publish("inusenone") { $0["depleted_claude"] = nil }
+        check.expect(!Driver.visible("队列里都见底了", wait: 0.6), "服务没说队列见底时，没有下一个号也不写「队列里都见底了」")
         print("  → 同号")
         Fixture.load("inusesame", into: state)
         select(.claude)
@@ -2865,7 +2898,9 @@ extension NSWindow {
             (2 * 86400 + 23 * 3600 + 10 * 60, "周六 09:30 回满", "本周写周X"),
             (4 * 86400 + 13 * 3600 + 39 * 60, "周日 23:59 回满", "周一算一周开始：周日还在本周"),
             (4 * 86400 + 21 * 3600 + 40 * 60, "下周一 08:00 回满", "跨周写下周X"),
+            (4 * 86400 + 13 * 3600 + 40 * 60, "下周一 00:00 回满", "周一 00:00 整已经是下周"),
             (13 * 86400, "12月8日 10:20 回满", "下周以后写日期"),
+            (11 * 86400 + 13 * 3600 + 40 * 60, "12月7日 00:00 回满", "再下一个周一 00:00 整不算下周"),
             (-60, "回满时间已过，等下次查询", "过了的时间照旧"),
         ]
         for (seconds, expected, what) in cases {
@@ -3341,7 +3376,7 @@ extension NSWindow {
         Fixture.load("order", into: state)
         select(.claude)
         check.expect(state.directory!.relayOrder("claude") == ["c-a", "c-b2", "c-b3", "c-b1", "c-b4", "c-lab"]
-                     && state.directory!.claudeRules.map(\.id) == ["c-a", "c-b3", "c-b2", "c-b1", "c-b4", "c-lab"], "顺序用服务给的，不用保存的手动顺序")
+                     && state.directory!.relayRules("claude").map(\.id) == ["c-a", "c-b3", "c-b2", "c-b1", "c-b4", "c-lab"], "顺序用服务给的，不用保存的手动顺序")
         check.expect(sameRow("第2位", "beta-2") && sameRow("第3位", "beta-3") && sameRow("第4位", "beta-1"), "队列行按服务顺序：beta-2 第 2 位，beta-3 第 3 位，beta-1 第 4 位")
         check.expect(Driver.count("第3位") >= 2, "在用卡底下也写第 3 位（和队列一致）")
         // OCR reads 額 for 额 in the small chip now and then.
@@ -3444,7 +3479,7 @@ extension NSWindow {
         check.visible("还剩48%", "点名的号写周额度还剩多少")
         print("  → 撤销拖动连保持一起撤回")
         let directory = state.directory!
-        let before = directory.claudeRules.map(\.id)
+        let before = directory.relayRules("claude").map(\.id)
         RelayUndo.shared.offer("beta-2 已移到第 1 位", provider: "claude", order: before, holdUntil: directory.queue("claude")?.holdUntil)
         state.calls.removeAll()
         if !Driver.press("撤销", .prefix) { check.expect(false, "找到「撤销」") }
@@ -3602,53 +3637,53 @@ extension NSWindow {
         select(.accounts)
         UserDefaults.standard.set("0.37.3", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.47.4", "记的版本更旧：开着的窗口弹出更新说明")
+        check.visible("已更新到 0.47.5", "记的版本更旧：开着的窗口弹出更新说明")
         // OCR reads 级 as 級 now and then.
         check.visible("从 0.37.3", "副标题写从哪版升级")
         // OCR drops the 的 now and then.
-        check.visible("对话不再中断", "列出这一版的条目")
+        check.visible("多用一张重置卡", "列出这一版的条目")
         // OCR drops the 的 in 跳过的 now and then.
-        check.visible("22 个版本（0.47.3、0.47.2", "中间的版本收成一行")
+        check.visible("23 个版本（0.47.4、0.47.3", "中间的版本收成一行")
         check.expect(!Driver.visible("0.41.4 · 12月4日", wait: 0.3), "跳过的版本默认收着")
         // 0.44.0's notes say 展开 too; the button's line starts with it.
         Driver.press("展开", .prefix)
-        check.visible("0.47.3 · 12月9日", "展开后列出跳过的版本")
+        check.visible("0.47.4 · 12月10日", "展开后列出跳过的版本")
         check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3" && model.pending != nil, "弹出时还不算看过")
         // The window closed with it still up: not seen, and back the next time the window is opened.
         model.windowGone()
         check.expect(model.shown == nil && model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3",
                      "没关掉就关了窗口：不算看过")
         model.windowAppeared()
-        check.visible("已更新到 0.47.4", "下次打开窗口再弹")
+        check.visible("已更新到 0.47.5", "下次打开窗口再弹")
         gotIt()
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil, "「知道了」关掉")
-        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.4" && model.pending == nil, "关掉才记为看过")
+        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.5" && model.pending == nil, "关掉才记为看过")
         model.launch()
         check.expect(model.pending == nil && model.shown == nil, "同一版本再打开不弹")
-        UserDefaults.standard.set("0.47.3", forKey: ChangelogModel.seenKey)
+        UserDefaults.standard.set("0.47.4", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("从 0.47.3", "从上一版升级")
+        check.visible("从 0.47.4", "从上一版升级")
         check.expect(!Driver.visible("之前跳过", wait: 0.3), "没有跳过的版本时不写那一行")
         Driver.escape(main)
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.4", "Esc 关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.5", "Esc 关掉，记为看过")
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.47.4", "再升一次又弹")
+        check.visible("已更新到 0.47.5", "再升一次又弹")
         Driver.click(main, NSPoint(x: main.contentView!.bounds.width - 60, y: 60))
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.4", "点外面关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.5", "点外面关掉，记为看过")
         UserDefaults.standard.set("0.99.0", forKey: ChangelogModel.seenKey)
         model.launch()
         check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.99.0",
                      "降级不弹，也不改记下的版本")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: false)
-        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.4",
+        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.5",
                      "全新安装只记下版本、不弹")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: true)
-        check.visible("已更新到 0.47.4", "老用户第一次装上带更新说明的版本：当成升级弹出")
+        check.visible("已更新到 0.47.5", "老用户第一次装上带更新说明的版本：当成升级弹出")
         check.expect(!Driver.visible("从 0.", wait: 0.3), "副标题不写从哪版升级")
         gotIt()
         // An update relaunching AuthBaton on its own: the window coming up with it does not count.
@@ -3694,12 +3729,12 @@ extension NSWindow {
         model.launch()
         var opened = 0
         var panel = open(MenuBarPanel(openWindow: { opened += 1 }), size: NSSize(width: 306, height: 700))
-        check.visible("已更新到 0.47.4", "面板里写已更新到哪版")
+        check.visible("已更新到 0.47.5", "面板里写已更新到哪版")
         Driver.press("看看变了什么")
         check.expect(opened == 1 && model.shown == .update(from: "0.37.3"), "点了打开主窗口并弹出更新说明")
         check.expect(model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3", "弹框还没关时不算看过")
         model.close()
-        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.4", "关掉弹框记为看过")
+        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.5", "关掉弹框记为看过")
         check.expect(!Driver.visible("看看变了什么", wait: 0.5), "面板里的提示消失")
         panel.orderOut(nil)
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
@@ -3717,12 +3752,12 @@ extension NSWindow {
     section(62, "侧栏左下角版本号（12-01 Gemini 稿）：淡灰写当前版本，点了打开全部更新记录，逐版写版本和日期；「关闭」关掉") {
         select(.accounts)
         // OCR reads the small v0 as VO.
-        check.visible(".47.4", "侧栏左下角写当前版本")
-        Driver.press(".47.4")
-        check.visible("0.47.4 · 12月10日", "打开全部更新记录，每一版写版本和日期")
-        check.visible("0.47.3 · 12月9日", "上一版也在")
+        check.visible(".47.5", "侧栏左下角写当前版本")
+        Driver.press(".47.5")
+        check.visible("0.47.5 · 12月11日", "打开全部更新记录，每一版写版本和日期")
+        check.visible("0.47.4 · 12月10日", "上一版也在")
         Driver.press("关闭", .exact)
-        check.expect(!Driver.visible("0.47.4 · 12月10日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
+        check.expect(!Driver.visible("0.47.5 · 12月11日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
     }
     section(63, "无感换号插件要更新（12-02）：开着无感换号、装的插件比 App 带的旧时，Claude 页顶上一条醒目提示带「更新插件」，点了发 code_relay_install confirm:true；算一件要处理的事，菜单栏点名、指向 Claude 页；插件是新的就不提") {
         Fixture.load("coderelayupdate", into: state)
@@ -3864,6 +3899,56 @@ extension NSWindow {
         Driver.settle()
         check.expect(Driver.visible("74") && Driver.visible("5小时") && !Driver.visible("7 天剩 0%", wait: 0.3),
                      "周额度剩不到 1% 不算用完：在用卡照样显示 5 小时")
+        print("  → 没有下一个号")
+        @MainActor func publishRelay(_ edit: (inout [String: Any]) -> Void) {
+            publish("antigravity", "antigravity") { status in
+                var relay = status["relay"] as! [String: Any]
+                edit(&relay)
+                status["relay"] = relay
+            }
+        }
+        publishRelay { $0["next"] = NSNull() }
+        check.expect(!Driver.visible("队列里都见底了", wait: 0.6), "没有下一个号、服务没说队列见底：不写「队列里都见底了」")
+        publishRelay { $0["next"] = NSNull(); $0["depleted"] = true }
+        check.visible("队列里都见底了", "服务说队列见底才写")
+        print("  → 自动排序时拖动后撤销")
+        // `accounts` keeps the person's order; `queue` is the relay's, which follows the week resets until a drag holds it.
+        @MainActor func publishOrder(_ ids: [String], queue: [String], hold: Any) {
+            publish("antigravity", "antigravity") { status in
+                let accounts = status["accounts"] as! [[String: Any]]
+                status["accounts"] = ids.map { id in accounts.first { $0["id"] as? String == id }! }
+                var relay = status["relay"] as! [String: Any]
+                relay["queue"] = queue
+                relay["hold_until"] = hold
+                status["relay"] = relay
+            }
+        }
+        let kept = ["ag-nova", "ag-orbit", "ag-vega", "ag-sol", "ag-lab"], ranked = ["ag-lab", "ag-sol", "ag-vega", "ag-orbit", "ag-nova"]
+        publishOrder(kept, queue: ranked, hold: NSNull())
+        let before = state.directory!.antigravity!.directory
+        check.expect(before.relayOrder("antigravity") == ranked, "队列按服务排的顺序显示")
+        // A drop offers the saved order and the hold from before it, as the queue does.
+        RelayUndo.shared.offer("orbit 已移到第 1 位", provider: "antigravity", order: before.relayRules("antigravity").map(\.id),
+                               holdUntil: before.queue("antigravity")?.holdUntil)
+        // The service took the drag: the order on screen is the person's now, held for 10 hours.
+        let dragged = ["ag-orbit", "ag-lab", "ag-sol", "ag-vega", "ag-nova"]
+        publishOrder(dragged, queue: dragged, hold: Fixture.now + 36000)
+        state.calls.removeAll()
+        // OCR reads this page's 撤销 as 撒销; this is what the button does.
+        RelayUndo.shared.undo(state)
+        for _ in 0..<10 where state.calls.count < 2 { Driver.settle(0.2) }
+        let undone = state.calls.first { $0.contains("\"antigravity_action\":\"order\"") } ?? ""
+        check.expect(undone.contains("\"ids\":[\"ag-nova\",\"ag-orbit\",\"ag-vega\",\"ag-sol\",\"ag-lab\"]") && !undone.contains("\"drag\":true"),
+                     "撤销发回拖动前存的手动顺序，不是那时的自动顺序")
+        check.expect(state.calls.last?.contains("\"antigravity_action\":\"resume\"") == true, "拖动前没有保持：撤销后结束保持")
+        // The queue as the relay ranks it, dragged into the order saved before: still a drag, which the service holds.
+        publishOrder(kept, queue: ranked, hold: NSNull())
+        state.calls.removeAll()
+        let config = state.directory!.antigravity!.directory.relayConfig("antigravity", order: kept)
+        Task { await RelayRules.save(config, state, provider: "antigravity", drag: true) }
+        for _ in 0..<10 where state.calls.isEmpty { Driver.settle(0.2) }
+        check.expect(state.calls.contains { $0.contains("\"antigravity_action\":\"order\"") && $0.contains("\"drag\":true") },
+                     "把自动排的队列拖成原来存的顺序也照发，由服务保持")
     }
     section(67, "右键菜单（12-08）：在账号的行或卡片上右击，弹出它「…」里的那几项；Codex、Claude、Antigravity 都一样，选了就照做") {
         main.setContentSize(NSSize(width: 1020, height: 1300))
@@ -4046,6 +4131,14 @@ extension NSWindow {
         for _ in 0..<10 where main.attachedSheet == nil { Driver.settle(0.2) }
         check.visible("退出登录", "移除桌面在用的号写明桌面会退出登录")
         for _ in 0..<3 where main.attachedSheet != nil { Driver.escape(main.attachedSheet!) }
+        print("  → 菜单栏")
+        main.orderOut(nil)
+        let panel = open(MenuBarPanel(openWindow: {}), size: NSSize(width: 306, height: 1000))
+        check.expect(Driver.visible("换Antigravity账号") && Driver.visible("vega@example.com"), "菜单栏列出可换上本机的外部号 vega")
+        check.expect(Driver.visible("lab-center"), "和 Codex / Claude 的一样，外部号名字下面带来源签")
+        check.expect(!Driver.visible("sol@example.com", wait: 0.4), "「可用重置卡」的 sol 换不上，菜单栏不列")
+        panel.orderOut(nil)
+        main.orderFrontRegardless()
     }
     section(69, "用量页（12-09）：范围「全部」不带起点、按月画；点账号行只看这个账号；按模型里没价格的「补价格」打开价格表，填了点完成才发 pricing_update") {
         main.setContentSize(NSSize(width: 1020, height: 1300))
@@ -4093,6 +4186,21 @@ extension NSWindow {
         check.expect(entry?.modelId == "codex-auto-review" && entry?.inputCostPerMillion == "1.5" && entry?.outputCostPerMillion == "0",
                      "完成后发 codex-auto-review 的价格，没填的写 0")
         check.expect(PreviewUsageBackend.last("dashboard") != nil, "改价后重新读用量")
+        // 请求 and Tokens are counted: their gridlines are whole numbers, so no two read the same (1 or 2 at most) and none is rounded (10).
+        let counted = [1.0, 2, 10].map { UsageChart.Scale(max: $0, whole: true).ticks }
+        check.expect(counted == [[0, 1], [0, 1, 2], [0, 5, 10]], "请求最多 1、2、10 次时纵轴刻度都是整数、不重复（\(counted)）")
+        check.expect(UsageChart.Scale(max: 1).ticks == [0, 0.25, 0.5, 0.75, 1], "花费的刻度照旧可以是小数")
+        // An import that ends while someone reads a later page of 请求明细 leaves them on that page.
+        usage.tab = .logs
+        usage.logPage = 2
+        Driver.settle(0.6)
+        PreviewUsageBackend.reset()
+        usage.requestSync()
+        for _ in 0..<15 where PreviewUsageBackend.last("dashboard") == nil { Driver.settle(0.2) }
+        Driver.settle(0.6)
+        check.expect(PreviewUsageBackend.last("dashboard") != nil && usage.logPage == 2 && usage.logs?.page == 2,
+                     "读进新记录后请求明细留在原来那一页（第 \(usage.logPage + 1) 页）")
+        usage.logPage = 0
         usage.tab = .accounts
     }
     main.orderOut(nil)
@@ -4345,7 +4453,7 @@ struct PreviewUsageBackend: UsageBackend {
 
     func status() async -> UsageServiceStatus? {
         UsageServiceStatus(available: true, running: ProcessInfo.processInfo.environment["USAGE"] == "first",
-                           last: .init(at: Self.lock.withLock { Self.lastImport }, ok: true, error: nil), prices: nil)
+                           last: .init(at: Self.lock.withLock { Self.lastImport }))
     }
 
     func syncSoon() async {
@@ -4567,6 +4675,11 @@ struct PreviewUsageBackend: UsageBackend {
         // APPEARANCE=light or dark draws one of them: render.sh runs each in its own process, since one process
         // drawing every page twice runs SwiftUI's attribute graph out of room.
         for appearance in ProcessInfo.processInfo.environment["APPEARANCE"].map({ [$0] }) ?? ["light", "dark"] {
+            // Draws a view to "<appearance>-<name>.png" and prints the size it came out at.
+            func shot<V: View>(_ name: String, _ view: V, size: NSSize? = nil) {
+                let drawn = render(view, size: size, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
+                print("\(appearance)/\(name): \(drawn.width) × \(drawn.height)")
+            }
             let pages: [(String, String, Page, String?)] = [
                 ("accounts", "default", .accounts, nil), ("accounts-attention", "attention", .accounts, nil), ("accounts-empty", "empty", .accounts, nil),
                 ("accounts-connected", "connected", .accounts, nil), ("accounts-plain", "plain", .accounts, nil), ("accounts-claude2", "claude2", .accounts, nil),
@@ -4669,8 +4782,7 @@ struct PreviewUsageBackend: UsageBackend {
                 UserDefaults.standard.set(name == "codex-expanded", forKey: CodexRelayDeck.expandedKey)
                 AppNavigation.shared.show(page, select: selection)
                 if selection == nil { AppNavigation.shared.selection = nil }
-                let size = render(DashboardView(), size: sizes[name] ?? window, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
-                print("\(appearance)/\(name): \(size.width) × \(size.height)")
+                shot(name, DashboardView(), size: sizes[name] ?? window)
             }
             // 更新说明 (12-01): after an update from 0.37.3 (four versions skipped, then opened), an existing user's first notes,
             // every version, and the menu bar's line.
@@ -4684,10 +4796,8 @@ struct PreviewUsageBackend: UsageBackend {
                 print("\(appearance)/\(name)")
             }
             changelog.shown = nil
-            let skippedSize = render(ChangelogCard(shown: .update(from: "0.37.3"), current: changelog.current, close: {}, all: {}, expanded: true)
-                                        .padding(24).background(Palette.ground),
-                                     size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-changelog-skipped.png"))
-            print("\(appearance)/changelog-skipped: \(skippedSize.width) × \(skippedSize.height)")
+            shot("changelog-skipped", ChangelogCard(shown: .update(from: "0.37.3"), current: changelog.current, close: {}, all: {}, expanded: true)
+                .padding(24).background(Palette.ground))
             changelog.pending = ChangelogModel.Pending(from: "0.37.3")
             _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-menubar-changelog.png"))
             changelog.pending = nil
@@ -4713,10 +4823,7 @@ struct PreviewUsageBackend: UsageBackend {
                 ("sheet-network-new", AnyView(NetworkSwitchSheet(initial: .wifi("Cafe Guest"), started: {}, close: {}))),
                 ("sheet-network-phone", AnyView(NetworkSwitchSheet(initial: .phone("我的 iPhone"), started: {}, close: {}))),
             ]
-            for (name, view) in sheets {
-                let size = render(view, size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
-                print("\(appearance)/\(name): \(size.width) × \(size.height)")
-            }
+            for (name, view) in sheets { shot(name, view) }
             // Auto order (12-01): the queue title's popover for each tool, turning Claude's relay on with auto order on, the
             // run history with its two new records, and the menu bar naming an account whose week runs out while held.
             RelayHint.shared.id = nil
@@ -4728,10 +4835,7 @@ struct PreviewUsageBackend: UsageBackend {
                 ("sheet-strategy-start-order", AnyView(StrategyStartSheet(provider: "claude", close: {}))),
                 ("history-order", AnyView(ResetHistoryView(accountID: nil))),
             ]
-            for (name, view) in orderViews {
-                let size = render(view, size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
-                print("\(appearance)/\(name): \(size.width) × \(size.height)")
-            }
+            for (name, view) in orderViews { shot(name, view) }
             state.historyOrder = false
             Fixture.load("orderurgent", into: state)
             _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-menubar-order.png"))
@@ -4750,10 +4854,7 @@ struct PreviewUsageBackend: UsageBackend {
                 ("sheet-login-cloud", AnyView(LoginView(provider: "codex", account: cloudAccount("synthetic-nova"), cloudAccountID: "cloud-nova"))),
                 ("menubar-cloud", AnyView(MenuBarPanel(openWindow: {}))),
             ]
-            for (name, view) in cloudSheets {
-                let size = render(view.background(Palette.card), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
-                print("\(appearance)/\(name): \(size.width) × \(size.height)")
-            }
+            for (name, view) in cloudSheets { shot(name, view.background(Palette.card)) }
             MenuBarPanel.previewQuitting = true
             _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-menubar-cloud-quit.png"))
             MenuBarPanel.previewQuitting = false
@@ -4781,41 +4882,30 @@ struct PreviewUsageBackend: UsageBackend {
             externalRenders.append(("menubar-external", "externalinuse", { _, _, _, _ in AnyView(MenuBarPanel(openWindow: {})) }))
             for (name, scenario, make) in externalRenders {
                 let (a, b, c, source) = externalViews(scenario)
-                let size = render(make(a, b, c, source).background(Palette.card), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
-                print("\(appearance)/\(name): \(size.width) × \(size.height)")
+                shot(name, make(a, b, c, source).background(Palette.card))
             }
             UserDefaults.standard.removeObject(forKey: ClaudeUse.key)
             Fixture.load("default", into: state)
-            let consentSize = render(TokenQuotaSheet(close: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-sheet-token-quota.png"))
-            print("\(appearance)/sheet-token-quota: \(consentSize.width) × \(consentSize.height)")
-            let relayConsentSize = render(CodeRelaySheet(close: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-sheet-code-relay.png"))
-            print("\(appearance)/sheet-code-relay: \(relayConsentSize.width) × \(relayConsentSize.height)")
-            let relayUninstallSize = render(CodeRelayUninstallSheet(close: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-sheet-code-relay-uninstall.png"))
-            print("\(appearance)/sheet-code-relay-uninstall: \(relayUninstallSize.width) × \(relayUninstallSize.height)")
+            shot("sheet-token-quota", TokenQuotaSheet(close: {}))
+            shot("sheet-code-relay", CodeRelaySheet(close: {}))
+            shot("sheet-code-relay-uninstall", CodeRelayUninstallSheet(close: {}))
             Fixture.load("coderelayon", into: state)
             AppNavigation.shared.show(.claude, select: nil)
-            let relayOnSize = render(DashboardView(), size: window, appearance: appearance, to: output.appendingPathComponent("\(appearance)-claude-coderelayon.png"))
-            print("\(appearance)/claude-coderelayon: \(relayOnSize.width) × \(relayOnSize.height)")
+            shot("claude-coderelayon", DashboardView(), size: window)
             Fixture.load("coderelaydeskonly", into: state)
-            let noCodeSize = render(ClaudeSwitchSheet(request: ClaudeSwitchRequest(entryID: "desktop:h-nova", code: false, desk: true, choice: false), close: {}, login: {}),
-                                    size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-sheet-desktop-switch-nocode.png"))
-            print("\(appearance)/sheet-desktop-switch-nocode: \(noCodeSize.width) × \(noCodeSize.height)")
+            shot("sheet-desktop-switch-nocode",
+                 ClaudeSwitchSheet(request: ClaudeSwitchRequest(entryID: "desktop:h-nova", code: false, desk: true, choice: false), close: {}, login: {}))
             // Both sides can move: the switch sheet offers 一起换 / 只换 Code / 只换桌面.
             Fixture.load("claudeboth", into: state)
-            let choice = ClaudeSwitchSheet(request: ClaudeSwitchRequest(entryID: "synthetic-claude-b", code: true, desk: true, choice: true), close: {}, login: {})
-            let choiceSize = render(choice, size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-sheet-claude-switch.png"))
-            print("\(appearance)/sheet-claude-switch: \(choiceSize.width) × \(choiceSize.height)")
+            shot("sheet-claude-switch",
+                 ClaudeSwitchSheet(request: ClaudeSwitchRequest(entryID: "synthetic-claude-b", code: true, desk: true, choice: true), close: {}, login: {}))
             // A saved Claude account with two kinds of reset card to choose from.
             Fixture.load("claude2", into: state)
             let claudeB = state.directory!.accounts.first { $0.id == "synthetic-claude-b" }!
-            let resetSize = render(ResetSheet(account: claudeB, creditID: nil, requestID: "r", expiresAt: claudeB.nextReset?.expiresAt, retry: false, close: {}),
-                                   size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-sheet-reset-claude.png"))
-            print("\(appearance)/sheet-reset-claude: \(resetSize.width) × \(resetSize.height)")
+            shot("sheet-reset-claude", ResetSheet(account: claudeB, creditID: nil, requestID: "r", expiresAt: claudeB.nextReset?.expiresAt, retry: false, close: {}))
             for (name, scenario) in [("sheet-network-waiting", "netwaiting"), ("sheet-network-wrong", "netwrong")] {
                 Fixture.load(scenario, into: state)
-                let size = render(NetworkProgressSheet(close: {}, retry: { _ in }), size: nil, appearance: appearance,
-                                  to: output.appendingPathComponent("\(appearance)-\(name).png"))
-                print("\(appearance)/\(name): \(size.width) × \(size.height)")
+                shot(name, NetworkProgressSheet(close: {}, retry: { _ in }))
             }
             Fixture.load("netwaiting", into: state)
             _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-menubar-network-waiting.png"))
@@ -4826,29 +4916,22 @@ struct PreviewUsageBackend: UsageBackend {
             UserDefaults.standard.removeObject(forKey: ClaudeUse.key)
             Fixture.load("default", into: state)
             ClaudeLogin.waiting(state)
-            let loginSize = render(LoginView(provider: "claude").background(Palette.card), size: nil, appearance: appearance,
-                                   to: output.appendingPathComponent("\(appearance)-sheet-login-claude.png"))
-            print("\(appearance)/sheet-login-claude: \(loginSize.width) × \(loginSize.height)")
+            shot("sheet-login-claude", LoginView(provider: "claude").background(Palette.card))
             state.login = nil
             state.loginTarget = nil
             Fixture.load("connected", into: state)
-            let switchSize = render(SwitchSheet(account: state.directory!.accounts.first { $0.id == "synthetic-nova" }!, close: {}).background(Palette.card),
-                                    size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-sheet-switch-desktop.png"))
-            print("\(appearance)/sheet-switch-desktop: \(switchSize.width) × \(switchSize.height)")
+            shot("sheet-switch-desktop", SwitchSheet(account: state.directory!.accounts.first { $0.id == "synthetic-nova" }!, close: {}).background(Palette.card))
             for (name, scenario, use) in [("sheet-desktop-connection-on", "connected", CodexUse.both), ("sheet-desktop-connection-unmanaged", "unmanaged", .both),
                                           ("sheet-switch-takeover", "unmanaged", .both), ("sheet-switch-plain", "hotoff", .both), ("sheet-switch-cli", "hotoff", .cli)] {
                 UserDefaults.standard.set(use.rawValue, forKey: CodexUse.key)
                 Fixture.load(scenario, into: state)
                 let view = name.hasPrefix("sheet-desktop") ? AnyView(CodexConnectSheet(close: {}))
                     : AnyView(SwitchSheet(account: state.directory!.accounts.first { $0.id == "synthetic-nova" }!, close: {}))
-                let size = render(view.background(Palette.card), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
-                print("\(appearance)/\(name): \(size.width) × \(size.height)")
+                shot(name, view.background(Palette.card))
             }
             UserDefaults.standard.removeObject(forKey: CodexUse.key)
             Fixture.load("claude2", into: state)
-            let claudeSize = render(SwitchSheet(account: state.directory!.accounts.first { $0.id == "synthetic-claude-b" }!, close: {}).background(Palette.card),
-                                    size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-sheet-switch-claude.png"))
-            print("\(appearance)/sheet-switch-claude: \(claudeSize.width) × \(claudeSize.height)")
+            shot("sheet-switch-claude", SwitchSheet(account: state.directory!.accounts.first { $0.id == "synthetic-claude-b" }!, close: {}).background(Palette.card))
             // The service is gone: nothing it published stays on screen.
             state.isConnected = false
             state.directory = nil

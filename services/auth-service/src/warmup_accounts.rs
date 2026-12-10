@@ -173,13 +173,7 @@ impl Accounts {
     /// The account's 见底线 as set, whether or not the strategy runs; without a rule only an
     /// exhausted seven-day quota holds a warm-up back.
     fn warmup_line(&self, id: &str) -> f64 {
-        self.db
-            .automation
-            .config
-            .accounts
-            .iter()
-            .find(|r| r.id == id)
-            .map_or(0.0, |r| f64::from(r.below))
+        self.rule(id).map_or(0.0, |r| f64::from(r.below))
     }
     /// The day `time` belongs to in the plan: from its hour by hand, from its span when automatic.
     fn warmup_day(&self, account: &Account, plan: &Plan, time: u64) -> Option<u64> {
@@ -362,12 +356,7 @@ impl Accounts {
     /// A companion-mod report: a Claude Code session (CLI or SDK; the mod reports nothing for
     /// Claude 桌面) on the default login is in use.
     pub(super) fn warmup_turn(&mut self, time: u64) {
-        let id = self
-            .db
-            .accounts
-            .iter()
-            .find(|a| a.provider == "claude" && a.native)
-            .map(|a| a.id.clone());
+        let id = self.signed_in("claude").map(|a| a.id.clone());
         self.db.activity.turn(id.as_deref(), time);
         self.activity_changed();
     }
@@ -386,12 +375,7 @@ impl Accounts {
     }
     /// The Claude accounts in use on this Mac now: Claude Code's default login and Chat's.
     fn claude_in_use(&self) -> Vec<String> {
-        let code = self
-            .db
-            .accounts
-            .iter()
-            .find(|a| a.provider == "claude" && a.native)
-            .map(|a| a.id.clone());
+        let code = self.signed_in("claude").map(|a| a.id.clone());
         code.into_iter()
             .chain(self.desktop_claude_account())
             .collect()
@@ -580,12 +564,7 @@ impl Accounts {
         } else {
             vec![]
         };
-        let code = self
-            .db
-            .accounts
-            .iter()
-            .find(|a| a.provider == "claude" && a.native)
-            .map(|a| a.id.clone());
+        let code = self.signed_in("claude").map(|a| a.id.clone());
         let desk = self.desktop_claude_account();
         let mut eligible = vec![];
         for a in autos {

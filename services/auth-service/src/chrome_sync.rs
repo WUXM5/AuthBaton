@@ -15,30 +15,29 @@
 //! - Metadata stored in `<root>/chrome-sync/meta.json` (`0600`) and snapshots published over UI IPC
 //!   never contain cookie values or raw account UUIDs (opaque 12-hex `handle` only).
 
-use crate::claude_desktop::DesktopIdentity;
+use crate::claude_desktop::{DesktopIdentity, handle_of};
 use crate::platform::{Platform, Result, private_dir};
+use crate::status::now;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 pub const EXTENSION_ID: &str = "hkegchjkdgmjdgeioonhbjgdfeaobdfj";
 pub const NATIVE_HOST_NAME: &str = "io.github.wuxm5.authbaton.chrome";
 const EXTENSION_VERSION: &str = "0.1.0";
 const VERSION_FILE: &str = ".authbaton-version";
-const VAULT_SERVICE: &str = "io.github.wuxm5.authbaton.vault";
 const MAX_NATIVE_MESSAGE_BYTES: usize = 1024 * 1024;
 const SWITCH_TIMEOUT_SECS: u64 = 35;
+const BUSY: &str = "Chrome 扩展还在处理上一次操作，请稍后重试";
 
 const EMBED_MANIFEST_JSON: &str = include_str!("../../../integrations/chrome-sync/manifest.json");
 const EMBED_BACKGROUND_JS: &str = include_str!("../../../integrations/chrome-sync/background.js");
@@ -102,7 +101,6 @@ struct ClaudeExtInfo {
 struct SharedState {
     install_state: InstallState,
     connected: bool,
-    extension_version: Option<String>,
     chrome_signed_in: bool,
     chrome_account_uuid: Option<String>,
     chrome_email: Option<String>,
@@ -120,6 +118,23 @@ struct SharedState {
     last_error: Option<String>,
     last_notice: Option<String>,
     meta: MetaStore,
+}
+
+impl SharedState {
+    /// Nobody is waited for to log in to the Claude extension any more.
+    fn clear_awaiting(&mut self) {
+        self.awaiting_login_uuid = None;
+        self.awaiting_login_email = None;
+        self.oauth_armed_until = None;
+    }
+
+    /// A result ends the request it answers. One that answers another, the popup's own or one that
+    /// timed out, says nothing about the request in flight.
+    fn awaits_another(&self, result: &Value) -> bool {
+        self.pending_request_id
+            .as_deref()
+            .is_some_and(|id| result["request_id"] != id)
+    }
 }
 
 struct Context {
@@ -257,7 +272,7 @@ impl Runtime {
             st.meta.accounts.keys().cloned().collect()
         };
         for uuid in &uuids {
-            let _ = ctx.platform.delete_key(VAULT_SERVICE, &vault_id(uuid));
+            let _ = ctx.platform.vault_delete(&vault_id(uuid));
         }
         let _ = fs::remove_file(&ctx.manifest_path);
         let _ = fs::remove_file(&ctx.launcher_path);
@@ -288,8 +303,11 @@ impl Runtime {
         let req_id = next_id(ctx);
         {
             let mut st = ctx.state.lock().unwrap();
+            if st.busy {
+                return Err(BUSY);
+            }
             st.busy = true;
-            st.busy_since = Some(now_secs());
+            st.busy_since = Some(now());
             st.pending_request_id = Some(req_id.clone());
             st.last_error = None;
             st.last_notice = Some("正在清空 Chrome 本地 Cookie 以登录新账号…".into());
@@ -318,14 +336,12 @@ impl Runtime {
                 .cloned()
         }
         .ok_or("找不到这个已保存的 Chrome 账号会话")?;
-        ctx.platform.delete_key(VAULT_SERVICE, &vault_id(&uuid))?;
+        ctx.platform.vault_delete(&vault_id(&uuid))?;
         let mut st = ctx.state.lock().unwrap();
         st.meta.accounts.remove(&uuid);
         let _ = save_meta(&ctx.meta_path, &st.meta);
         if st.awaiting_login_uuid.as_deref() == Some(uuid.as_str()) {
-            st.awaiting_login_uuid = None;
-            st.awaiting_login_email = None;
-            st.oauth_armed_until = None;
+            st.clear_awaiting();
         }
         Ok(())
     }
@@ -386,8 +402,12 @@ impl Runtime {
             if !st.connected {
                 return Err("还没连上 Chrome 扩展；请先在 Chrome 加载并启用 AuthBaton Chrome Sync");
             }
+            // The extension starts on each message as it comes: two would change cookies at once.
+            if st.busy {
+                return Err(BUSY);
+            }
             st.busy = true;
-            st.busy_since = Some(now_secs());
+            st.busy_since = Some(now());
             st.pending_request_id = Some(req_id.clone());
             st.pending_target_uuid = Some(account_uuid.to_string());
             st.pending_target_email = (!email.is_empty()).then_some(email);
@@ -443,9 +463,7 @@ impl Runtime {
                 drop(st);
                 let mut st = ctx.state.lock().unwrap();
                 st.missing_session_uuid = Some(account_uuid.to_string());
-                st.awaiting_login_uuid = None;
-                st.awaiting_login_email = None;
-                st.oauth_armed_until = None;
+                st.clear_awaiting();
                 st.last_notice = Some(
                     "Chrome 还没保存当前桌面账号的网页会话，点「本地切空登新号」登录一次即可自动同步"
                         .into(),
@@ -460,7 +478,7 @@ impl Runtime {
         let Some(ctx) = &self.ctx else {
             return;
         };
-        let now = now_secs();
+        let now = now();
         let mut st = ctx.state.lock().unwrap();
         if st.busy
             && st
@@ -506,7 +524,7 @@ impl Runtime {
         };
 
         let st = ctx.state.lock().unwrap();
-        let now = now_secs();
+        let now = now();
         let desktop_uuid = desktop.map(|d| d.account_uuid.as_str());
         let desktop_matches = desktop_uuid.is_some()
             && st.chrome_signed_in
@@ -631,55 +649,60 @@ impl Runtime {
 /// JSON on AuthBaton's private `0600` Unix socket.
 pub fn run_native_host(socket_path: &Path) -> Result<()> {
     let stream = UnixStream::connect(socket_path).map_err(|_| "无法连接 AuthBaton Chrome 同步服务")?;
-    let reader_stream = stream.try_clone().map_err(|_| "无法复制本地连接")?;
-    let mut writer_stream = stream;
+    bridge(stream, io::stdin(), io::stdout())
+}
+
+/// Ends when the service's side of the socket does, though Chrome still holds stdin open: the
+/// host going away is what tells Chrome, and the extension connects again.
+fn bridge(
+    stream: UnixStream,
+    mut stdin: impl Read + Send + 'static,
+    mut stdout: impl Write,
+) -> Result<()> {
+    let mut writer_stream = stream.try_clone().map_err(|_| "无法复制本地连接")?;
+
+    // Chrome stdin -> Socket
+    std::thread::spawn(move || {
+        loop {
+            let payload = match read_native_frame(&mut stdin) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) | Err(_) => break,
+            };
+            // Validate JSON and strip any embedded newlines so socket framing stays 1 line = 1 message.
+            let Ok(value) = serde_json::from_slice::<Value>(&payload) else {
+                continue;
+            };
+            let Ok(compact) = serde_json::to_vec(&value) else {
+                continue;
+            };
+            if writer_stream.write_all(&compact).is_err()
+                || writer_stream.write_all(b"\n").is_err()
+                || writer_stream.flush().is_err()
+            {
+                break;
+            }
+        }
+        let _ = writer_stream.shutdown(std::net::Shutdown::Both);
+    });
 
     // Socket -> Chrome stdout
-    let sock_to_stdout = std::thread::spawn(move || {
-        let mut reader = BufReader::new(reader_stream);
-        let mut stdout = io::stdout().lock();
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    if write_native_frame(&mut stdout, trimmed.as_bytes()).is_err() {
-                        break;
-                    }
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if write_native_frame(&mut stdout, trimmed.as_bytes()).is_err() {
+                    break;
                 }
             }
         }
-    });
-
-    // Chrome stdin -> Socket
-    let mut stdin = io::stdin().lock();
-    loop {
-        let payload = match read_native_frame(&mut stdin) {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) | Err(_) => break,
-        };
-        // Validate JSON and strip any embedded newlines so socket framing stays 1 line = 1 message.
-        let Ok(value) = serde_json::from_slice::<Value>(&payload) else {
-            continue;
-        };
-        let Ok(compact) = serde_json::to_vec(&value) else {
-            continue;
-        };
-        if writer_stream.write_all(&compact).is_err()
-            || writer_stream.write_all(b"\n").is_err()
-            || writer_stream.flush().is_err()
-        {
-            break;
-        }
     }
-
-    let _ = writer_stream.shutdown(std::net::Shutdown::Both);
-    let _ = sock_to_stdout.join();
     Ok(())
 }
 
@@ -722,7 +745,7 @@ fn accept_loop(listener: UnixListener, ctx: Arc<Context>) {
                 if ctx.stop.load(Ordering::Acquire) {
                     break;
                 }
-                if !same_uid(&stream) {
+                if crate::platform::same_user(&stream).is_err() {
                     continue;
                 }
                 let _ = stream.set_nonblocking(false);
@@ -781,6 +804,7 @@ fn handle_connection(conn_id: u64, stream: UnixStream, ctx: Arc<Context>) {
         st.connected = false;
         st.busy = false;
         st.busy_since = None;
+        st.pending_request_id = None;
     }
 }
 
@@ -792,9 +816,6 @@ fn process_inbound(ctx: &Arc<Context>, msg: &Value) {
         "hello" | "pong" => {
             let mut st = ctx.state.lock().unwrap();
             st.connected = true;
-            if let Some(ver) = msg.get("extension_version").and_then(Value::as_str) {
-                st.extension_version = Some(ver.to_string());
-            }
             if let Some(ext) = parse_claude_ext(msg.get("claude_ext")) {
                 st.claude_ext = ext;
             }
@@ -886,6 +907,9 @@ fn process_inbound(ctx: &Arc<Context>, msg: &Value) {
                 .map(str::to_string);
 
             let mut st = ctx.state.lock().unwrap();
+            if st.awaits_another(msg) {
+                return;
+            }
             st.busy = false;
             st.busy_since = None;
             st.pending_request_id = None;
@@ -898,7 +922,7 @@ fn process_inbound(ctx: &Arc<Context>, msg: &Value) {
                 st.chrome_signed_in = true;
                 st.chrome_account_uuid = account_uuid.clone().or(target_uuid.clone());
                 st.chrome_email = email.clone().or(target_email.clone());
-                st.last_sync_at = Some(now_secs());
+                st.last_sync_at = Some(now());
                 st.last_error = None;
                 st.missing_session_uuid = None;
                 if st.claude_ext.installed && (ext_reset_ok || armed_until.is_some()) {
@@ -907,15 +931,11 @@ fn process_inbound(ctx: &Arc<Context>, msg: &Value) {
                     st.oauth_armed_until = armed_until;
                     st.last_notice = Some("已切换网页登录并重置插件，点 Claude 插件的 Log in 即可自动授权".into());
                 } else {
-                    st.awaiting_login_uuid = None;
-                    st.awaiting_login_email = None;
-                    st.oauth_armed_until = None;
+                    st.clear_awaiting();
                     st.last_notice = None;
                 }
             } else {
-                st.awaiting_login_uuid = None;
-                st.awaiting_login_email = None;
-                st.oauth_armed_until = None;
+                st.clear_awaiting();
                 st.last_error = error.or_else(|| Some("切换 Chrome 登录失败".into()));
             }
         }
@@ -927,6 +947,9 @@ fn process_inbound(ctx: &Arc<Context>, msg: &Value) {
                 .and_then(Value::as_str)
                 .map(str::to_string);
             let mut st = ctx.state.lock().unwrap();
+            if st.awaits_another(msg) {
+                return;
+            }
             st.busy = false;
             st.busy_since = None;
             st.pending_request_id = None;
@@ -937,9 +960,7 @@ fn process_inbound(ctx: &Arc<Context>, msg: &Value) {
                 st.chrome_signed_in = false;
                 st.chrome_account_uuid = None;
                 st.chrome_email = None;
-                st.awaiting_login_uuid = None;
-                st.awaiting_login_email = None;
-                st.oauth_armed_until = None;
+                st.clear_awaiting();
                 st.last_error = None;
                 st.last_notice = Some("已清空本地 Cookie，请在 Chrome 登录新账号".into());
             } else {
@@ -958,10 +979,8 @@ fn process_inbound(ctx: &Arc<Context>, msg: &Value) {
                     st.last_notice = Some("已自动点击 Authorize，等待授权完成…".into());
                 }
                 "completed" => {
-                    st.awaiting_login_uuid = None;
-                    st.awaiting_login_email = None;
-                    st.oauth_armed_until = None;
-                    st.last_sync_at = Some(now_secs());
+                    st.clear_awaiting();
+                    st.last_sync_at = Some(now());
                     st.last_error = None;
                     st.last_notice = Some("Chrome 的 Claude 插件已完成自动授权".into());
                 }
@@ -1000,7 +1019,7 @@ fn store_account_cookies(
             "cookies": cookies,
         }),
     )?;
-    let now = now_secs();
+    let now = now();
     let mut st = ctx.state.lock().unwrap();
     let saved_at = st
         .meta
@@ -1136,31 +1155,9 @@ fn bind_private_socket(path: &Path) -> io::Result<UnixListener> {
             .mode(0o700)
             .create(parent)?;
     }
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_socket() => {
-            fs::remove_file(path)?;
-        }
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "chrome sync socket path occupied by non-socket",
-            ));
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    let listener = UnixListener::bind(path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    let listener = crate::platform::bind_socket(path)?;
     listener.set_nonblocking(true)?;
     Ok(listener)
-}
-
-fn same_uid(stream: &UnixStream) -> bool {
-    let mut uid: libc::uid_t = 0;
-    let mut gid: libc::gid_t = 0;
-    // SAFETY: valid open unix domain socket fd and valid out pointers.
-    let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
-    rc == 0 && uid == unsafe { libc::geteuid() }
 }
 
 fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
@@ -1252,7 +1249,7 @@ fn parse_orgs(v: Option<&Value>) -> Vec<OrgMeta> {
 
 fn next_id(ctx: &Context) -> String {
     let n = ctx.next_req_id.fetch_add(1, Ordering::Relaxed);
-    format!("cs-{}-{n}", now_secs())
+    format!("cs-{}-{n}", now())
 }
 
 fn vault_id(account_uuid: &str) -> String {
@@ -1266,62 +1263,20 @@ fn valid_uuid_like(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-pub fn handle_of(account_uuid: &str) -> String {
-    let digest = Sha256::digest(account_uuid.as_bytes());
-    let mut out = String::with_capacity(12);
-    for byte in &digest[..6] {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
-}
-
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
     use std::io::Cursor;
 
     fn make_fixture_platform(dir: &Path) -> Platform {
-        let store_path = dir.join("fake-vault.json");
-        let helper = dir.join("fake-helper.py");
-        let script = format!(
-            r#"#!/usr/bin/env python3
-import json, os, sys
-p = {store_path:?}
-req = json.loads(sys.stdin.read())
-db = json.load(open(p)) if os.path.exists(p) else {{}}
-op = req["operation"]
-key = f"{{req.get('service','')}}:{{req.get('account','')}}"
-if op == "write":
-    db[key] = req["value"]
-    open(p, "w").write(json.dumps(db))
-    print(json.dumps({{"status": "ok"}}))
-elif op == "read":
-    if key in db:
-        print(json.dumps({{"status": "ok", "value": db[key]}}))
-    else:
-        print(json.dumps({{"status": "missing"}}))
-elif op == "delete":
-    db.pop(key, None)
-    open(p, "w").write(json.dumps(db))
-    print(json.dumps({{"status": "ok"}}))
-else:
-    print(json.dumps({{"status": "ok"}}))
-"#
-        );
-        fs::write(&helper, script).unwrap();
+        let helper = dir.join("fake-store.py");
+        fs::write(&helper, crate::platform::FAKE_STORE).unwrap();
         fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
         Platform {
             helper,
@@ -1358,9 +1313,9 @@ else:
         assert!(read_native_frame(&mut bad).is_err());
     }
 
-    #[test]
-    fn install_capture_switch_oauth_and_uninstall_closed_loop_with_zero_secret_leaks() {
-        let tmp = PathBuf::from(format!("/tmp/am-cs-{}", std::process::id()));
+    /// A runtime on a temporary root and home of its own, with the fixture credential store.
+    fn stage(name: &str) -> (PathBuf, PathBuf, PathBuf, Platform, Runtime) {
+        let tmp = PathBuf::from(format!("/tmp/{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         let root = tmp.join("root");
         let home = tmp.join("home");
@@ -1371,13 +1326,18 @@ else:
             .unwrap();
         fs::create_dir_all(&home).unwrap();
         let platform = make_fixture_platform(&tmp);
-
-        let mut rt = Runtime::start_with_paths(
+        let rt = Runtime::start_with_paths(
             &root,
             &home,
             PathBuf::from("/Applications/AuthManager.app/Contents/MacOS/auth-service"),
             platform.clone(),
         );
+        (tmp, root, home, platform, rt)
+    }
+
+    #[test]
+    fn install_capture_switch_oauth_and_uninstall_closed_loop_with_zero_secret_leaks() {
+        let (tmp, root, home, platform, mut rt) = stage("am-cs");
         assert!(rt.is_active());
 
         // 1. Install deploys extension dir, launcher, and NativeMessagingHosts manifest.
@@ -1471,7 +1431,7 @@ else:
         assert_eq!(cmd["arm_oauth"], true);
 
         // 4. Extension reports switch_result (armed) -> state becomes awaiting_login.
-        let armed_until = now_secs() + 90;
+        let armed_until = now() + 90;
         let switch_res = json!({
             "type": "switch_result",
             "request_id": cmd["request_id"],
@@ -1541,24 +1501,7 @@ else:
 
     #[test]
     fn missing_session_clear_login_forget_and_oauth_failure_states() {
-        let tmp = PathBuf::from(format!("/tmp/am-cs-b-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        let root = tmp.join("root");
-        let home = tmp.join("home");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&root)
-            .unwrap();
-        fs::create_dir_all(&home).unwrap();
-        let platform = make_fixture_platform(&tmp);
-
-        let mut rt = Runtime::start_with_paths(
-            &root,
-            &home,
-            PathBuf::from("/Applications/AuthManager.app/Contents/MacOS/auth-service"),
-            platform.clone(),
-        );
+        let (tmp, root, _, platform, mut rt) = stage("am-cs-b");
         rt.install().unwrap();
 
         let mut client = UnixStream::connect(root.join("chrome-sync.sock")).unwrap();
@@ -1662,5 +1605,130 @@ else:
 
         rt.stop();
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn one_cookie_change_at_a_time_and_only_its_own_result_ends_it() {
+        let (tmp, root, _, _, mut rt) = stage("am-cs-c");
+        rt.install().unwrap();
+        let mut client = UnixStream::connect(root.join("chrome-sync.sock")).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        let until = |rt: &Runtime, done: &dyn Fn(&Value) -> bool| {
+            for _ in 0..80 {
+                if done(&rt.snapshot(true, None)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            panic!("never seen: {}", rt.snapshot(true, None));
+        };
+
+        let acct_a = "aaaaaaaa-1111-4111-8111-111111111111";
+        let acct_b = "bbbbbbbb-2222-4222-8222-222222222222";
+        for (uuid, email) in [
+            (acct_a, "nova@example.test"),
+            (acct_b, "orbit@example.test"),
+        ] {
+            writeln!(
+                client,
+                "{}",
+                json!({"type": "save_snapshot", "account_uuid": uuid, "email": email, "orgs": [],
+                    "cookies": [{"name": "sessionKey", "value": "sk-ant-sid02-SYNTHETIC", "domain": ".claude.ai"}]})
+            )
+            .unwrap();
+        }
+        until(&rt, &|s| {
+            s["saved_accounts"].as_array().is_some_and(|a| a.len() == 2)
+        });
+
+        rt.sync_to_account(acct_b, None).unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let switch: Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(switch["type"], "switch_account");
+        // While the extension changes cookies nothing else is sent to it.
+        assert_eq!(rt.sync_to_account(acct_a, None), Err(BUSY));
+        assert_eq!(rt.clear_for_login(), Err(BUSY));
+        // What the popup did, and the answer to a request that timed out, do not end this one.
+        for stray in [
+            json!({"type": "clear_result", "request_id": "popup", "ok": true}),
+            json!({"type": "switch_result", "request_id": "cs-0-0", "ok": true, "account_uuid": acct_a}),
+            json!({"type": "oauth_event", "event": "clicked_authorize"}),
+        ] {
+            writeln!(client, "{stray}").unwrap();
+        }
+        until(&rt, &|s| {
+            s["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("Authorize"))
+        });
+        let snap = rt.snapshot(true, None);
+        assert_eq!(
+            (&snap["state"], &snap["chrome_email"]),
+            (&json!("syncing"), &json!(null))
+        );
+        writeln!(
+            client,
+            "{}",
+            json!({"type": "switch_result", "request_id": switch["request_id"], "ok": true,
+                "account_uuid": acct_b, "email": "orbit@example.test"})
+        )
+        .unwrap();
+        until(&rt, &|s| s["busy"] == false);
+        assert_eq!(
+            rt.snapshot(true, None)["chrome_email"],
+            "orbit@example.test"
+        );
+        // A request is over when its connection is. With none waiting, a result is what Chrome
+        // did: the popup cleared it.
+        rt.sync_to_account(acct_a, None).unwrap();
+        drop((client, reader));
+        until(&rt, &|s| s["connected"] == false);
+        let mut client = UnixStream::connect(root.join("chrome-sync.sock")).unwrap();
+        until(&rt, &|s| s["connected"] == true);
+        writeln!(
+            client,
+            "{}",
+            json!({"type": "clear_result", "request_id": "popup", "ok": true})
+        )
+        .unwrap();
+        until(&rt, &|s| s["chrome_email"].is_null());
+
+        rt.stop();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn the_native_host_ends_when_the_service_s_side_of_the_socket_does() {
+        let (mut service, host) = UnixStream::pair().unwrap();
+        let (mut chrome_out, stdin) = UnixStream::pair().unwrap();
+        let (stdout, mut chrome_in) = UnixStream::pair().unwrap();
+        for stream in [&service, &chrome_in] {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+        }
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(bridge(host, stdin, stdout)));
+
+        write_native_frame(&mut chrome_out, br#"{"type": "hello"}"#).unwrap();
+        let mut line = String::new();
+        BufReader::new(&service).read_line(&mut line).unwrap();
+        assert_eq!(line, "{\"type\":\"hello\"}\n");
+        service
+            .write_all(b"{\"type\":\"capture_current\"}\n")
+            .unwrap();
+        assert_eq!(
+            read_native_frame(&mut chrome_in).unwrap().unwrap(),
+            br#"{"type":"capture_current"}"#
+        );
+        // The service restarts. Chrome still holds the host's stdin open and sends nothing: only
+        // the host ending tells Chrome, and the extension connects again.
+        drop(service);
+        assert_eq!(ended.recv_timeout(Duration::from_secs(3)), Ok(Ok(())));
+        drop(chrome_out);
     }
 }

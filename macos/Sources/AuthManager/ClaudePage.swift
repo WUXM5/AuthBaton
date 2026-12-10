@@ -392,7 +392,7 @@ private struct ClaudeSide: View {
     // An external source signs this account in and renews it: when what it lends runs out, and the way to its page.
     private var sourceRenewal: some View {
         let external = account.external ?? AccountExternal()
-        let stamps: [(String, Double?)] = [("Access 到期", account.expiresAt), ("登录期限", account.refreshExpiresAt)]
+        let stamps: [Stamp] = [("Access 到期", account.expiresAt, nil), ("登录期限", account.refreshExpiresAt, nil)]
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
                 Icon(.link, size: 15, color: external.trouble ? Palette.attention : Palette.ink2, weight: 2)
@@ -402,27 +402,10 @@ private struct ClaudeSide: View {
                 .font(.system(size: 11)).foregroundStyle(Palette.ink3)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 24).padding(.top, 3.5)
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 7) {
-                ForEach(stamps, id: \.0) { stamp in
-                    GridRow {
-                        Text(stamp.0).foregroundStyle(Palette.ink3)
-                        Text(stamp.1.map { When.text($0) } ?? "暂无记录").monospacedDigit()
-                            .foregroundStyle(stamp.1 == nil ? Palette.ink3 : Palette.ink)
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                            .help(stamp.1.map(When.exact) ?? "")
-                    }
-                }
-            }
-            .font(.system(size: 11))
-            .padding(.top, 10)
+            stampGrid(stamps)
             ExternalWebLink(title: "去来源网页", address: external.manageUrl ?? directory.source(of: account)?.manageUrl)
                 .padding(.top, 12)
-            if let notice = account.loginNotice {
-                Text(notice.message).font(.system(size: 11))
-                    .foregroundStyle(notice.needsAttention ? Palette.attentionText : Palette.ink3)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 9)
-            }
+            loginNoticeLine
         }
         .padding(.horizontal, 17).padding(.vertical, 15)
         .loopCard()
@@ -432,15 +415,15 @@ private struct ClaudeSide: View {
         let checked = [account.lastLocal, account.lastOnline].compactMap { $0 }.max()
         let paused = account.automatic && account.state == "reauth"
         let checkDisabled = service.accountBusy || (directory.checksBlocked ?? true) || account.checkStatus != nil
-        var stamps: [(String, Double?, String)] = [
+        var stamps: [Stamp] = [
             ("最近检查", checked, [("本地检查", account.lastLocal), ("认证检查", account.lastOnline), ("最近续期", account.lastRefresh)]
                 .map { "\($0.0) \($0.1.map(When.exact) ?? "暂无记录")" }.joined(separator: "\n")),
         ]
         if account.automatic && !["reauth", "attention", "pending"].contains(account.state) {
-            stamps.append(("下次自动处理", account.nextCheck, When.exact(account.nextCheck)))
+            stamps.append(("下次自动处理", account.nextCheck, nil))
         }
-        if let expiry = account.expiresAt { stamps.append(("Access 到期", expiry, When.exact(expiry))) }
-        if let expiry = account.refreshExpiresAt { stamps.append(("登录期限", expiry, When.exact(expiry))) }
+        if let expiry = account.expiresAt { stamps.append(("Access 到期", expiry, nil)) }
+        if let expiry = account.refreshExpiresAt { stamps.append(("登录期限", expiry, nil)) }
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
                 Icon(.shield, size: 15, color: Palette.ink2)
@@ -455,19 +438,7 @@ private struct ClaudeSide: View {
             Text(paused ? "开着，但要先处理上面的问题才会继续" : account.renewalLabel ?? "定期联网检查，快到期时续期")
                 .font(.system(size: 11)).foregroundStyle(Palette.ink3)
                 .padding(.leading, 24).padding(.top, 3.5)
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 7) {
-                ForEach(stamps, id: \.0) { stamp in
-                    GridRow {
-                        Text(stamp.0).foregroundStyle(Palette.ink3)
-                        Text(stamp.1.map { When.text($0) } ?? "暂无记录").monospacedDigit()
-                            .foregroundStyle(stamp.1 == nil ? Palette.ink3 : Palette.ink)
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                            .help(stamp.2)
-                    }
-                }
-            }
-            .font(.system(size: 11))
-            .padding(.top, 10)
+            stampGrid(stamps)
             HStack(spacing: 7) {
                 Button("本地检查") { check(online: false) }.buttonStyle(.pill(.secondary)).help("只查本机凭据，不联网")
                     .disabled(checkDisabled)
@@ -475,12 +446,7 @@ private struct ClaudeSide: View {
                     .disabled(checkDisabled || account.state == "unsaved")
             }
             .padding(.top, 12)
-            if let notice = account.loginNotice {
-                Text(notice.message).font(.system(size: 11))
-                    .foregroundStyle(notice.needsAttention ? Palette.attentionText : Palette.ink3)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 9)
-            }
+            loginNoticeLine
         }
         .padding(.horizontal, 17).padding(.vertical, 15)
         .loopCard()
@@ -489,7 +455,7 @@ private struct ClaudeSide: View {
     // The centre renews this account: no switch to turn, only when it renewed and when it renews next.
     private var cloudRenewal: some View {
         let cloud = account.cloud
-        let stamps: [(String, Double?)] = [("最近续期", cloud?.lastRefresh), ("下一次续期", cloud?.nextRefresh), ("Access 到期", cloud?.accessExpiresAt)]
+        let stamps: [Stamp] = [("最近续期", cloud?.lastRefresh, nil), ("下一次续期", cloud?.nextRefresh, nil), ("Access 到期", cloud?.accessExpiresAt, nil)]
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
                 CloudShape().fill(account.cloudTrouble != nil ? Palette.attention : Palette.ink2).frame(width: 15, height: 15)
@@ -500,19 +466,7 @@ private struct ClaudeSide: View {
                 .font(.system(size: 11)).foregroundStyle(Palette.ink3)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 24).padding(.top, 3.5)
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 7) {
-                ForEach(stamps, id: \.0) { stamp in
-                    GridRow {
-                        Text(stamp.0).foregroundStyle(Palette.ink3)
-                        Text(stamp.1.map { When.text($0) } ?? "暂无记录").monospacedDigit()
-                            .foregroundStyle(stamp.1 == nil ? Palette.ink3 : Palette.ink)
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                            .help(stamp.1.map(When.exact) ?? "")
-                    }
-                }
-            }
-            .font(.system(size: 11))
-            .padding(.top, 10)
+            stampGrid(stamps)
             HStack(spacing: 7) {
                 Button("云端状态检查") { Task { await service.cloudAction("refresh") } }.buttonStyle(.pill(.secondary))
                     .help("从认证中心同步这个账号的续期状态")
@@ -524,6 +478,34 @@ private struct ClaudeSide: View {
         }
         .padding(.horizontal, 17).padding(.vertical, 15)
         .loopCard()
+    }
+
+    // A date on one of these cards: what it is and when, in words; hovering gives the exact time, or the note.
+    private typealias Stamp = (title: String, at: Double?, note: String?)
+
+    private func stampGrid(_ stamps: [Stamp]) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 7) {
+            ForEach(stamps, id: \.title) { stamp in
+                GridRow {
+                    Text(stamp.title).foregroundStyle(Palette.ink3)
+                    Text(stamp.at.map { When.text($0) } ?? "暂无记录").monospacedDigit()
+                        .foregroundStyle(stamp.at == nil ? Palette.ink3 : Palette.ink)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .help(stamp.note ?? stamp.at.map(When.exact) ?? "")
+                }
+            }
+        }
+        .font(.system(size: 11))
+        .padding(.top, 10)
+    }
+
+    @ViewBuilder private var loginNoticeLine: some View {
+        if let notice = account.loginNotice {
+            Text(notice.message).font(.system(size: 11))
+                .foregroundStyle(notice.needsAttention ? Palette.attentionText : Palette.ink3)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 9)
+        }
     }
 
     private func check(online: Bool) {

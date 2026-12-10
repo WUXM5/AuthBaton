@@ -1,8 +1,10 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
@@ -12,6 +14,11 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 pub type Result<T> = std::result::Result<T, &'static str>;
+
+/// The Keychain service the Vault's items are kept under. The credential helper holds the name
+/// for the real Keychain; here only the fixture store of a test is told it.
+#[cfg(test)]
+pub(crate) const VAULT: &str = "io.github.wuxm5.authbaton.vault";
 
 #[derive(Clone)]
 pub struct Platform {
@@ -112,21 +119,6 @@ impl Platform {
         }
         Ok(())
     }
-    pub fn delete_key(&self, service: &str, account: &str) -> Result<()> {
-        #[cfg(test)]
-        if self.fixture_keychain {
-            return self.fixture_delete_key(service, account);
-        }
-        if service == "io.github.wuxm5.authbaton.vault" {
-            let result = self.invoke(json!({"operation":"vault.delete","account":account}))?;
-            return if result["status"] == "ok" {
-                Ok(())
-            } else {
-                Err("无法清理临时账号凭据")
-            };
-        }
-        self.native_delete_key(service, account)
-    }
     #[cfg(test)]
     fn fixture_delete_key(&self, service: &str, account: &str) -> Result<()> {
         let output =
@@ -162,6 +154,12 @@ impl Platform {
         if self.fixture_keychain {
             return self.fixture_read_key(service, account);
         }
+        self.find_password(service, account)?
+            .map(|bytes| decode_security_value(&bytes))
+            .transpose()
+    }
+    /// What `security` prints for an item's value, or None when there is no such item.
+    fn find_password(&self, service: &str, account: &str) -> Result<Option<Vec<u8>>> {
         self.require_unlocked_keychain()?;
         let (status, bytes) = self.run_native_status(
             Path::new("/usr/bin/security"),
@@ -169,7 +167,7 @@ impl Platform {
             &[],
         )?;
         match status {
-            Some(0) => decode_security_value(&bytes).map(Some),
+            Some(0) => Ok(Some(bytes)),
             Some(44) => Ok(None),
             _ => Err("无法读取原生钥匙串，请检查系统访问权限"),
         }
@@ -206,6 +204,13 @@ impl Platform {
         }
         self.require_unlocked_keychain()?;
         guard()?;
+        self.run_write_plan(plan, service, account)?;
+        if self.native_read_key(service, account)?.as_ref() != Some(value) {
+            return Err("原生钥匙串保存后校验失败");
+        }
+        Ok(())
+    }
+    fn run_write_plan(&self, plan: NativeWritePlan, service: &str, account: &str) -> Result<()> {
         match plan {
             NativeWritePlan::Interactive(command) => {
                 self.run_native(Path::new("/usr/bin/security"), &["-i"], command.as_bytes())?;
@@ -229,41 +234,19 @@ impl Platform {
                 )?;
             }
         }
-        if self.native_read_key(service, account)?.as_ref() != Some(value) {
-            return Err("原生钥匙串保存后校验失败");
-        }
         Ok(())
     }
     /// An official item whose value is not JSON (Antigravity's go-keyring text), byte for byte.
     pub fn native_read_raw(&self, service: &str, account: &str) -> Result<Option<Vec<u8>>> {
-        self.require_unlocked_keychain()?;
-        let (status, bytes) = self.run_native_status(
-            Path::new("/usr/bin/security"),
-            &["find-generic-password", "-s", service, "-a", account, "-w"],
-            &[],
-        )?;
-        match status {
-            Some(0) => security_bytes(&bytes).map(Some),
-            Some(44) => Ok(None),
-            _ => Err("无法读取原生钥匙串，请检查系统访问权限"),
-        }
+        self.find_password(service, account)?
+            .map(|bytes| security_bytes(&bytes))
+            .transpose()
     }
     /// Writes such an item in place through the same `security` path, then reads it back.
     pub fn native_write_raw(&self, service: &str, account: &str, value: &[u8]) -> Result<()> {
         let plan = native_write_plan_bytes(service, account, value)?;
         self.require_unlocked_keychain()?;
-        match plan {
-            NativeWritePlan::Interactive(command) => {
-                self.run_native(Path::new("/usr/bin/security"), &["-i"], command.as_bytes())?;
-            }
-            NativeWritePlan::Large(hex) => {
-                self.run_native(
-                    Path::new("/usr/bin/security"),
-                    &["add-generic-password", "-U", "-a", account, "-s", service, "-X", &hex],
-                    &[],
-                )?;
-            }
-        }
+        self.run_write_plan(plan, service, account)?;
         if self.native_read_raw(service, account)?.as_deref() != Some(value) {
             return Err("原生钥匙串保存后校验失败");
         }
@@ -289,7 +272,7 @@ impl Platform {
     pub fn vault_read_optional(&self, id: &str) -> Result<Option<Value>> {
         #[cfg(test)]
         if self.fixture_keychain {
-            return self.read_key("io.github.wuxm5.authbaton.vault", id);
+            return self.read_key(VAULT, id);
         }
         let output = self.invoke(json!({"operation":"vault.read","account":id}))?;
         match output["status"].as_str() {
@@ -308,7 +291,7 @@ impl Platform {
     pub fn vault_write(&self, id: &str, value: &Value) -> Result<()> {
         #[cfg(test)]
         if self.fixture_keychain {
-            self.write_key("io.github.wuxm5.authbaton.vault", id, value)?;
+            self.write_key(VAULT, id, value)?;
         } else {
             self.write_vault_item(id, value)?;
         }
@@ -328,6 +311,18 @@ impl Platform {
             Ok(())
         } else {
             Err("AuthBaton 账号保存失败；未修改官方登录")
+        }
+    }
+    pub fn vault_delete(&self, id: &str) -> Result<()> {
+        #[cfg(test)]
+        if self.fixture_keychain {
+            return self.fixture_delete_key(VAULT, id);
+        }
+        let result = self.invoke(json!({"operation":"vault.delete","account":id}))?;
+        if result["status"] == "ok" {
+            Ok(())
+        } else {
+            Err("无法清理临时账号凭据")
         }
     }
     fn require_unlocked_keychain(&self) -> Result<()> {
@@ -408,17 +403,19 @@ fn security_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
     if bytes.is_empty() {
         return Err("原生钥匙串格式无效");
     }
-    if bytes.len().is_multiple_of(2) && bytes.iter().all(u8::is_ascii_hexdigit) {
-        return Ok(bytes
-            .chunks_exact(2)
+    Ok(unhex(bytes).unwrap_or_else(|| bytes.to_vec()))
+}
+/// The bytes that `hex` spells, or None when it is not hex.
+fn unhex(hex: &[u8]) -> Option<Vec<u8>> {
+    (hex.len().is_multiple_of(2) && hex.iter().all(u8::is_ascii_hexdigit)).then(|| {
+        hex.chunks_exact(2)
             .map(|pair| {
                 let high = (pair[0] as char).to_digit(16).unwrap() as u8;
                 let low = (pair[1] as char).to_digit(16).unwrap() as u8;
                 (high << 4) | low
             })
-            .collect());
-    }
-    Ok(bytes.to_vec())
+            .collect()
+    })
 }
 
 fn decode_security_value(bytes: &[u8]) -> Result<Value> {
@@ -429,20 +426,7 @@ fn decode_security_value(bytes: &[u8]) -> Result<Value> {
     let json = if bytes.first() == Some(&b'{') {
         bytes
     } else {
-        if bytes.is_empty()
-            || !bytes.len().is_multiple_of(2)
-            || !bytes.iter().all(u8::is_ascii_hexdigit)
-        {
-            return Err("原生钥匙串格式无效");
-        }
-        decoded = bytes
-            .chunks_exact(2)
-            .map(|pair| {
-                let high = (pair[0] as char).to_digit(16).unwrap() as u8;
-                let low = (pair[1] as char).to_digit(16).unwrap() as u8;
-                (high << 4) | low
-            })
-            .collect::<Vec<_>>();
+        decoded = unhex(bytes).ok_or("原生钥匙串格式无效")?;
         decoded.as_slice()
     };
     let value: Value = serde_json::from_slice(json).map_err(|_| "原生钥匙串格式无效")?;
@@ -458,6 +442,30 @@ pub fn private_dir(path: &Path) -> Result<()> {
         .mode(0o700)
         .create(path)
         .map_err(|_| "无法创建账号目录")
+}
+/// Listens on `path`, open to this user only. A socket an earlier process left there is retired;
+/// any other file stays where it is and the path is refused.
+pub fn bind_socket(path: &Path) -> io::Result<UnixListener> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => fs::remove_file(path)?,
+        Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+/// Refuses a connection made by another user.
+pub fn same_user(stream: &UnixStream) -> io::Result<()> {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: getpeereid only writes the two out-parameters for this connected socket.
+    if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0
+        || uid != unsafe { libc::geteuid() }
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
 }
 pub fn read_json(path: &Path) -> Result<Option<Value>> {
     let file = match fs::File::open(path) {
@@ -508,19 +516,7 @@ pub fn pipe_command(
     input: &[u8],
     timeout: Duration,
 ) -> Result<Vec<u8>> {
-    let (status, bytes) = pipe_status(binary, args, input, timeout)?;
-    if status != Some(0) {
-        return Err("原生操作失败或超时");
-    }
-    Ok(bytes)
-}
-fn pipe_status(
-    binary: &Path,
-    args: &[&str],
-    input: &[u8],
-    timeout: Duration,
-) -> Result<(Option<i32>, Vec<u8>)> {
-    pipe_status_with_cancel(binary, args, input, timeout, None, &[])
+    pipe_command_with_environment(binary, args, input, timeout, &[])
 }
 pub fn pipe_command_with_environment(
     binary: &Path,
@@ -611,6 +607,40 @@ pub(crate) fn pipe_status_of(
     Ok((status, bytes))
 }
 
+/// The credential helper of a test: it keeps each item as a file beside itself.
+#[cfg(test)]
+pub(crate) const FAKE_STORE: &str = r#"#!/usr/bin/python3
+import base64, json, pathlib, sys
+root = pathlib.Path(__file__).resolve().parent
+request = json.load(sys.stdin)
+operation = request['operation']
+if operation.startswith('db.'):
+    path = pathlib.Path(request['path']).resolve()
+    if not path.is_relative_to(root):
+        raise SystemExit(2)
+else:
+    name = base64.urlsafe_b64encode((request['service'] + '\0' + request['account']).encode()).decode()
+    path = root / ('key-' + name)
+if operation in ('read', 'db.read'):
+    result = {'status': 'ok', 'value': path.read_text()} if path.exists() else {'status': 'missing'}
+elif operation in ('write', 'db.write'):
+    if (operation == 'write' and (root / 'fail-write').exists()) or (operation == 'db.write' and (root / 'fail-db').exists()):
+        result = {'status': 'failed'}
+    else:
+        if not (operation == 'write' and (root / 'drop-write').exists()):
+            path.write_text(request['value'])
+        result = {'status': 'ok'}
+elif operation == 'delete':
+    if (root / 'fail-delete').exists():
+        result = {'status': 'failed'}
+    else:
+        path.unlink(missing_ok=True)
+        result = {'status': 'ok'}
+else:
+    result = {'status': 'invalid'}
+print(json.dumps(result))
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -628,6 +658,21 @@ mod tests {
         fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(install_helper(&root, &bundled).is_err());
         assert_eq!(fs::read(&installed).unwrap(), b"original-synthetic-binary");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn a_stale_socket_is_retired_and_any_other_file_refuses_the_bind() {
+        let root = std::env::temp_dir().join(format!("am-bind-{}", std::process::id()));
+        private_dir(&root).unwrap();
+        let path = root.join("a.sock");
+        drop(UnixListener::bind(&path).unwrap());
+        drop(bind_socket(&path).unwrap());
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"not a socket").unwrap();
+        assert!(bind_socket(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"not a socket");
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -655,6 +700,14 @@ mod tests {
         ] {
             assert!(decode_security_value(broken).is_err());
         }
+    }
+    #[test]
+    fn raw_reader_keeps_printable_text_and_decodes_hex() {
+        assert_eq!(security_bytes(b"plain text\n").unwrap(), b"plain text");
+        // Even-length hex is what `security` prints for a value it cannot print as it is.
+        assert_eq!(security_bytes(b"e59088\n").unwrap(), "合".as_bytes());
+        assert_eq!(security_bytes(b"abc\n").unwrap(), b"abc");
+        assert!(security_bytes(b"\n").is_err());
     }
     #[test]
     fn native_write_rejects_oversize_input_before_any_io() {

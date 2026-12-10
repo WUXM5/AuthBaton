@@ -38,6 +38,32 @@ pub struct Account {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warmup_off: Option<crate::warmup::Plan>,
 }
+impl Account {
+    /// A row with no login and nothing recorded yet. Whether it is the default login, whether it
+    /// is maintained, its state, its next check and its warm-up differ from one kind of row to
+    /// the next, so whoever makes a row names those itself.
+    fn new(id: String, provider: &str, label: String) -> Self {
+        Self {
+            id,
+            provider: provider.into(),
+            label,
+            metadata: None,
+            native: false,
+            automatic: false,
+            state: "saved".into(),
+            message: String::new(),
+            last_local: None,
+            last_online: None,
+            last_refresh: None,
+            next_check: 0,
+            failures: 0,
+            quota: vec![],
+            pending_profile: None,
+            warmup: None,
+            warmup_off: None,
+        }
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 struct Switch {
     provider: String,
@@ -434,6 +460,17 @@ impl Accounts {
             .position(|a| a.id == id)
             .ok_or("账号不存在")
     }
+    /// Claude accounts with a login of their own here, each with the account and organization
+    /// UUID of its owner.
+    fn local_claude_owners(&self) -> impl Iterator<Item = (&Account, &str, &str)> {
+        self.db.accounts.iter().filter_map(|a| {
+            if a.provider != "claude" || self.is_external(&a.id) {
+                return None;
+            }
+            let (account, org) = parse_claude_owner(&a.metadata.as_ref()?.owner)?;
+            Some((a, account, org))
+        })
+    }
     fn ensure_idle(&self) -> Result<()> {
         self.ensure_check_admission()?;
         if self.job.is_some() || !self.check_queue.is_empty() {
@@ -600,18 +637,9 @@ impl Accounts {
             })
             .collect();
         let mut desktop_snapshot = self.claude_desktop.snapshot(|uuid| {
-            let prefix = format!("claude:{uuid}:");
-            self.db
-                .accounts
-                .iter()
-                .find(|a| {
-                    a.provider == "claude"
-                        && !self.is_external(&a.id)
-                        && a.metadata
-                            .as_ref()
-                            .is_some_and(|m| m.owner.starts_with(&prefix))
-                })
-                .map(|a| a.id.clone())
+            self.local_claude_owners()
+                .find(|(_, account, _)| *account == uuid)
+                .map(|(a, ..)| a.id.clone())
         });
         if let Some(obj) = desktop_snapshot.as_object_mut() {
             obj.insert(
@@ -810,28 +838,22 @@ impl Accounts {
             self.db.accounts[index].clone()
         } else {
             Account {
-                id: random_id()?,
-                provider: bundle.provider.clone(),
-                // A blank import name defaults to the login email, which stays true after switching.
-                label: valid_label(if label.trim().is_empty() {
-                    &metadata.display
-                } else {
-                    label
-                })?,
-                metadata: None,
                 native: false,
                 automatic: true,
                 state: "saved".into(),
-                message: String::new(),
-                last_local: None,
-                last_online: None,
-                last_refresh: None,
                 next_check: now() + 60,
-                failures: 0,
-                quota: vec![],
-                pending_profile: None,
                 warmup: warmup_accounts::new_warmup(&bundle.provider),
-                warmup_off: None,
+                ..Account::new(
+                    random_id()?,
+                    &bundle.provider,
+                    // A blank import name defaults to the login email, which stays true after
+                    // switching.
+                    valid_label(if label.trim().is_empty() {
+                        &metadata.display
+                    } else {
+                        label
+                    })?,
+                )
             }
         };
         account.native = native;
@@ -898,41 +920,38 @@ impl Accounts {
                 })
                 .ok_or("未找到 Claude CLI：请安装 Claude Code CLI，或在 Claude 桌面版先打开一次 Code 模式")?
         };
+        // Whatever refuses the login comes before its staging directory is made.
+        if let Some(id) = existing {
+            let account = &self.db.accounts[self.index(id)?];
+            if account.provider != provider {
+                return Err("账号类型不一致");
+            }
+            if account.native && (self.client_running)(provider) {
+                return Err("重新登录当前账号前，请先结束任务并退出相关官方客户端");
+            }
+        }
         let profile = random_id()?;
         let location = self.staging(provider, &profile)?;
         let index = if let Some(id) = existing {
-            let i = self.index(id)?;
-            if self.db.accounts[i].provider != provider {
-                return Err("账号类型不一致");
-            }
-            if self.db.accounts[i].native && (self.client_running)(provider) {
-                return Err("重新登录当前账号前，请先结束任务并退出相关官方客户端");
-            }
-            i
+            self.index(id)?
         } else {
             self.db.accounts.push(Account {
-                id: random_id()?,
-                provider: provider.into(),
-                // No name yet: the login's email replaces the placeholder once it is saved.
-                label: valid_label(if label.trim().is_empty() {
-                    placeholder_label(provider)
-                } else {
-                    label
-                })?,
-                metadata: None,
                 native: false,
                 automatic: true,
                 state: "pending".into(),
                 message: "等待官方登录".into(),
-                last_local: None,
-                last_online: None,
-                last_refresh: None,
                 next_check: now() + 60,
-                failures: 0,
-                quota: vec![],
-                pending_profile: None,
                 warmup: warmup_accounts::new_warmup(provider),
-                warmup_off: None,
+                ..Account::new(
+                    random_id()?,
+                    provider,
+                    // No name yet: the login's email replaces the placeholder once it is saved.
+                    valid_label(if label.trim().is_empty() {
+                        placeholder_label(provider)
+                    } else {
+                        label
+                    })?,
+                )
             });
             self.db.accounts.len() - 1
         };
@@ -945,7 +964,19 @@ impl Accounts {
             return Err(message);
         }
         self.pending_login = Some(id);
+        // The login staged before gives way to this one, and nothing else names its staging now.
+        if let Some(previous) = previous
+            && self.clear_staging(provider, &previous).is_err()
+        {
+            self.notice = Some("上一次的临时授权未能清理，不影响这次登录；可在钥匙串中手动删除".into());
+        }
         Ok(())
+    }
+    /// Clears what a login attempt left in its staging: the credential, then the directory.
+    fn clear_staging(&self, provider: &str, profile: &str) -> Result<()> {
+        let staging = self.staging(provider, profile)?;
+        staging.remove_staging(&self.platform)?;
+        remove_owned_profile(&staging.directory)
     }
     /// Ends a login attempt that left nothing to save: its staging goes, and an account that
     /// never received an identity goes with it, so no account is left waiting on the attempt.
@@ -958,9 +989,7 @@ impl Accounts {
             .ok_or("账号不存在")?;
         let account = self.db.accounts[index].clone();
         if let Some(profile) = &account.pending_profile {
-            let staging = self.staging(&account.provider, profile)?;
-            staging.remove_staging(&self.platform)?;
-            remove_owned_profile(&staging.directory)?;
+            self.clear_staging(&account.provider, profile)?;
         }
         if account.metadata.is_none() {
             self.db.accounts.remove(index);
@@ -1060,7 +1089,6 @@ impl Accounts {
             .staged_login(id)?
             .ok_or("官方登录未完成，未取得新授权")?;
         let metadata = bundle.metadata()?;
-        let native = self.staging(&account.provider, account.pending_profile.as_ref().unwrap())?;
         let mut backup = None;
         let replacing = if account.native {
             if (self.client_running)(&account.provider) {
@@ -1108,12 +1136,11 @@ impl Accounts {
         self.unsaved.remove(id);
         self.save()?;
         if let Some(key) = backup {
-            let _ = self
-                .platform
-                .delete_key("io.github.wuxm5.authbaton.vault", &key);
+            let _ = self.platform.vault_delete(&key);
         }
         // The login is saved; a staging copy that fails to clear is leftover, not pending work.
-        if native.remove_staging(&self.platform).is_err() {
+        let profile = account.pending_profile.as_ref().unwrap();
+        if self.clear_staging(&account.provider, profile).is_err() {
             self.notice = Some("新登录已保存，但临时授权未能清理；可在钥匙串中手动删除".into());
         }
         Ok(())
@@ -1266,20 +1293,14 @@ impl Accounts {
         // Keep the durable account ID until all owned secrets are gone. Missing Vault items
         // are already a successful delete, so a partial removal can be retried after restart.
         if let Some(profile) = &account.pending_profile {
-            let staging = self.staging(&account.provider, profile)?;
-            staging.remove_staging(&self.platform)?;
-            remove_owned_profile(&staging.directory)?;
+            self.clear_staging(&account.provider, profile)?;
         }
         if account.provider == "codex" {
             remove_owned_profile(&self.root.join("profiles").join(format!("check-{id}")))?;
         }
-        self.platform
-            .delete_key("io.github.wuxm5.authbaton.vault", id)?;
+        self.platform.vault_delete(id)?;
         if account.provider == "claude" {
-            self.platform.delete_key(
-                "io.github.wuxm5.authbaton.vault",
-                &crate::claude::journal_id(id),
-            )?;
+            self.platform.vault_delete(&crate::claude::journal_id(id))?;
         }
         self.db.accounts.remove(index);
         let reset_attempts = self.db.reset_attempts.clone();
@@ -1429,9 +1450,7 @@ impl Accounts {
         }
         let native = self.native(&target.provider)?;
         // Held from the read of the current login until the new one is written and read back.
-        let locks = (target.provider == "claude")
-            .then(|| crate::claude::SwitchLocks::acquire(&native))
-            .transpose()?;
+        let locks = native.switch_locks()?;
         let guard = || locks.as_ref().map_or(Ok(()), |l| l.check());
         let old = native.login_or_projection(&self.platform)?;
         let next = Bundle::decode(self.platform.vault_read(&target.id)?)?;
@@ -1630,9 +1649,7 @@ impl Accounts {
             cancel: Arc::new(AtomicBool::new(false)),
             handle: std::thread::spawn(move || {
                 JobResult::Switch((|| {
-                    let locks = (native.provider == "claude")
-                        .then(|| crate::claude::SwitchLocks::acquire(&native))
-                        .transpose()?;
+                    let locks = native.switch_locks()?;
                     let found = native.recover_switch(&platform, &candidates, &|bundle| {
                         crate::maintenance::claude_owner(transport, bundle)
                     })?;
@@ -1687,25 +1704,18 @@ impl Accounts {
         self.notice = None;
         self.save()?;
         if let Some(id) = operation.previous.filter(|id| id.starts_with("backup-")) {
-            let _ = self
-                .platform
-                .delete_key("io.github.wuxm5.authbaton.vault", &id);
+            let _ = self.platform.vault_delete(&id);
         }
         Ok(())
     }
     pub fn tick(&mut self) {
         self.claude_desktop.tick();
         let owners: Vec<String> = self
-            .db
-            .accounts
-            .iter()
-            .filter(|account| account.provider == "claude" && !self.is_external(&account.id))
-            .filter_map(|account| account.metadata.as_ref().map(|meta| meta.owner.clone()))
+            .local_claude_owners()
+            .map(|(_, account, _)| account.to_string())
             .collect();
-        self.claude_desktop.tick_quota(|uuid| {
-            let prefix = format!("claude:{uuid}:");
-            owners.iter().any(|owner| owner.starts_with(&prefix))
-        });
+        self.claude_desktop
+            .tick_quota(|uuid| owners.iter().any(|account| account == uuid));
         self.tick_claude_desktop_relay();
         let time = now();
         // Automatic warm-up follows the person's working hours, learned from Claude use here.
@@ -1740,12 +1750,14 @@ impl Accounts {
         self.automation_tick();
         self.start_next_check();
         self.quota_tick();
+        // Whatever would refuse the check below waits here: a refusal there parks the account.
         if self.job.is_some()
             || self.reset_job.is_some()
             || self.pending_login.is_some()
             || self.db.switch.is_some()
             || self.storage_fault.get()
             || self.automation_busy()
+            || self.cloud.job.is_some()
             || self.desktop.job.is_some()
             || self.desktop.refresh.is_some()
             || self.desktop.pending_switch.is_some()
@@ -2309,20 +2321,11 @@ impl Accounts {
             self.claude_mod.fable_at = Some(time);
         }
         let current = self
-            .db
-            .accounts
-            .iter()
-            .find(|a| a.provider == "claude" && a.native)
+            .signed_in("claude")
             .map(|a| (a.id.clone(), a.label.clone()));
         if let Some((id, _)) = &current
             && self.db.automation.config.enabled.claude
-            && let Some(rule) = self
-                .db
-                .automation
-                .config
-                .accounts
-                .iter()
-                .find(|r| r.id == *id && r.participate)
+            && let Some(rule) = self.rule(id).filter(|r| r.participate)
             && (report.limited
                 || report.primary_used() >= 100.0 - f64::from(rule.below)
                 || (fable_started && rule.order.switches()))
@@ -2367,10 +2370,8 @@ impl Accounts {
         if !config.enabled.on(provider) {
             return None;
         }
-        config
-            .accounts
-            .iter()
-            .find(|r| r.id == id && r.participate && r.order.resets())
+        self.rule(id)
+            .filter(|r| r.participate && r.order.resets())
             .map(|r| f64::from(r.below))
     }
     /// Pauses that last until the user acts. Quota and warm-up work waits for them, so a request
@@ -2653,9 +2654,6 @@ mod tests {
     #[test]
     fn scheduler_does_not_retry_uncertain_refresh_or_override_pause() {
         let mut a = Account {
-            id: "id".into(),
-            provider: "claude".into(),
-            label: "test".into(),
             metadata: Some(Metadata {
                 owner: "test".into(),
                 display: "test".into(),
@@ -2666,16 +2664,9 @@ mod tests {
             native: false,
             automatic: true,
             state: "attention".into(),
-            message: String::new(),
-            last_local: None,
-            last_online: None,
-            last_refresh: None,
             next_check: 1,
-            failures: 0,
-            quota: vec![],
-            pending_profile: None,
             warmup: None,
-            warmup_off: None,
+            ..Account::new("id".into(), "claude", "test".into())
         };
         assert!(!due(&a, 2));
         a.state = "healthy".into();

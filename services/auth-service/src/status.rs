@@ -1,4 +1,3 @@
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Serialize;
 use serde_json::Value;
 use std::fs;
@@ -111,18 +110,7 @@ fn present(value: &Value, pointer: &str) -> bool {
 }
 
 fn jwt_exp(token: &str) -> Option<u64> {
-    let mut parts = token.split('.');
-    parts.next()?;
-    let payload = parts.next()?;
-    parts.next()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
-    serde_json::from_slice::<Value>(&bytes)
-        .ok()?
-        .get("exp")?
-        .as_u64()
+    crate::credentials::claims(token).ok()?.get("exp")?.as_u64()
 }
 
 fn token_state(status: &mut ProviderStatus, expires_at: Option<u64>, checked_at: u64) {
@@ -322,6 +310,7 @@ fn claude_status(binary: Option<&Path>) -> ProviderStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);

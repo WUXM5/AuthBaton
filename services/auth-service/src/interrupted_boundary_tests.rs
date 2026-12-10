@@ -170,13 +170,12 @@ fn interrupted_switch_settles_when_the_store_holds_no_login() {
 }
 
 fn codex_for(user: &str, refresh: &str) -> Bundle {
-    let token = |claims: Value| format!("x.{}.x", URL_SAFE_NO_PAD.encode(claims.to_string()));
     Bundle {
         provider: "codex".into(),
         identity: Value::Null,
         credential: json!({"tokens":{
-            "id_token":token(json!({"https://api.openai.com/auth":{"chatgpt_user_id":user,"chatgpt_account_id":format!("workspace-{user}")}})),
-            "access_token":token(json!({"exp":9999999999u64})),
+            "id_token":jwt(json!({"https://api.openai.com/auth":{"chatgpt_user_id":user,"chatgpt_account_id":format!("workspace-{user}")}})),
+            "access_token":jwt(json!({"exp":9999999999u64})),
             "refresh_token":refresh,"account_id":format!("workspace-{user}")}}),
     }
 }
@@ -279,6 +278,50 @@ fn a_login_that_never_starts_leaves_no_attempt_behind() {
     );
 }
 
+#[test]
+fn signing_in_again_clears_the_login_staged_before() {
+    let fixture = Fixture::new();
+    let mut manager = fixture.manager();
+    let a = claude("a", "SYNTHETIC_A_REFRESH");
+    fixture.platform.vault_write("a", &a.encoded()).unwrap();
+    let mut entry = account("a", &a, false);
+    entry.pending_profile = Some("relogin-a".into());
+    manager.db.accounts.push(entry);
+    // An earlier attempt left a complete login waiting to be saved.
+    let staged = manager.staging("claude", "relogin-a").unwrap();
+    let fresh = claude("a", "SYNTHETIC_A_FRESH_LOGIN");
+    write_json(
+        &staged.directory.join(".credentials.json"),
+        &json!({"claudeAiOauth":fresh.credential}),
+    )
+    .unwrap();
+    write_json(&staged.config, &json!({"oauthAccount":fresh.identity})).unwrap();
+    let mut login = LoginManager::new();
+    // An attempt that never starts leaves it to be saved still.
+    manager.sources.claude_bin = Some(fixture.root.clone());
+    assert!(
+        manager
+            .begin_login("claude", "", Some("a"), &mut login)
+            .is_err()
+    );
+    assert_eq!(
+        manager.db.accounts[0].pending_profile.as_deref(),
+        Some("relogin-a")
+    );
+    assert!(manager.staged_login("a").unwrap() == Some(fresh));
+    // One that starts replaces it, and nothing else would clear its staging.
+    let binary = fixture.root.join("fake-claude");
+    fs::write(&binary, b"#!/bin/sh\nsleep 30\n").unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    manager.sources.claude_bin = Some(binary);
+    manager
+        .begin_login("claude", "", Some("a"), &mut login)
+        .unwrap();
+    let current = manager.db.accounts[0].pending_profile.clone().unwrap();
+    assert!(fixture.root.join("profiles").join(current).exists());
+    assert!(!fixture.root.join("profiles/relogin-a").exists());
+}
+
 fn ended_login(manager: &mut Accounts, id: &str, phase: &str) -> LoginManager {
     manager.pending_login = Some(id.into());
     let mut login = LoginManager::new();
@@ -327,6 +370,59 @@ fn a_login_that_ends_without_a_result_leaves_the_account_maintained() {
     assert!(due(a, u64::MAX) && quota_eligible(a));
     assert!(!fixture.root.join("profiles/relogin-a").exists());
     assert!(!fixture.root.join("profiles/login-new").exists());
+}
+
+#[test]
+fn a_saved_login_takes_its_staging_directory_with_it() {
+    let fixture = Fixture::new();
+    let mut manager = fixture.manager();
+    let a = claude("a", "SYNTHETIC_A_REFRESH");
+    fixture.platform.vault_write("a", &a.encoded()).unwrap();
+    let mut entry = account("a", &a, false);
+    entry.pending_profile = Some("relogin-a".into());
+    manager.db.accounts.push(entry);
+    let staged = manager.staging("claude", "relogin-a").unwrap();
+    let fresh = claude("a", "SYNTHETIC_A_FRESH_LOGIN");
+    write_json(
+        &staged.directory.join(".credentials.json"),
+        &json!({"claudeAiOauth":fresh.credential}),
+    )
+    .unwrap();
+    write_json(&staged.config, &json!({"oauthAccount":fresh.identity})).unwrap();
+    let login = ended_login(&mut manager, "a", "succeeded");
+    assert_eq!(login.state.unwrap().phase, "succeeded");
+    assert_eq!(fixture.platform.vault_read("a").unwrap(), fresh.encoded());
+    assert!(manager.notice.is_none());
+    assert!(!fixture.root.join("profiles/relogin-a").exists());
+}
+
+#[test]
+fn a_refused_login_makes_no_staging_directory() {
+    let fixture = Fixture::new();
+    let mut manager = fixture.manager();
+    manager
+        .db
+        .accounts
+        .push(account("a", &claude("a", "SYNTHETIC_A_REFRESH"), true));
+    manager.sources.claude_bin = Some(fixture.root.join("fake-claude"));
+    manager.codex = Some(fixture.codex(false));
+    manager.client_running = |_| true;
+    let mut login = LoginManager::new();
+    assert_eq!(
+        manager.begin_login("claude", "", Some("a"), &mut login),
+        Err("重新登录当前账号前，请先结束任务并退出相关官方客户端")
+    );
+    assert_eq!(
+        manager.begin_login("codex", "", Some("a"), &mut login),
+        Err("账号类型不一致")
+    );
+    assert!(
+        !fixture.root.join("profiles").exists()
+            || fs::read_dir(fixture.root.join("profiles"))
+                .unwrap()
+                .next()
+                .is_none()
+    );
 }
 
 #[test]
@@ -392,15 +488,8 @@ fn a_renewal_blocked_by_proxy_settings_counts_as_unsent() {
     fixture.platform.vault_write("a", &a.encoded()).unwrap();
     fixture.platform.vault_write("b", &b.encoded()).unwrap();
     let out = Work {
-        renewed: Default::default(),
-        id: "a".into(),
-        bundle: a.clone(),
-        platform: fixture.platform.clone(),
         native: Some(native.clone()),
-        profile: fixture.root.join("unused"),
-        codex: None,
-        cancel: Arc::new(AtomicBool::new(false)),
-        transport: proxy_unusable,
+        ..work(&fixture, "a", a.clone(), proxy_unusable)
     }
     .run();
     assert_eq!(out.state, "retry");
@@ -603,15 +692,9 @@ fn retry_save_after_a_restart_recovers_a_codex_rotation_from_the_profile() {
 
 fn codex_login_for(user: &str, padding: usize) -> Bundle {
     let mut bundle = codex_bundle();
-    bundle.credential["tokens"]["id_token"] = json!(format!(
-        "x.{}.x",
-        URL_SAFE_NO_PAD.encode(
-            json!({"https://api.openai.com/auth":{
-                "chatgpt_user_id":user,"chatgpt_account_id":"synthetic-account"},
-                "padding":"x".repeat(padding)})
-            .to_string()
-        )
-    ));
+    bundle.credential["tokens"]["id_token"] = json!(jwt(json!({"https://api.openai.com/auth":{
+        "chatgpt_user_id":user,"chatgpt_account_id":"synthetic-account"},
+        "padding":"x".repeat(padding)})));
     bundle
 }
 
