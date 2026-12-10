@@ -6,22 +6,15 @@ struct ChromeSyncStrip: View {
     @EnvironmentObject private var service: ServiceController
     let chrome: ClaudeDesktopStatus.ChromeSyncStatus
     let locked: Bool
-    var embedded = false
     let open: (ClaudeSheet) -> Void
 
     var body: some View {
-        if embedded {
-            VStack(alignment: .leading, spacing: 3) {
-                controls
-                stateLine.padding(.leading, 32)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .modifier(StripChrome(embedded: true))
-        } else {
+        VStack(alignment: .leading, spacing: 3) {
             controls
-                .padding(.horizontal, 16).frame(minHeight: 52)
-                .modifier(StripChrome(embedded: false))
+            stateLine.padding(.leading, 32)
         }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) }
     }
 
     private var activeVisual: Bool { chrome.enabled && chrome.connected }
@@ -34,10 +27,10 @@ struct ChromeSyncStrip: View {
             ZStack {
                 Circle()
                     .fill(attentionVisual ? Palette.attentionWash : activeVisual ? Palette.wash : Palette.chip)
-                    .frame(width: embedded ? 20 : 28, height: embedded ? 20 : 28)
+                    .frame(width: 20, height: 20)
                 Icon(
                     .globe,
-                    size: embedded ? 11 : 14,
+                    size: 11,
                     color: attentionVisual ? Palette.attention : activeVisual ? Palette.brand : Palette.ink3,
                     weight: 1.9
                 )
@@ -45,10 +38,10 @@ struct ChromeSyncStrip: View {
             .accessibilityHidden(true)
 
             Text("Chrome 登录同步")
-                .font(.system(size: embedded ? 12 : 13, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .fixedSize()
 
-            if embedded { Spacer(minLength: 6) } else { stateLine.frame(maxWidth: .infinity, alignment: .leading) }
+            Spacer(minLength: 6)
 
             if !chrome.isInstalled {
                 Button("安装扩展…") { open(.chromeSync) }

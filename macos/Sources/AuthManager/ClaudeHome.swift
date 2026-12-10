@@ -523,19 +523,18 @@ struct ClaudeHomePage: View {
 
 // MARK: 桌面会话
 
-// Claude 桌面's own problems, each with the one thing that fixes it.
+// Claude 桌面's own problems, each with the one thing that fixes it: inside the desktop's slot, one line each under
+// the card, not banners over the page (11-22).
 struct DesktopNotices: View {
     @EnvironmentObject private var service: ServiceController
     let status: ClaudeDesktopStatus
     let locked: Bool
-    // Inside the desktop's slot: one line each under the card, not banners over the page (11-22).
-    var compact = false
     let open: (DesktopSheet) -> Void
 
     var body: some View {
         if let operation = status.operation, ["switch", "add"].contains(operation.kind), operation.running {
             notice(.sync, operation.kind == "add" ? "正在添加 Claude 桌面账号…" : "Claude 桌面正在换上 \(operation.target ?? "账号")…", progress: true) {
-                Button("查看") { open(.progress) }.buttonStyle(.pill(compact ? .soft : .onAttention))
+                Button("查看") { open(.progress) }.buttonStyle(.pill(.soft))
             }
         } else if let operation = status.operation, !operation.running, operation.ok == false, let message = operation.message {
             notice(.alert, message) {
@@ -572,37 +571,25 @@ struct DesktopNotices: View {
         let relayOn = status.codeRelay?.enabled == true
         let title = "Claude 桌面要重新登录"
         let detail = relayOn ? "AuthBaton 的 Code 账号正常，在 Claude 里点「重新登录」即可" : "在 Claude 里点「重新登录」，Code 标签就能用了"
-        let open = Button("打开 Claude") { ClaudeDesktopStatus.bringToFront() }.buttonStyle(.pill(.onAttention))
-        if compact {
-            line(.alert) {
-                HStack(spacing: 4) {
-                    (Text(title).fontWeight(.semibold) + Text("  ·  ").foregroundStyle(Palette.attention.opacity(0.6)) + Text(detail))
-                        .font(.system(size: 11)).foregroundStyle(Palette.attentionText)
-                        .fixedSize(horizontal: false, vertical: true)
-                    ReloginWhy(relayOn: relayOn)
-                }
-            } actions: {
-                open
-            }
-        } else {
-            Banner(title: title, text: detail) {
+        line(.alert) {
+            HStack(spacing: 4) {
+                (Text(title).fontWeight(.semibold) + Text("  ·  ").foregroundStyle(Palette.attention.opacity(0.6)) + Text(detail))
+                    .font(.system(size: 11)).foregroundStyle(Palette.attentionText)
+                    .fixedSize(horizontal: false, vertical: true)
                 ReloginWhy(relayOn: relayOn)
-                open
             }
+        } actions: {
+            Button("打开 Claude") { ClaudeDesktopStatus.bringToFront() }.buttonStyle(.pill(.onAttention))
         }
     }
 
-    @ViewBuilder private func notice<Actions: View>(_ glyph: Glyph, _ text: String, progress: Bool = false,
-                                                    @ViewBuilder actions: () -> Actions) -> some View {
-        if compact {
-            line(glyph, progress: progress) {
-                Text(text).font(.system(size: 11)).foregroundStyle(progress ? Palette.deep : Palette.attentionInk)
-                    .fixedSize(horizontal: false, vertical: true)
-            } actions: {
-                actions()
-            }
-        } else {
-            Banner(glyph: glyph, text: text) { actions() }
+    private func notice<Actions: View>(_ glyph: Glyph, _ text: String, progress: Bool = false,
+                                       @ViewBuilder actions: () -> Actions) -> some View {
+        line(glyph, progress: progress) {
+            Text(text).font(.system(size: 11)).foregroundStyle(progress ? Palette.deep : Palette.attentionInk)
+                .fixedSize(horizontal: false, vertical: true)
+        } actions: {
+            actions()
         }
     }
 
@@ -706,46 +693,38 @@ extension ClaudeDesktopStatus {
     }
 }
 
-// The session sync, folded to one quiet line: how many sessions, whether every account matches, and its controls.
+// The session sync, folded to one quiet line at the bottom of the desktop's slot: how many sessions, whether every
+// account matches, and its controls.
 struct SyncStrip: View {
     @EnvironmentObject private var service: ServiceController
     let status: ClaudeDesktopStatus
     let locked: Bool
-    // The bottom line of the desktop's slot rather than a card of its own.
-    var embedded = false
     let open: (DesktopSheet) -> Void
 
     var body: some View {
-        if embedded {
-            // Half a window wide there is no room for the state beside the controls: it gets its own line.
-            VStack(alignment: .leading, spacing: 3) {
-                controls
-                stateLine.padding(.leading, 32)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .modifier(StripChrome(embedded: true))
-        } else {
+        // Half a window wide there is no room for the state beside the controls: it gets its own line.
+        VStack(alignment: .leading, spacing: 3) {
             controls
-                .padding(.horizontal, 16).frame(minHeight: 52)
-                .modifier(StripChrome(embedded: false))
+            stateLine.padding(.leading, 32)
         }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) }
     }
 
     private var controls: some View {
         HStack(spacing: 12) {
             ZStack {
-                Circle().strokeBorder(Palette.soft, lineWidth: 2.4).frame(width: embedded ? 13 : 18, height: embedded ? 13 : 18).offset(x: embedded ? -2 : -3)
-                Circle().strokeBorder(Palette.brand, lineWidth: 2.4).frame(width: embedded ? 13 : 18, height: embedded ? 13 : 18).offset(x: embedded ? 2 : 3)
+                Circle().strokeBorder(Palette.soft, lineWidth: 2.4).frame(width: 13, height: 13).offset(x: -2)
+                Circle().strokeBorder(Palette.brand, lineWidth: 2.4).frame(width: 13, height: 13).offset(x: 2)
             }
-            .frame(width: embedded ? 20 : 28, height: embedded ? 20 : 28)
+            .frame(width: 20, height: 20)
             .accessibilityHidden(true)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text("\(status.sessions)").font(.system(size: embedded ? 13 : 15, weight: .bold, design: .rounded)).monospacedDigit()
-                Text("个桌面会话").font(.system(size: embedded ? 12 : 13, weight: .semibold))
+                Text("\(status.sessions)").font(.system(size: 13, weight: .bold, design: .rounded)).monospacedDigit()
+                Text("个桌面会话").font(.system(size: 12, weight: .semibold))
             }
             .fixedSize()
-            if embedded { Spacer(minLength: 6) } else { stateLine.frame(maxWidth: .infinity, alignment: .leading) }
-            if !embedded { Text("后台同步").font(.system(size: 12)).foregroundStyle(Palette.ink2) }
+            Spacer(minLength: 6)
             Toggle("后台同步", isOn: Binding(get: { status.background }, set: { value in
                 Task { await service.claudeDesktop("background", enabled: value) }
             }))
@@ -755,7 +734,7 @@ struct SyncStrip: View {
             Button(status.syncing ? "同步中" : "立即同步") { Task { await service.claudeDesktop("sync") } }
                 .buttonStyle(.pill(.secondary))
                 .disabled(locked || status.syncing)
-            Button(embedded ? "快照 ›" : "快照与恢复 ›") { open(.snapshots) }.buttonStyle(.pill(.link))
+            Button("快照 ›") { open(.snapshots) }.buttonStyle(.pill(.link))
                 .help("快照与恢复")
         }
     }
@@ -788,28 +767,21 @@ struct SyncStrip: View {
     }
 }
 
-// Claude Desktop Code tab seamless same-Team account switching, folded to one quiet row beside SyncStrip.
+// Claude Desktop Code tab seamless same-Team account switching, folded to one quiet row beside SyncStrip: the bottom
+// line of the Code slot.
 struct CodeRelayStrip: View {
     @EnvironmentObject private var service: ServiceController
     let relay: ClaudeDesktopStatus.CodeRelayStatus
     let locked: Bool
-    // The bottom line of the Code slot rather than a card of its own.
-    var embedded = false
     let open: (ClaudeSheet) -> Void
 
     var body: some View {
-        if embedded {
-            VStack(alignment: .leading, spacing: 3) {
-                controls
-                stateLine.padding(.leading, 32)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .modifier(StripChrome(embedded: true))
-        } else {
+        VStack(alignment: .leading, spacing: 3) {
             controls
-                .padding(.horizontal, 16).frame(minHeight: 52)
-                .modifier(StripChrome(embedded: false))
+            stateLine.padding(.leading, 32)
         }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) }
     }
 
     private var controls: some View {
@@ -817,14 +789,14 @@ struct CodeRelayStrip: View {
             ZStack {
                 Circle()
                     .fill(relay.state == "active" ? Palette.wash : Palette.chip)
-                    .frame(width: embedded ? 20 : 28, height: embedded ? 20 : 28)
-                Icon(.relay, size: embedded ? 11 : 14, color: relay.state == "active" ? Palette.brand : Palette.ink3, weight: 2)
+                    .frame(width: 20, height: 20)
+                Icon(.relay, size: 11, color: relay.state == "active" ? Palette.brand : Palette.ink3, weight: 2)
             }
             .accessibilityHidden(true)
             Text("Code 无感换号")
-                .font(.system(size: embedded ? 12 : 13, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .fixedSize()
-            if embedded { Spacer(minLength: 6) } else { stateLine.frame(maxWidth: .infinity, alignment: .leading) }
+            Spacer(minLength: 6)
             if relay.enabled && relay.state == "waiting_account" && service.directory?.relay("claude").isEmpty == true {
                 Button("登录 Code 账号") {
                     open(.account(.login(provider: "claude", accountID: nil)))
@@ -892,19 +864,6 @@ struct CodeRelayStrip: View {
             }
         }
         .font(.system(size: 12)).lineLimit(1)
-    }
-}
-
-// A strip on its own is a card; inside a slot it is the slot's bottom line.
-struct StripChrome: ViewModifier {
-    let embedded: Bool
-
-    func body(content: Content) -> some View {
-        if embedded {
-            content.overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) }
-        } else {
-            content.loopCard()
-        }
     }
 }
 
