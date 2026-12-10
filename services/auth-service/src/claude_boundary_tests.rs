@@ -104,6 +104,7 @@ fn setup(scenario: &'static str) -> (Fixture, NativeStore, Work) {
     SENT.lock().unwrap().clear();
     *SCENARIO.lock().unwrap() = Some((fixture.root.clone(), scenario));
     let work = Work {
+        renewed: Default::default(),
         id: "a".into(),
         bundle,
         platform: fixture.platform.clone(),
@@ -119,9 +120,11 @@ fn setup(scenario: &'static str) -> (Fixture, NativeStore, Work) {
 fn native_refresh_commits_then_mirrors_without_login_or_config_changes() {
     let (fixture, native, work) = setup("success");
     let config = fs::read(&native.config).unwrap();
+    let renewed = work.renewed.clone();
     let result = work.run();
     assert_eq!(result.state, "healthy");
     assert!(result.refreshed);
+    assert!(renewed.load(Ordering::Acquire));
     assert!(result.online);
     assert_eq!(GRANTS.load(Ordering::Relaxed), 1);
     assert!(native.read(&fixture.platform).unwrap() == result.bundle);
@@ -327,6 +330,7 @@ fn keychain_is_authoritative_and_fallback_is_not_rewritten_on_renewal() {
     .unwrap();
     assert!(native.read(&fixture.platform).unwrap() == work.bundle);
     let work = Work {
+        renewed: Default::default(),
         native: Some(native.clone()),
         ..work
     };

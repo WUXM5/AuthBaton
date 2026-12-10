@@ -307,6 +307,7 @@ pub fn prepare(work: &Work, force_refresh: bool) -> Outcome {
         let _ = coordinator.record(&current, Some(&next));
         let committed = coordinator.commit(&current, &next)?;
         outcome.refreshed = committed.credential == next.credential;
+        work.renewed.store(outcome.refreshed, Ordering::Release);
         outcome.bundle = committed;
         outcome.pending = None;
         outcome.state = "backup_pending".into();

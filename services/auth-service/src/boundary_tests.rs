@@ -944,6 +944,7 @@ fn codex_save_failure_or_false_ack_never_marks_rotation_successful() {
         fixture.platform.vault_write("c", &old.encoded()).unwrap();
         fs::write(fixture.root.join(failure), b"synthetic").unwrap();
         let result = Work {
+            renewed: Default::default(),
             transport: crate::maintenance::http,
             id: "c".into(),
             bundle: old.clone(),
@@ -968,6 +969,7 @@ fn codex_quota_success_cannot_hide_corrupt_persisted_credentials() {
     let old = codex_bundle();
     fixture.platform.vault_write("c", &old.encoded()).unwrap();
     let result = Work {
+        renewed: Default::default(),
         transport: crate::maintenance::http,
         id: "c".into(),
         bundle: old,
@@ -1048,6 +1050,7 @@ fn claude_http_rotation_failed_save_is_retried_without_second_grant() {
     fs::write(fixture.root.join("fail-write"), b"synthetic").unwrap();
     REFRESH_CALLS.store(0, Ordering::Relaxed);
     let outcome = Work {
+        renewed: Default::default(),
         id: "a".into(),
         bundle: old.clone(),
         platform: fixture.platform.clone(),
@@ -1103,6 +1106,7 @@ fn claude_keeps_committed_refresh_when_later_profile_request_fails() {
     let old = claude("a", "SYNTHETIC_OLD_REFRESH");
     fixture.platform.vault_write("a", &old.encoded()).unwrap();
     let outcome = Work {
+        renewed: Default::default(),
         id: "a".into(),
         bundle: old,
         platform: fixture.platform.clone(),
@@ -1120,6 +1124,54 @@ fn claude_keeps_committed_refresh_when_later_profile_request_fails() {
         fixture.platform.vault_read("a").unwrap()["credential"]["refreshToken"],
         "SYNTHETIC_ROTATED_REFRESH"
     );
+}
+
+static RENEWED_FLAG: std::sync::Mutex<Option<Arc<AtomicBool>>> = std::sync::Mutex::new(None);
+static RENEWED_BY_PROFILE: AtomicBool = AtomicBool::new(false);
+fn renewed_transport(
+    url: &str,
+    _token: Option<&str>,
+    _body: Option<&Value>,
+    _usage: bool,
+) -> Result<(u16, Value)> {
+    let renewed = RENEWED_FLAG.lock().unwrap().clone().unwrap();
+    if url.ends_with("/v1/oauth/token") {
+        assert!(!renewed.load(Ordering::Acquire));
+        Ok((
+            200,
+            json!({"access_token":"SYNTHETIC_NEW_ACCESS","refresh_token":"SYNTHETIC_NEW_REFRESH","expires_in":3600}),
+        ))
+    } else {
+        RENEWED_BY_PROFILE.store(renewed.load(Ordering::Acquire), Ordering::Release);
+        Err("synthetic profile outage")
+    }
+}
+
+// 12-10: the relay kept lending the access a renewal had just made worthless until the check's
+// profile and usage requests were over. The check says so the moment the new login is saved.
+#[test]
+fn a_renewed_claude_login_is_announced_once_saved_before_the_check_goes_on() {
+    let fixture = Fixture::new();
+    let old = claude("a", "SYNTHETIC_OLD_REFRESH");
+    fixture.platform.vault_write("a", &old.encoded()).unwrap();
+    let renewed = Arc::new(AtomicBool::new(false));
+    *RENEWED_FLAG.lock().unwrap() = Some(renewed.clone());
+    RENEWED_BY_PROFILE.store(false, Ordering::Release);
+    let outcome = Work {
+        renewed: renewed.clone(),
+        id: "a".into(),
+        bundle: old,
+        platform: fixture.platform.clone(),
+        profile: fixture.root.join("unused"),
+        codex: None,
+        native: None,
+        cancel: Arc::new(AtomicBool::new(false)),
+        transport: renewed_transport,
+    }
+    .run();
+    assert!(outcome.refreshed);
+    assert!(RENEWED_BY_PROFILE.load(Ordering::Acquire));
+    assert!(renewed.load(Ordering::Acquire));
 }
 
 static CANCEL_ON_PROFILE: std::sync::Mutex<Option<Arc<AtomicBool>>> = std::sync::Mutex::new(None);
@@ -1152,6 +1204,7 @@ fn cancellation_prevents_initial_refresh_and_401_followup_refresh() {
         let cancel = Arc::new(AtomicBool::new(initially_cancelled));
         *CANCEL_ON_PROFILE.lock().unwrap() = Some(cancel.clone());
         let result = Work {
+            renewed: Default::default(),
             id: "a".into(),
             bundle,
             platform: fixture.platform.clone(),
@@ -1237,6 +1290,7 @@ fn codex_hidden_permanent_refresh_failure_is_not_treated_as_quota_outage() {
         fixture.platform.vault_write("c", &old.encoded()).unwrap();
         fs::write(fixture.root.join(failure), b"synthetic").unwrap();
         let result = Work {
+            renewed: Default::default(),
             transport: crate::maintenance::http,
             id: "c".into(),
             bundle: old.clone(),

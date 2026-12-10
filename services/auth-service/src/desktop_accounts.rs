@@ -991,6 +991,7 @@ impl Accounts {
             let bundle = self.bundle(&self.db.accounts[index])?;
             let cancel = Arc::new(AtomicBool::new(false));
             let work = Work {
+                renewed: Default::default(),
                 transport: crate::maintenance::http,
                 cancel: cancel.clone(),
                 id: id.into(),
