@@ -1069,6 +1069,15 @@ fn claude_usage(week_used: u64) -> Value {
             "resets_total":1,"resets_left":1,"usable_now":true,"paused":false,"use_requires_limit":false,
             "ends_at":"2099-01-01T00:00:00Z","clears":["five_hour","seven_day"]}]}})
 }
+/// Claude account c beside the Codex pair: saved, not signed in, its access good for an hour.
+fn claude_c(f: &Fixture, m: &mut Accounts) -> Bundle {
+    let mut c = claude("c", "SYNTHETIC_REFRESH_C");
+    c.credential["expiresAt"] = json!((now() + 3600) * 1000);
+    f.platform.vault_write("c", &c.encoded()).unwrap();
+    m.db.accounts.push(account("c", &c, false));
+    m.save().unwrap();
+    c
+}
 fn claude_quota(m: &mut Accounts, bundle: &Bundle, transport: crate::maintenance::Transport) {
     m.quota.claude_transport = Some(transport);
     m.quota.start_claude(
@@ -1109,11 +1118,7 @@ fn claude_reset_only_spends_one_grant_per_episode_and_codex_never_switches_to_cl
     CLAIMS.lock().unwrap().clear();
     let f = Fixture::new();
     let mut m = setup(&f);
-    let mut c = claude("c", "SYNTHETIC_REFRESH_C");
-    c.credential["expiresAt"] = json!((now() + 3600) * 1000);
-    f.platform.vault_write("c", &c.encoded()).unwrap();
-    m.db.accounts.push(account("c", &c, false));
-    m.save().unwrap();
+    let c = claude_c(&f, &mut m);
     m.claude_reset_transport = Some(claim);
     claude_quota(&mut m, &c, claude_high);
     let mut config = m.db.automation.config.clone();
@@ -1205,11 +1210,7 @@ fn a_manual_claude_reset_spends_the_next_grant_without_the_view_naming_it() {
     CLAIMS.lock().unwrap().clear();
     let f = Fixture::new();
     let mut m = setup(&f);
-    let mut c = claude("c", "SYNTHETIC_REFRESH_C");
-    c.credential["expiresAt"] = json!((now() + 3600) * 1000);
-    f.platform.vault_write("c", &c.encoded()).unwrap();
-    m.db.accounts.push(account("c", &c, false));
-    m.save().unwrap();
+    let c = claude_c(&f, &mut m);
     m.claude_reset_transport = Some(claim);
     // Nothing to name before a fresh reading; Codex credits are always named by the view.
     assert!(m.next_grant("c", None).is_err());
@@ -1274,11 +1275,7 @@ fn a_manual_claude_reset_spends_the_chosen_kind_even_when_it_is_not_the_next_gra
     CLAIMS.lock().unwrap().clear();
     let f = Fixture::new();
     let mut m = setup(&f);
-    let mut c = claude("c", "SYNTHETIC_REFRESH_C");
-    c.credential["expiresAt"] = json!((now() + 3600) * 1000);
-    f.platform.vault_write("c", &c.encoded()).unwrap();
-    m.db.accounts.push(account("c", &c, false));
-    m.save().unwrap();
+    let c = claude_c(&f, &mut m);
     m.claude_reset_transport = Some(claim);
     claude_quota(&mut m, &c, two_kinds);
     // The view sees one offer per kind with its count and end, never a grant ID.
@@ -1760,11 +1757,7 @@ fn a_claim_the_server_keeps_refusing_waits_longer_each_time() {
     POSTS.store(0, Ordering::SeqCst);
     let f = Fixture::new();
     let mut m = setup(&f);
-    let mut c = claude("c", "SYNTHETIC_REFRESH_C");
-    c.credential["expiresAt"] = json!((now() + 3600) * 1000);
-    f.platform.vault_write("c", &c.encoded()).unwrap();
-    m.db.accounts.push(account("c", &c, false));
-    m.save().unwrap();
+    let c = claude_c(&f, &mut m);
     m.claude_reset_transport = Some(claim);
     let mut config = m.db.automation.config.clone();
     config.accounts[0].participate = false;
@@ -1936,11 +1929,7 @@ fn a_claude_grant_lapsing_within_30_minutes_is_claimed_before_the_line() {
     CLAIMS.lock().unwrap().clear();
     let f = Fixture::new();
     let mut m = setup(&f);
-    let mut c = claude("c", "SYNTHETIC_REFRESH_C");
-    c.credential["expiresAt"] = json!((now() + 3600) * 1000);
-    f.platform.vault_write("c", &c.encoded()).unwrap();
-    m.db.accounts.push(account("c", &c, false));
-    m.save().unwrap();
+    let c = claude_c(&f, &mut m);
     m.claude_reset_transport = Some(claim);
     let mut config = m.db.automation.config.clone();
     config.accounts[0].participate = false;
