@@ -27,11 +27,6 @@ extension ManagedAccount {
 }
 
 extension AccountDirectory {
-    // Claude's rules in relay order. The place of each is its 第 N 位.
-    var claudeRules: [CodexStrategyConfig.Rule] {
-        (strategy?.config.accounts ?? []).filter { rule in accounts.contains { $0.id == rule.id && $0.provider == "claude" } }
-    }
-
     // The saved rules with one account joining or leaving the relay. Joining without a rule switches only:
     // nothing spends a reset card until the person picks an order that does.
     func relayConfig(_ id: String, participate: Bool) -> CodexStrategyConfig? {
@@ -254,7 +249,7 @@ struct ClaudeRelayDeck: View {
     let present: (ClaudeSheet) -> Void
     let switchTo: (ClaudeEntry, SwitchScope?) -> Void
 
-    private var saved: [String] { directory.claudeRules.map(\.id) }
+    private var saved: [String] { directory.relayRules("claude").map(\.id) }
     // The order the relay goes through now: the service's while the queue follows the week resets (12-01).
     private var shown: [String] { directory.relayOrder("claude") }
     private var order: [String] { draft ?? shown }

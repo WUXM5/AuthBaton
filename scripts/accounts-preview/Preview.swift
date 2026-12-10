@@ -3383,7 +3383,7 @@ extension NSWindow {
         Fixture.load("order", into: state)
         select(.claude)
         check.expect(state.directory!.relayOrder("claude") == ["c-a", "c-b2", "c-b3", "c-b1", "c-b4", "c-lab"]
-                     && state.directory!.claudeRules.map(\.id) == ["c-a", "c-b3", "c-b2", "c-b1", "c-b4", "c-lab"], "顺序用服务给的，不用保存的手动顺序")
+                     && state.directory!.relayRules("claude").map(\.id) == ["c-a", "c-b3", "c-b2", "c-b1", "c-b4", "c-lab"], "顺序用服务给的，不用保存的手动顺序")
         check.expect(sameRow("第2位", "beta-2") && sameRow("第3位", "beta-3") && sameRow("第4位", "beta-1"), "队列行按服务顺序：beta-2 第 2 位，beta-3 第 3 位，beta-1 第 4 位")
         check.expect(Driver.count("第3位") >= 2, "在用卡底下也写第 3 位（和队列一致）")
         // OCR reads 額 for 额 in the small chip now and then.
@@ -3486,7 +3486,7 @@ extension NSWindow {
         check.visible("还剩48%", "点名的号写周额度还剩多少")
         print("  → 撤销拖动连保持一起撤回")
         let directory = state.directory!
-        let before = directory.claudeRules.map(\.id)
+        let before = directory.relayRules("claude").map(\.id)
         RelayUndo.shared.offer("beta-2 已移到第 1 位", provider: "claude", order: before, holdUntil: directory.queue("claude")?.holdUntil)
         state.calls.removeAll()
         if !Driver.press("撤销", .prefix) { check.expect(false, "找到「撤销」") }
