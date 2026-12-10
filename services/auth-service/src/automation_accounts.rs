@@ -96,6 +96,13 @@ impl Accounts {
             .iter()
             .find(|r| r.id == id)
     }
+    /// The account a tool is signed in with: the one its default login is.
+    pub(super) fn signed_in(&self, provider: &str) -> Option<&Account> {
+        self.db
+            .accounts
+            .iter()
+            .find(|a| a.provider == provider && a.native)
+    }
     pub(super) fn strategy_snapshot(&self) -> Value {
         let store = &self.db.automation;
         // On and idle, there is nothing to add to "watching N accounts". What the strategy last did stays
@@ -314,11 +321,7 @@ impl Accounts {
     /// connected).
     fn relay_source(&self, provider: &str) -> Option<&Account> {
         let config = &self.db.automation.config;
-        let current = self
-            .db
-            .accounts
-            .iter()
-            .find(|a| a.provider == provider && a.native)?;
+        let current = self.signed_in(provider)?;
         let rule = self.rule(&current.id).filter(|r| r.participate)?;
         (config.enabled.on(provider)
             && rule.order.switches()

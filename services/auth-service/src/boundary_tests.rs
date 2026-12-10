@@ -214,12 +214,7 @@ fn rule(id: &str, order: crate::automation::Order, below: u8) -> crate::automati
 
 /// The account of a tool that is signed in.
 fn signed_in(m: &Accounts, provider: &str) -> String {
-    m.db.accounts
-        .iter()
-        .find(|a| a.provider == provider && a.native)
-        .unwrap()
-        .id
-        .clone()
+    m.signed_in(provider).unwrap().id.clone()
 }
 
 fn finish_account_job(manager: &mut Accounts) {

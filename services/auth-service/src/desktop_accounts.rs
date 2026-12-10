@@ -853,10 +853,7 @@ impl Accounts {
         }
         self.desktop.finish_after = now() + 30;
         let Some((id, owner)) = self
-            .db
-            .accounts
-            .iter()
-            .find(|a| a.provider == "codex" && a.native)
+            .signed_in("codex")
             .and_then(|a| Some((a.id.clone(), a.metadata.as_ref()?.owner.clone())))
         else {
             return;
