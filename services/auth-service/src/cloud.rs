@@ -8,7 +8,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
-const VAULT: &str = "io.github.wuxm5.authbaton.vault";
 /// Binding phases. A transfer to the cloud runs prepared → imported → commit_pending →
 /// cloud_managed; one back to this Mac runs cloud_managed → exporting → local.
 pub const CLOUD_MANAGED: &str = "cloud_managed";
@@ -923,8 +922,8 @@ fn transfer_steps(
     }
     persist(cfg, path)?;
     // The cloud renews this login from now on: no full copy stays on this Mac to go stale.
-    let _ = platform.delete_key(VAULT, local_id);
-    let _ = platform.delete_key(VAULT, &key);
+    let _ = platform.vault_delete(local_id);
+    let _ = platform.vault_delete(&key);
     Ok(())
 }
 pub fn cancel_transfer(
@@ -972,7 +971,7 @@ fn cancel_steps(
     cfg.bindings.remove(local_id);
     cfg.reauthorizations.remove(local_id);
     persist(cfg, path)?;
-    platform.delete_key(VAULT, &key)?;
+    platform.vault_delete(&key)?;
     Ok(())
 }
 /// `rejected`: the version whose access a client was refused with; the cloud renews it first.
@@ -1117,7 +1116,7 @@ pub(crate) fn write_projection(
             // An activation reads the store afresh below; a renewal never overwrites a change.
             return Err("原生登录已变化，未覆盖外部修改；请核对云端投影恢复记录");
         }
-        platform.delete_key(VAULT, &journal_key)?;
+        platform.vault_delete(&journal_key)?;
     }
     // The caller has made sure no client still runs on the login being replaced: a switch refuses
     // while one runs; a hot switch has just logged the desktop in itself, after checking for others.
@@ -1154,7 +1153,7 @@ pub(crate) fn write_projection(
     if let Some(mark) = mark.as_mut() {
         mark(true)?;
     }
-    platform.delete_key(VAULT, &journal_key)?;
+    platform.vault_delete(&journal_key)?;
     Ok(())
 }
 /// Settles an activation a restart interrupted: the native store says whether it landed.
@@ -1201,7 +1200,7 @@ pub(crate) fn settle_projection(
             platform.vault_write(&format!("cloud-native-{provider}"), &target.encoded())?;
             landed_in.push(provider);
         }
-        platform.delete_key(VAULT, &journal_key)?;
+        platform.vault_delete(&journal_key)?;
     }
     Ok(landed_in)
 }
@@ -1257,7 +1256,7 @@ pub fn leave(mut cfg: Config, platform: Platform, path: PathBuf) -> Result<Updat
     cfg.device_id = None;
     cfg.checked_at = None;
     persist(&cfg, &path)?;
-    platform.delete_key(VAULT, "cloud-device-v1")?;
+    platform.vault_delete("cloud-device-v1")?;
     Ok(done(cfg))
 }
 /// Moves a cloud account back to this Mac: the cloud stops renewing it and hands over the full
@@ -1352,7 +1351,7 @@ fn export_steps(
                 .map_err(|_| "本机云端投影记录无效")?;
             native.cloud_restore(platform, &expected, &bundle)?;
         }
-        let _ = platform.delete_key(VAULT, &key);
+        let _ = platform.vault_delete(&key);
         cfg.selected.remove(&binding.provider);
     }
     Ok(())
@@ -1420,7 +1419,7 @@ pub fn cancel_export(
         }
     }
     // The cloud renews it again; a copy left here would go stale.
-    platform.delete_key(VAULT, &local_id)?;
+    platform.vault_delete(&local_id)?;
     let b = cfg.bindings.get_mut(&local_id).unwrap();
     b.phase = CLOUD_MANAGED.into();
     b.export = None;

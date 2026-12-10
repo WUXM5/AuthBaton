@@ -1122,9 +1122,7 @@ impl Accounts {
         self.unsaved.remove(id);
         self.save()?;
         if let Some(key) = backup {
-            let _ = self
-                .platform
-                .delete_key("io.github.wuxm5.authbaton.vault", &key);
+            let _ = self.platform.vault_delete(&key);
         }
         // The login is saved; a staging copy that fails to clear is leftover, not pending work.
         let profile = account.pending_profile.as_ref().unwrap();
@@ -1286,13 +1284,9 @@ impl Accounts {
         if account.provider == "codex" {
             remove_owned_profile(&self.root.join("profiles").join(format!("check-{id}")))?;
         }
-        self.platform
-            .delete_key("io.github.wuxm5.authbaton.vault", id)?;
+        self.platform.vault_delete(id)?;
         if account.provider == "claude" {
-            self.platform.delete_key(
-                "io.github.wuxm5.authbaton.vault",
-                &crate::claude::journal_id(id),
-            )?;
+            self.platform.vault_delete(&crate::claude::journal_id(id))?;
         }
         self.db.accounts.remove(index);
         let reset_attempts = self.db.reset_attempts.clone();
@@ -1696,9 +1690,7 @@ impl Accounts {
         self.notice = None;
         self.save()?;
         if let Some(id) = operation.previous.filter(|id| id.starts_with("backup-")) {
-            let _ = self
-                .platform
-                .delete_key("io.github.wuxm5.authbaton.vault", &id);
+            let _ = self.platform.vault_delete(&id);
         }
         Ok(())
     }

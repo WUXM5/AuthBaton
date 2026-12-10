@@ -14,6 +14,11 @@ use std::time::{Duration, Instant};
 
 pub type Result<T> = std::result::Result<T, &'static str>;
 
+/// The Keychain service the Vault's items are kept under. The credential helper holds the name
+/// for the real Keychain; here only the fixture store of a test is told it.
+#[cfg(test)]
+pub(crate) const VAULT: &str = "io.github.wuxm5.authbaton.vault";
+
 #[derive(Clone)]
 pub struct Platform {
     pub helper: PathBuf,
@@ -112,21 +117,6 @@ impl Platform {
             return Err("Keychain 保存失败；未回退为明文存储");
         }
         Ok(())
-    }
-    pub fn delete_key(&self, service: &str, account: &str) -> Result<()> {
-        #[cfg(test)]
-        if self.fixture_keychain {
-            return self.fixture_delete_key(service, account);
-        }
-        if service == "io.github.wuxm5.authbaton.vault" {
-            let result = self.invoke(json!({"operation":"vault.delete","account":account}))?;
-            return if result["status"] == "ok" {
-                Ok(())
-            } else {
-                Err("无法清理临时账号凭据")
-            };
-        }
-        self.native_delete_key(service, account)
     }
     #[cfg(test)]
     fn fixture_delete_key(&self, service: &str, account: &str) -> Result<()> {
@@ -281,7 +271,7 @@ impl Platform {
     pub fn vault_read_optional(&self, id: &str) -> Result<Option<Value>> {
         #[cfg(test)]
         if self.fixture_keychain {
-            return self.read_key("io.github.wuxm5.authbaton.vault", id);
+            return self.read_key(VAULT, id);
         }
         let output = self.invoke(json!({"operation":"vault.read","account":id}))?;
         match output["status"].as_str() {
@@ -300,7 +290,7 @@ impl Platform {
     pub fn vault_write(&self, id: &str, value: &Value) -> Result<()> {
         #[cfg(test)]
         if self.fixture_keychain {
-            self.write_key("io.github.wuxm5.authbaton.vault", id, value)?;
+            self.write_key(VAULT, id, value)?;
         } else {
             self.write_vault_item(id, value)?;
         }
@@ -320,6 +310,18 @@ impl Platform {
             Ok(())
         } else {
             Err("AuthBaton 账号保存失败；未修改官方登录")
+        }
+    }
+    pub fn vault_delete(&self, id: &str) -> Result<()> {
+        #[cfg(test)]
+        if self.fixture_keychain {
+            return self.fixture_delete_key(VAULT, id);
+        }
+        let result = self.invoke(json!({"operation":"vault.delete","account":id}))?;
+        if result["status"] == "ok" {
+            Ok(())
+        } else {
+            Err("无法清理临时账号凭据")
         }
     }
     fn require_unlocked_keychain(&self) -> Result<()> {

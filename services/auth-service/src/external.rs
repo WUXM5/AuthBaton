@@ -11,7 +11,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
-const VAULT: &str = "io.github.wuxm5.authbaton.vault";
 pub const MODES: [&str; 3] = ["view", "reset", "switch"];
 /// A source's name until the center gives its own.
 pub const PLACEHOLDER: &str = "外部来源";
@@ -1074,7 +1073,7 @@ impl Runtime {
     }
     /// Deletes a source's pairing from the Vault; the center revokes the device on its own page.
     pub fn forget_pairing(&self, platform: &Platform, source: &str) -> Result<()> {
-        platform.delete_key(VAULT, &vault_key(source))
+        platform.vault_delete(&vault_key(source))
     }
 }
 

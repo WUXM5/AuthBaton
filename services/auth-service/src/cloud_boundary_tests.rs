@@ -324,8 +324,6 @@ fn fixture_contains(directory: &Path, needle: &[u8]) -> bool {
 
 // Each account picks its renewer: this Mac or the cloud (contract §2 and §3).
 
-const VAULT_SERVICE: &str = "io.github.wuxm5.authbaton.vault";
-
 fn codex(user: &str, refresh: &str, generation: u64) -> Bundle {
     let claims = json!({"exp":now()+3600,"generation":generation,"email":format!("{user}@example.invalid"),
         "https://api.openai.com/auth":{"chatgpt_user_id":user,"chatgpt_account_id":format!("workspace-{user}"),"chatgpt_plan_type":"team"}});
@@ -433,7 +431,7 @@ fn vault_items_with(f: &Fixture, needle: &str) -> Vec<String> {
                 .ok()?;
             let (service, item) = std::str::from_utf8(&decoded).ok()?.split_once('\0')?;
             let value = f.platform.vault_read_optional(item).ok()??;
-            (service == VAULT_SERVICE && value.to_string().contains(needle))
+            (service == crate::platform::VAULT && value.to_string().contains(needle))
                 .then(|| item.to_string())
         })
         .collect();

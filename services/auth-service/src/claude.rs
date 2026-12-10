@@ -76,8 +76,7 @@ impl<'a> Coordinator<'a> {
         )
     }
     fn clear(&self) -> Result<()> {
-        self.platform
-            .delete_key("io.github.wuxm5.authbaton.vault", &journal_id(self.id))
+        self.platform.vault_delete(&journal_id(self.id))
     }
     fn commit(&self, expected: &Bundle, next: &Bundle) -> Result<Bundle> {
         let storage = Lease::storage(&self.native.directory)?;

@@ -2,7 +2,6 @@ use super::*;
 use crate::cloud::{self, Binding};
 use std::collections::HashSet;
 
-const VAULT: &str = "io.github.wuxm5.authbaton.vault";
 const CLOUD_RENEWS: &str = "这个账号由云端续期，本机不检查也不续期";
 const TRANSFERRING: &str = "正在转换续期方，请等转换完成";
 const NO_LOCAL_CHECK: &str = "云端续期的账号没有本地检查，可以做云端状态检查";
@@ -591,14 +590,14 @@ impl Accounts {
         if self.cloud.config.selected.remove(provider).is_some() {
             let _ = self
                 .platform
-                .delete_key(VAULT, &format!("cloud-native-{provider}"));
+                .vault_delete(&format!("cloud-native-{provider}"));
             if self.cloud.save().is_err() {
                 self.notice = Some("云端在用记录保存失败；下次同步会再核对".into());
             }
         } else if external {
             let _ = self
                 .platform
-                .delete_key(VAULT, &format!("cloud-native-{provider}"));
+                .vault_delete(&format!("cloud-native-{provider}"));
         }
     }
     /// pi's access for a cloud row: the leased access, never a refresh token.
@@ -942,7 +941,7 @@ impl Accounts {
                 self.cloud.config.selected.remove(&b.provider);
                 let _ = self
                     .platform
-                    .delete_key(VAULT, &format!("cloud-native-{}", b.provider));
+                    .vault_delete(&format!("cloud-native-{}", b.provider));
             }
         }
         for b in self.cloud.config.bindings.values_mut() {
@@ -1147,7 +1146,7 @@ impl Accounts {
         let Ok(index) = self.index(id) else {
             return;
         };
-        let _ = self.platform.delete_key(VAULT, id);
+        let _ = self.platform.vault_delete(id);
         self.db.accounts.remove(index);
         self.unsaved.remove(id);
         self.quota.forget(id);
@@ -1158,7 +1157,7 @@ impl Accounts {
             return;
         };
         if spent {
-            let _ = self.platform.delete_key(VAULT, id);
+            let _ = self.platform.vault_delete(id);
         }
         let a = &mut self.db.accounts[index];
         a.state = "reauth".into();

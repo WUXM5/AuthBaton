@@ -1419,8 +1419,7 @@ impl Sys for RealSys {
             .vault_write(&vault_id(ssid), &json!({"kind":"wifi","password":password}))
     }
     fn forget_password(&self, ssid: &str) -> Result<()> {
-        self.platform
-            .delete_key("io.github.wuxm5.authbaton.vault", &vault_id(ssid))
+        self.platform.vault_delete(&vault_id(ssid))
     }
     fn sleep(&self, duration: Duration) {
         std::thread::sleep(duration);

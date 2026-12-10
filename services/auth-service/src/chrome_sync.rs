@@ -36,7 +36,6 @@ pub const EXTENSION_ID: &str = "hkegchjkdgmjdgeioonhbjgdfeaobdfj";
 pub const NATIVE_HOST_NAME: &str = "io.github.wuxm5.authbaton.chrome";
 const EXTENSION_VERSION: &str = "0.1.0";
 const VERSION_FILE: &str = ".authbaton-version";
-const VAULT_SERVICE: &str = "io.github.wuxm5.authbaton.vault";
 const MAX_NATIVE_MESSAGE_BYTES: usize = 1024 * 1024;
 const SWITCH_TIMEOUT_SECS: u64 = 35;
 const BUSY: &str = "Chrome 扩展还在处理上一次操作，请稍后重试";
@@ -274,7 +273,7 @@ impl Runtime {
             st.meta.accounts.keys().cloned().collect()
         };
         for uuid in &uuids {
-            let _ = ctx.platform.delete_key(VAULT_SERVICE, &vault_id(uuid));
+            let _ = ctx.platform.vault_delete(&vault_id(uuid));
         }
         let _ = fs::remove_file(&ctx.manifest_path);
         let _ = fs::remove_file(&ctx.launcher_path);
@@ -338,7 +337,7 @@ impl Runtime {
                 .cloned()
         }
         .ok_or("找不到这个已保存的 Chrome 账号会话")?;
-        ctx.platform.delete_key(VAULT_SERVICE, &vault_id(&uuid))?;
+        ctx.platform.vault_delete(&vault_id(&uuid))?;
         let mut st = ctx.state.lock().unwrap();
         st.meta.accounts.remove(&uuid);
         let _ = save_meta(&ctx.meta_path, &st.meta);
