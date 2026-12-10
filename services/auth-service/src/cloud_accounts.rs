@@ -201,13 +201,7 @@ impl Accounts {
             .as_ref()
             .and_then(|l| l["expires_at"].as_u64())
             .or_else(|| directory.and_then(|d| d["expires_at"].as_u64()));
-        let ruled = self
-            .db
-            .automation
-            .config
-            .accounts
-            .iter()
-            .any(|r| r.id == account.id);
+        let ruled = self.rule(&account.id).is_some();
         json!({
             "id": cloud_id,
             "maintainer": if b.cloud() { "cloud" } else { "local" },

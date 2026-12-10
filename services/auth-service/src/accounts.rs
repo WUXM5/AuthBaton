@@ -2307,20 +2307,11 @@ impl Accounts {
             self.claude_mod.fable_at = Some(time);
         }
         let current = self
-            .db
-            .accounts
-            .iter()
-            .find(|a| a.provider == "claude" && a.native)
+            .signed_in("claude")
             .map(|a| (a.id.clone(), a.label.clone()));
         if let Some((id, _)) = &current
             && self.db.automation.config.enabled.claude
-            && let Some(rule) = self
-                .db
-                .automation
-                .config
-                .accounts
-                .iter()
-                .find(|r| r.id == *id && r.participate)
+            && let Some(rule) = self.rule(id).filter(|r| r.participate)
             && (report.limited
                 || report.primary_used() >= 100.0 - f64::from(rule.below)
                 || (fable_started && rule.order.switches()))
@@ -2365,10 +2356,8 @@ impl Accounts {
         if !config.enabled.on(provider) {
             return None;
         }
-        config
-            .accounts
-            .iter()
-            .find(|r| r.id == id && r.participate && r.order.resets())
+        self.rule(id)
+            .filter(|r| r.participate && r.order.resets())
             .map(|r| f64::from(r.below))
     }
     /// Pauses that last until the user acts. Quota and warm-up work waits for them, so a request

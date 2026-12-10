@@ -20,13 +20,7 @@ impl Accounts {
     }
 
     fn usage_current(&self) -> [(&'static str, Option<String>); 5] {
-        let native = |provider: &str| {
-            self.db
-                .accounts
-                .iter()
-                .find(|a| a.provider == provider && a.native)
-                .map(|a| a.id.clone())
-        };
+        let native = |provider: &str| self.signed_in(provider).map(|a| a.id.clone());
         // Claude Desktop's own sign-in ("Chat 在用"), when it is an account managed here.
         let chat = self.claude_desktop.desktop_identity().and_then(|desk| {
             self.local_claude_owners()
