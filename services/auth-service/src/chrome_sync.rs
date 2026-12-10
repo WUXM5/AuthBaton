@@ -1732,7 +1732,10 @@ else:
 
         let acct_a = "aaaaaaaa-1111-4111-8111-111111111111";
         let acct_b = "bbbbbbbb-2222-4222-8222-222222222222";
-        for (uuid, email) in [(acct_a, "nova@example.test"), (acct_b, "orbit@example.test")] {
+        for (uuid, email) in [
+            (acct_a, "nova@example.test"),
+            (acct_b, "orbit@example.test"),
+        ] {
             writeln!(
                 client,
                 "{}",
@@ -1741,7 +1744,9 @@ else:
             )
             .unwrap();
         }
-        until(&rt, &|s| s["saved_accounts"].as_array().is_some_and(|a| a.len() == 2));
+        until(&rt, &|s| {
+            s["saved_accounts"].as_array().is_some_and(|a| a.len() == 2)
+        });
 
         rt.sync_to_account(acct_b, None).unwrap();
         let mut line = String::new();
@@ -1759,9 +1764,16 @@ else:
         ] {
             writeln!(client, "{stray}").unwrap();
         }
-        until(&rt, &|s| s["message"].as_str().is_some_and(|m| m.contains("Authorize")));
+        until(&rt, &|s| {
+            s["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("Authorize"))
+        });
         let snap = rt.snapshot(true, None);
-        assert_eq!((&snap["state"], &snap["chrome_email"]), (&json!("syncing"), &json!(null)));
+        assert_eq!(
+            (&snap["state"], &snap["chrome_email"]),
+            (&json!("syncing"), &json!(null))
+        );
         writeln!(
             client,
             "{}",
@@ -1770,7 +1782,10 @@ else:
         )
         .unwrap();
         until(&rt, &|s| s["busy"] == false);
-        assert_eq!(rt.snapshot(true, None)["chrome_email"], "orbit@example.test");
+        assert_eq!(
+            rt.snapshot(true, None)["chrome_email"],
+            "orbit@example.test"
+        );
         // A request is over when its connection is. With none waiting, a result is what Chrome
         // did: the popup cleared it.
         rt.sync_to_account(acct_a, None).unwrap();
@@ -1807,7 +1822,9 @@ else:
         let mut line = String::new();
         BufReader::new(&service).read_line(&mut line).unwrap();
         assert_eq!(line, "{\"type\":\"hello\"}\n");
-        service.write_all(b"{\"type\":\"capture_current\"}\n").unwrap();
+        service
+            .write_all(b"{\"type\":\"capture_current\"}\n")
+            .unwrap();
         assert_eq!(
             read_native_frame(&mut chrome_in).unwrap().unwrap(),
             br#"{"type":"capture_current"}"#

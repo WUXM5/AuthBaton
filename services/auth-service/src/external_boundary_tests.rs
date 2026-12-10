@@ -1458,7 +1458,10 @@ fn a_refusal_that_meets_a_lease_on_its_way_names_the_version_afterwards() {
         calls.iter().filter(naming).count()
     };
     mode(&mut m, &nova, "switch");
-    assert!(m.external_use_gate(&nova).is_err(), "asks, and waits for it");
+    assert!(
+        m.external_use_gate(&nova).is_err(),
+        "asks, and waits for it"
+    );
     assert!(m.external_refreshing(&nova));
     assert!(m.external_access_refused(&nova));
     assert_eq!(named(), 0);

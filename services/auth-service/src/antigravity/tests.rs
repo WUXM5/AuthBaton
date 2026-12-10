@@ -675,7 +675,10 @@ fn signing_in_again_as_the_desktop_s_account_gives_the_desktop_the_new_sign_in()
     *lab.fake.login_as.lock().unwrap() = Some(credential("orbit@example.com", "1//orbit-2"));
     lab.command("login", None, false).unwrap();
     lab.settle(NOW + 7);
-    assert_eq!(refresh_in_vault(&lab, &orbit).as_deref(), Some("1//orbit-2"));
+    assert_eq!(
+        refresh_in_vault(&lab, &orbit).as_deref(),
+        Some("1//orbit-2")
+    );
     assert_eq!(in_keychain(&lab), None);
 }
 
@@ -861,7 +864,11 @@ fn a_reset_whose_outcome_stays_unknown_is_the_episode_s_one() {
     // Sent with one request ID until given up; it may have gone through, so no other card follows.
     let sends = lab.fake.methods(None, "ClaimBankedQuotaReset");
     assert_eq!(sends.len(), usize::from(CLAIM_ATTEMPTS));
-    assert!(sends.iter().all(|s| s["requestId"] == sends[0]["requestId"]));
+    assert!(
+        sends
+            .iter()
+            .all(|s| s["requestId"] == sends[0]["requestId"])
+    );
     assert!(store::load(&lab.root).unwrap().claims.is_empty());
     assert_eq!(latch(&lab, &nova, at), "reset");
 }
