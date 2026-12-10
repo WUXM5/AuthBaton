@@ -689,7 +689,7 @@ impl Accounts {
             .unwrap()
             .below;
         // Same episode rule as a desktop switch: the source must not spend a reset right after.
-        self.db.automation.latches.insert(
+        let earlier = self.db.automation.latches.insert(
             current.id.clone(),
             Latch {
                 request_id: random_id()?,
@@ -701,7 +701,11 @@ impl Accounts {
         self.save()?;
         if let Err(message) = self.activate_native(target_id) {
             if self.db.switch.is_none() {
-                self.db.automation.latches.remove(&current.id);
+                // Nothing moved: the episode is as it was, a reset already spent in it included.
+                match earlier {
+                    Some(latch) => self.db.automation.latches.insert(current.id.clone(), latch),
+                    None => self.db.automation.latches.remove(&current.id),
+                };
                 self.save()?;
             }
             return Err(message);
@@ -765,6 +769,7 @@ impl Accounts {
             phase: Phase::Preparing,
             created_at: now(),
             cancel_requested: false,
+            earlier_latch: None,
         });
         self.save()?; // Keep the batch ID even when prepare creates a receipt but its reply is lost.
         let client = self.desktop.client(&self.db.desktop);
@@ -878,7 +883,7 @@ impl Accounts {
                 .find(|r| r.id == source)
                 .unwrap()
                 .below;
-            self.db.automation.latches.insert(
+            let earlier = self.db.automation.latches.insert(
                 source,
                 Latch {
                     request_id: id,
@@ -887,6 +892,7 @@ impl Accounts {
                     kind: LatchKind::Switch,
                 },
             );
+            self.db.automation.run.as_mut().unwrap().earlier_latch = earlier;
             self.save()?;
             self.automation.switch_until = None;
             self.commit_desktop(&target, value)?;
@@ -896,7 +902,8 @@ impl Accounts {
         Ok(())
     }
     /// A batch that ends with its source still current never switched away, so its latch
-    /// must not hold that account's episode.
+    /// must not hold that account's episode: the episode is as the batch found it, a reset
+    /// already spent in it included.
     fn release_unused_switch_latch(&mut self) {
         let Some(run) = &self.db.automation.run else {
             return;
@@ -913,7 +920,10 @@ impl Accounts {
                 .get(&run.source)
                 .is_some_and(|l| l.kind == LatchKind::Switch && l.request_id == run.id)
         {
-            self.db.automation.latches.remove(&run.source);
+            match run.earlier_latch.clone() {
+                Some(latch) => self.db.automation.latches.insert(run.source.clone(), latch),
+                None => self.db.automation.latches.remove(&run.source),
+            };
         }
     }
     fn advance_automation(&mut self) -> Result<()> {

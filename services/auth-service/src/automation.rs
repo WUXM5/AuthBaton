@@ -199,6 +199,10 @@ pub struct Run {
     pub tasks: Vec<Task>,
     pub created_at: u64,
     pub cancel_requested: bool,
+    /// The source's latch that the batch's switch latch replaced, put back if the batch ends
+    /// without having switched.
+    #[serde(default)]
+    pub earlier_latch: Option<Latch>,
 }
 #[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]

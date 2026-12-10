@@ -1034,6 +1034,47 @@ fn switching_away_ends_the_episode_so_the_source_is_not_also_reset() {
     assert!(m.automation.account_messages["a"].contains("额度充足"));
 }
 
+#[test]
+fn a_batch_that_never_switched_keeps_the_episodes_reset_latch() {
+    let f = Fixture::new();
+    let mut m = setup(&f);
+    m.db.automation.config.accounts[0].order = Order::ResetFirst;
+    m.reset_transport = Some(group_reset_success);
+    // The episode's one card.
+    m.automation_tick();
+    m.finish_reset();
+    assert_eq!(m.db.automation.latches["a"].kind, LatchKind::Reset);
+    // A newer reading is still at the line: the fallback is a batch, whose login never lands.
+    fs::write(f.root.join("fail-completion"), b"1").unwrap();
+    quota(&mut m, "a", low, now());
+    m.automation.next_check = 0;
+    settle(&mut m);
+    assert_eq!(
+        m.db.automation.run.as_ref().unwrap().phase,
+        Phase::Switching
+    );
+    assert_eq!(m.db.automation.latches["a"].kind, LatchKind::Switch);
+    m.automation.switch_until = Some(0);
+    m.automation_tick();
+    m.forget_strategy(true).unwrap();
+    assert!(m.db.accounts[0].native);
+    assert_eq!(m.db.automation.latches["a"].kind, LatchKind::Reset);
+    assert_eq!(
+        f.manager().db.automation.latches["a"].kind,
+        LatchKind::Reset
+    );
+    // The relay is turned on again in the same episode: no second card.
+    let mut config = m.db.automation.config.clone();
+    config.enabled.codex = true;
+    m.configure_strategy(config, true).unwrap();
+    quota(&mut m, "a", low, now());
+    m.automation_tick();
+    assert!(m.reset_job.is_none());
+    assert_eq!(m.db.reset_attempts.len(), 1);
+    m.stop_strategy("codex", true).unwrap();
+    settle(&mut m);
+}
+
 const GRANT: &str = "grant_launch";
 // The real shape: an idle five-hour window has no reset time, and utilization is not capped.
 fn claude_usage(week_used: u64) -> Value {
@@ -1403,6 +1444,102 @@ fn depleted_claude_switches_in_place_beside_running_clients() {
     assert!(m.automation.account_messages["c"].contains("已换走"));
     // From d the only other account is at its line: nowhere to go next.
     assert!(m.strategy_snapshot()["next_claude"].is_null());
+}
+
+#[test]
+fn a_failed_fallback_switch_keeps_the_episodes_reset_latch() {
+    use crate::claude_locks::RefreshLocks;
+    use crate::claude_resets::{Access as ClaudeAccess, Request as ClaudeRequest};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CLAIMS: AtomicUsize = AtomicUsize::new(0);
+    fn claim(_: &ClaudeAccess, request: &ClaudeRequest) -> Result<(u16, Value)> {
+        match request {
+            ClaudeRequest::Status => Ok((200, claude_usage(101))),
+            ClaudeRequest::Claim { .. } => {
+                CLAIMS.fetch_add(1, Ordering::SeqCst);
+                Ok((200, json!({"result":"reset"})))
+            }
+        }
+    }
+    CLAIMS.store(0, Ordering::SeqCst);
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let native = f.native();
+    let mut c = claude("c", "SYNTHETIC_REFRESH_C");
+    let mut d = claude("d", "SYNTHETIC_REFRESH_D");
+    for bundle in [&mut c, &mut d] {
+        bundle.credential["expiresAt"] = json!((now() + 3600) * 1000);
+    }
+    native.initialize(&f.platform, &c).unwrap();
+    f.platform.vault_write("c", &c.encoded()).unwrap();
+    f.platform.vault_write("d", &d.encoded()).unwrap();
+    m.native_override = Some(native.clone());
+    m.client_running = |_| true;
+    m.desktop.connected = false;
+    m.claude_reset_transport = Some(claim);
+    m.db.accounts.push(account("c", &c, true));
+    m.db.accounts.push(account("d", &d, false));
+    m.save().unwrap();
+    let read = |m: &mut Accounts| {
+        for (id, bundle, transport) in [("c", &c, claude_low as _), ("d", &d, claude_high as _)] {
+            m.quota.claude_transport = Some(transport);
+            m.quota.start_claude(
+                id,
+                crate::quota::ClaudeAccess::from_bundle(bundle),
+                None,
+                now(),
+            );
+            m.quota.stop(now());
+        }
+    };
+    read(&mut m);
+    m.configure_strategy(
+        Config {
+            enabled: crate::automation::Enabled::both(true),
+            accounts: vec![
+                Rule {
+                    id: "c".into(),
+                    order: Order::ResetFirst,
+                    participate: true,
+                    below: 2,
+                },
+                Rule {
+                    id: "d".into(),
+                    order: Order::SwitchOnly,
+                    participate: true,
+                    below: 2,
+                },
+            ],
+        },
+        true,
+    )
+    .unwrap();
+    // The episode's one card.
+    m.automation_tick();
+    assert!(m.reset_job.is_some());
+    m.finish_reset();
+    assert_eq!(CLAIMS.load(Ordering::SeqCst), 1);
+    assert_eq!(m.db.automation.latches["c"].kind, LatchKind::Reset);
+    // A newer reading is still at the line: the fallback is a switch, and it fails while an
+    // official refresh holds the locks.
+    let locks = RefreshLocks::acquire(&native.directory).unwrap();
+    let retry = |m: &mut Accounts| {
+        read(m);
+        m.automation.retry_after.clear(); // the wait has passed
+        m.automation.next_check = 0;
+        m.automation_tick();
+    };
+    retry(&mut m);
+    assert!(native.read(&f.platform).unwrap() == c);
+    assert_eq!(m.db.automation.latches["c"].kind, LatchKind::Reset);
+    // The next try finds the episode as it was: no second card.
+    retry(&mut m);
+    assert!(m.reset_job.is_none());
+    assert_eq!(CLAIMS.load(Ordering::SeqCst), 1);
+    drop(locks);
+    retry(&mut m);
+    assert!(native.read(&f.platform).unwrap() == d);
+    assert_eq!(m.db.automation.latches["c"].kind, LatchKind::Switch);
 }
 
 // The real shape of November 2026: the Fable week is a model-scoped weekly limit.
