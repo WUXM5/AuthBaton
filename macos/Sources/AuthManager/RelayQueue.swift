@@ -32,6 +32,12 @@ enum RelayRules {
             provider: provider, confirm: true, strategy: config.input, drag: drag, hold_until: holdUntil))
     }
 
+    // 加入接力: the account takes part at once, with the rule it had or a new one at the end of the queue.
+    @MainActor static func join(_ id: String, _ directory: AccountDirectory, _ service: ServiceController) {
+        service.clearAccountError()
+        Task { await save(directory.relayConfig(id, participate: true), service) }
+    }
+
     // Turning a tool's auto order on or off, resuming it now, or reading Claude's one-time notice: no confirmation.
     @MainActor static func order(_ action: String, _ provider: String, _ service: ServiceController) async {
         service.clearAccountError()

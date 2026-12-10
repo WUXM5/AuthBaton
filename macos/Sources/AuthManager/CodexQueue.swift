@@ -472,10 +472,7 @@ struct CodexDrawer: View {
             CodexRowQuota(account: account, directory: directory, wide: wide).frame(width: wide ? 452 : 298, alignment: .leading)
             if wide { Spacer(minLength: 0) }
             HStack(spacing: 6) {
-                Button("加入接力") {
-                    service.clearAccountError()
-                    Task { await RelayRules.save(directory.relayConfig(account.id, participate: true), service) }
-                }
+                Button("加入接力") { RelayRules.join(account.id, directory, service) }
                 .buttonStyle(.pill(.link))
                 .disabled(service.accountBusy || full || directory.strategy == nil || account.transferRunning)
                 .help(full ? "接力最多 \(RelayRules.limit) 个账号；先移除不用的账号" : "加入后排在队列最后")

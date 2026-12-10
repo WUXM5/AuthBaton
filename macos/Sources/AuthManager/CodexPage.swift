@@ -339,10 +339,7 @@ struct CodexCard: View {
                         // New, or came from another Mac: it stays out of the relay until someone adds it. Joining
                         // takes effect at once.
                         Pill("未加入接力", style: .dashed)
-                        Button("加入接力") {
-                            service.clearAccountError()
-                            Task { await RelayRules.save(directory.relayConfig(account.id, participate: true), service) }
-                        }
+                        Button("加入接力") { RelayRules.join(account.id, directory, service) }
                         .buttonStyle(.pill(.link))
                         .disabled(service.accountBusy || (directory.strategy?.config.accounts.count ?? 0) >= RelayRules.limit)
                     }
