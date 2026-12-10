@@ -83,7 +83,6 @@ extension ManagedAccount {
     var primaryWindows: [AccountQuota] { usage?.windows.filter { $0.kind == nil } ?? [] }
     var extraWindows: [AccountQuota] { usage?.windows.filter { $0.kind != nil } ?? [] }
     var lowestPrimary: Int? { primaryWindows.map(\.remaining).min() }
-    var quotaReady: Bool { usage?.state == "ready" }
 
     // Only states that need a hand are amber; "可用" is the quiet default.
     var health: Health {
@@ -158,8 +157,6 @@ extension ManagedAccount {
         if provider == "claude" { return usage?.claudeResets?.grants?.remaining }
         return usage?.resetCredits?.availableCount
     }
-    // Resets the strategy can spend: listed Codex credits, or Claude's official grants (unknown counts as none).
-    var usableResets: Int { provider == "claude" ? creditCount ?? 0 : codexCredits.count }
     // The card a new reset spends: Codex's earliest-expiring listed credit, or the Claude card chosen in the
     // confirmation (by default `claudeDefaultOffer`), which the service names itself. None until the renewal
     // is saved and confirmed: the service refuses then.
