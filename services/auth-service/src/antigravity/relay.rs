@@ -163,7 +163,7 @@ pub fn queue(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::antigravity::store::{Latch, Warmup};
+    use crate::antigravity::store::Latch;
     use crate::antigravity::summary::{self, Banked, Group, Span, Window};
     use crate::automation::Order;
 
@@ -201,18 +201,12 @@ mod tests {
         Account {
             id: id.into(),
             email: format!("{id}@example.com"),
-            name: None,
-            added_at: 0,
             rule: Rule {
                 participate: true,
                 order,
                 below,
             },
-            warmup: Warmup::default(),
-            needs_login: false,
-            latch: None,
-            cloud: None,
-            external: None,
+            ..Default::default()
         }
     }
     fn card(id: &str, buckets: &[&str], expires_at: Option<u64>) -> Banked {

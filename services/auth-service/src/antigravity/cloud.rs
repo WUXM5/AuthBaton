@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::sync::Arc;
-use store::{Account, Cloud, Rule, Warmup};
+use store::{Account, Cloud};
 
 /// A round runs at most this often.
 pub const EVERY: u64 = 30;
@@ -389,11 +389,6 @@ fn arrive(shared: &Shared, link: &Link, row: &Row, now: u64) -> Result<()> {
             email: email.clone(),
             name: (!label.is_empty() && label != email).then(|| label.to_string()),
             added_at: now,
-            rule: Rule::default(),
-            warmup: Warmup::default(),
-            needs_login: false,
-            latch: None,
-            external: None,
             cloud: Some(Cloud {
                 id: row.id.clone(),
                 version,
@@ -401,6 +396,7 @@ fn arrive(shared: &Shared, link: &Link, row: &Row, now: u64) -> Result<()> {
                 origin: "other".into(),
                 since: now,
             }),
+            ..Default::default()
         });
         state.record(
             now,

@@ -25,7 +25,7 @@ pub struct State {
     pub rates: HashMap<String, crate::auto_order::Rates>,
 }
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Account {
     pub id: String,
     /// The Google account, lower-case; one row per email.
@@ -261,14 +261,8 @@ mod tests {
         state.accounts.push(Account {
             id: "a1".into(),
             email: "nova@example.com".into(),
-            name: None,
             added_at: 1,
-            rule: Rule::default(),
-            warmup: Warmup::default(),
-            needs_login: false,
-            latch: None,
-            cloud: None,
-            external: None,
+            ..Default::default()
         });
         for i in 0..RECORDS + 5 {
             state.record(i as u64, "switch", Some("a1"), true, "ok".into());

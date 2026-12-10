@@ -4,7 +4,7 @@
 //! The account goes once the source no longer lends it here: removed or disabled there, the source
 //! disconnected or its pairing revoked, or the mode lowered to 只看. The desktop leaves it first, for
 //! the next account it may use, or signed out when there is none.
-use super::store::{self, Account, External, Rule, Warmup};
+use super::store::{self, Account, External};
 use super::{Leave, Shared};
 use crate::platform;
 use serde_json::{Value, json};
@@ -312,19 +312,14 @@ fn take(shared: &Shared, fetch: &Fetch, entry: &Entry, now: u64) -> Result<(), S
             state.accounts.push(Account {
                 id: id.clone(),
                 email: email.into(),
-                name: None,
                 added_at: now,
-                rule: Rule::default(),
-                warmup: Warmup::default(),
-                needs_login: false,
-                latch: None,
-                cloud: None,
                 external: Some(External {
                     source: entry.source.clone(),
                     account_ref: entry.account_ref.clone(),
                     mode: entry.mode.clone(),
                     version,
                 }),
+                ..Default::default()
             });
             state.record(
                 now,

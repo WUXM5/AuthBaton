@@ -1681,14 +1681,8 @@ fn upsert(shared: &Shared, email: &str, credential: &Value, now: u64) -> Result<
         state.accounts.push(Account {
             id: id.clone(),
             email: email.into(),
-            name: None,
             added_at: now,
-            rule: store::Rule::default(),
-            warmup: store::Warmup::default(),
-            needs_login: false,
-            latch: None,
-            cloud: None,
-            external: None,
+            ..Default::default()
         });
     } else if let Ok(account) = state.account_mut(&id) {
         account.needs_login = false;
