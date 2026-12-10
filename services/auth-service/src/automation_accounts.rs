@@ -160,9 +160,11 @@ impl Accounts {
             return false;
         }
         // An external row is ready while it may be switched to, its source connected and its
-        // account ready there; the access for a switch is leased when it happens.
+        // account ready there; the access for a switch is leased when it happens. Whose account
+        // it is must be known: a directory entry may name no ids, and the row then has an owner
+        // only while access leased for it is held.
         if self.is_external(&a.id) {
-            return self.external_switchable(&a.id).is_ok();
+            return a.metadata.is_some() && self.external_switchable(&a.id).is_ok();
         }
         match self.cloud.config.bindings.get(&a.id) {
             None => {

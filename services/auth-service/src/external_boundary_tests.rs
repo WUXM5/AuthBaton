@@ -1546,3 +1546,80 @@ fn antigravity_accounts_get_no_rows_keep_a_mode_each_and_their_whole_login_is_ha
         .unwrap();
     assert!(m.external.config.antigravity.is_empty());
 }
+
+#[test]
+fn a_row_the_directory_gives_no_ids_for_waits_for_its_lease_before_a_rule_acts_on_it() {
+    use crate::automation::{Config, Order, Rule};
+    fn low(request: &crate::codex_api::Request) -> crate::codex_api::Response {
+        let mut response = codex_reading(request);
+        if let crate::codex_api::Request::Usage = request {
+            response.body["rate_limit"]["primary_window"]["used_percent"] = json!(99);
+        }
+        response
+    }
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let mut entry = codex_entry("nova");
+    entry.as_object_mut().unwrap().remove("identity");
+    let center = Center::new(vec![entry]);
+    connect(&mut m);
+    let nova = ext(&m, "ref-nova");
+    // Whose it is comes from the access leased for it.
+    assert_eq!(
+        row(&m, &nova).metadata.as_ref().unwrap().owner,
+        "codex:nova:workspace-nova"
+    );
+    mode(&mut m, &nova, "switch");
+    m.configure_strategy(
+        Config {
+            enabled: crate::automation::Enabled::both(true),
+            accounts: vec![Rule {
+                id: nova.clone(),
+                order: Order::ResetFirst,
+                participate: true,
+                below: 5,
+            }],
+        },
+        true,
+    )
+    .unwrap();
+    m.reset_transport = Some(|_, request| Ok(low(request)));
+    let read_low = |m: &mut Accounts| {
+        m.quota.transport = Some(|_, request| Ok(low(request)));
+        m.quota_tick();
+        m.quota.stop(now());
+    };
+    read_low(&mut m);
+    assert!(m.quota.automation_observation(&nova, now()).is_some());
+    // The center renews the login: the lease held is dropped, and the owner with it, while the
+    // reading at the line is still fresh.
+    center.accounts.borrow_mut()[0]["credential_version"] = json!(2);
+    center
+        .leases
+        .borrow_mut()
+        .insert("ref-nova".into(), codex_lease("nova", 2));
+    m.external_command("sync", None, None, None, false, false)
+        .unwrap();
+    m.external_tick();
+    assert!(row(&m, &nova).metadata.is_none());
+    m.automation_tick();
+    assert!(m.reset_job.is_none() && m.db.reset_attempts.is_empty());
+    assert_eq!(
+        m.automation.account_messages[&nova],
+        "等待有效认证，尚未发起额度操作"
+    );
+    // The next lease brings the owner back, and the rule spends the card.
+    m.external.tried.clear(); // the wait between asks has passed
+    m.external_tick();
+    m.external_tick();
+    assert!(row(&m, &nova).metadata.is_some());
+    read_low(&mut m);
+    m.automation.next_check = 0;
+    m.automation_tick();
+    assert!(m.reset_job.is_some());
+    m.finish_reset();
+    assert_eq!(
+        m.db.reset_attempts[0].outcome,
+        crate::resets::Outcome::Reset
+    );
+}
