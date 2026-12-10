@@ -1139,12 +1139,11 @@ fn same_user(stream: &UnixStream) -> io::Result<()> {
     Ok(())
 }
 
+/// The Mod also names the request's `model`, which nothing here reads.
 #[derive(Deserialize, Default)]
 struct LeaseRequest {
     #[serde(default)]
     exclude: Vec<String>,
-    #[serde(default)]
-    model: Option<String>,
     /// The lease this request used before, whose token got a 401.
     #[serde(default)]
     refused: Option<Refused>,
@@ -1170,6 +1169,7 @@ impl Drop for Waiting<'_> {
     }
 }
 
+/// The Mod also sends `switched_from`, the label it moved away from, which nothing here reads.
 #[derive(Deserialize)]
 struct OutcomeRequest {
     id: String,
@@ -1182,8 +1182,6 @@ struct OutcomeRequest {
     uid_rewritten: bool,
     #[serde(default)]
     switched: bool,
-    #[serde(default)]
-    switched_from: Option<String>,
     #[serde(default)]
     rl_status: Option<String>,
     #[serde(default)]
@@ -1223,7 +1221,6 @@ fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<
                     }
                 }
             };
-            let _ = &req.model;
             let named = req.refused.as_ref().filter(|r| !r.r#gen.is_empty());
             if let Some(refused) = named {
                 ctx.state
@@ -1318,7 +1315,6 @@ fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) {
         });
     }
 
-    let _ = &outcome.switched_from;
     ctx.write_diag_log(&json!({
         "at": unix_secs(),
         "path": "/v1/messages",
