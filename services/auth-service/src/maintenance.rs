@@ -218,11 +218,6 @@ impl Work {
             outcome.message = "检查后的凭据无法读取；未确认续期结果".into();
             return outcome;
         }
-        if outcome.bundle.metadata().is_err() {
-            outcome.state = "attention".into();
-            outcome.message = "检查后的凭据未通过校验".into();
-            return outcome;
-        }
         match result {
             Ok(quota) => {
                 outcome.online = true;
