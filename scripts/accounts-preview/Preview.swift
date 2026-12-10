@@ -1358,7 +1358,7 @@ extension NSWindow {
         return text().filter { normalize($0).contains(key) }.count
     }
 
-    static func click(_ window: NSWindow, _ point: NSPoint) {
+    static func click(_ window: NSWindow, _ point: NSPoint, settle wait: Double = 0.5) {
         func event(_ type: NSEvent.EventType) -> NSEvent {
             NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
@@ -1370,7 +1370,7 @@ extension NSWindow {
         NSApp.postEvent(event(.leftMouseUp), atStart: false)
         window.sendEvent(event(.leftMouseDown))
         if let up = NSApp.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true) { window.sendEvent(up) }
-        settle()
+        settle(wait)
     }
 
     // A right-click: a view's context menu opens from the right mouse-down, and runs the same tracking loop a "…" menu does.
@@ -1616,6 +1616,14 @@ extension NSWindow {
               let strategy = json["strategy"] as? [String: Any] else { return [] }
         return strategy["accounts"] as? [[String: Any]] ?? []
     }
+    // A scenario with one part of its directory edited: what the service would publish next. The stub keeps its own.
+    func publish(_ scenario: String, _ part: String = "strategy", edit: (inout [String: Any]) -> Void) {
+        var data = Fixture.directory(scenario)
+        var edited = data[part] as! [String: Any]
+        edit(&edited)
+        data[part] = edited
+        state.directory = try! Fixture.decoder.decode(AccountDirectory.self, from: JSONSerialization.data(withJSONObject: data))
+    }
 
     let only = Set((ProcessInfo.processInfo.environment["PREVIEW_ONLY"] ?? "").split(separator: ",").compactMap { Int($0) })
     func section(_ number: Int, _ title: String, _ run: () -> Void) {
@@ -1813,6 +1821,28 @@ extension NSWindow {
         check.expect(rules.count == 4 && rules.first { $0["id"] as? String == "synthetic-p" }?["order"] as? String == "reset_only"
                      && (check.lastCall("accounts.strategy") ?? "").contains("\"confirm\":true"), "点了就发：完整的 4 条规则、confirm:true，12345678 改成只重置")
         check.expect(main.attachedSheet == nil, "改规则不弹确认框")
+        print("  → 见底线等 0.6 秒才发")
+        state.calls.removeAll()
+        // The step is 26 by 24 and has no text OCR reads.
+        if let plus = Driver.controls(beside: "剩余2%", size: 25).first {
+            Driver.click(plus.window, plus.point, settle: 0.2)
+            // Inside the wait the service saves 只重置 for 12345678.
+            publish("connected") { strategy in
+                var config = strategy["config"] as! [String: Any]
+                config["accounts"] = (config["accounts"] as! [[String: Any]]).map { $0["id"] as? String == "synthetic-p" ? $0.merging(["order": "reset_only"]) { $1 } : $0 }
+                strategy["config"] = config
+            }
+            Driver.settle(1)
+            let rule = sentRules(check.lastCall("accounts.strategy")).first { $0["id"] as? String == "synthetic-p" }
+            check.expect(rule?["below"] as? Int == 3 && rule?["order"] as? String == "reset_only",
+                         "到点发的是服务那时的规则加新见底线 3%，不把这 0.6 秒里存下的「只重置」改回")
+            state.failNext = "合成失败：规则没有保存"
+            Driver.click(plus.window, plus.point)
+            Driver.settle(1)
+            check.expect(Driver.visible("剩余2%") && !Driver.visible("剩余4%", wait: 0.3), "没存上的见底线不留在行里，回到服务存的 2%")
+        } else {
+            check.expect(false, "找到见底线的「+」")
+        }
     }
     section(7, "Codex 桌面并进 Codex 页：页头胶囊写连接状态，连接详情里重开、端口和热切换；没接管时页面上方写明并给出接管") {
         Fixture.load("unmanaged", into: state)

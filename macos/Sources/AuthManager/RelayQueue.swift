@@ -533,15 +533,25 @@ struct RelayRuleEditor: View {
         .task(id: below) {
             guard below != rule.below else { return }
             try? await Task.sleep(nanoseconds: 600_000_000)
-            guard !Task.isCancelled, below != rule.below else { return }
+            guard !Task.isCancelled, let line = saved?.rule(for: rule.id)?.below, below != line else { return }
             change { $0.below = below }
         }
     }
 
+    // The rules as the service has them now: the line's wait runs the closure from before it, which holds the
+    // directory of that moment, and a change made from it would undo whatever was saved since.
+    private var saved: AccountDirectory? {
+        directory.strategy?.config.tool == "antigravity" ? service.directory?.antigravity?.directory : service.directory
+    }
+
     private func change(_ edit: (inout CodexStrategyConfig.Rule) -> Void) {
-        guard let config = directory.relayConfig(rule.id, change: edit) else { return }
+        guard let config = saved?.relayConfig(rule.id, change: edit) else { return }
         service.clearAccountError()
-        Task { await RelayRules.save(config, service) }
+        Task {
+            await RelayRules.save(config, service)
+            // A change the service did not take leaves its own line; the one waiting here goes back to it.
+            if service.accountError != nil, let line = saved?.rule(for: rule.id)?.below { below = line }
+        }
     }
 
     private func step(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
