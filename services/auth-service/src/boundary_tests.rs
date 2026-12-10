@@ -1355,6 +1355,53 @@ fn codex_hidden_permanent_refresh_failure_is_not_treated_as_quota_outage() {
 }
 
 #[test]
+fn a_codex_check_that_never_reaches_the_cli_says_why_and_reads_nothing_back() {
+    for leftover in [false, true] {
+        let fixture = Fixture::new();
+        let current = codex_bundle();
+        fixture
+            .platform
+            .vault_write("c", &current.encoded())
+            .unwrap();
+        let profile = fixture.root.join("check");
+        if leftover {
+            // What an interrupted check of an earlier login left in the profile.
+            let mut earlier = current.clone();
+            earlier.credential["tokens"]["refresh_token"] = json!("SYNTHETIC_EARLIER_REFRESH");
+            private_dir(&profile).unwrap();
+            fs::write(
+                profile.join("base"),
+                crate::maintenance::generation(&earlier),
+            )
+            .unwrap();
+            write_json(&profile.join("auth.json"), &earlier.credential).unwrap();
+        }
+        let result = Work {
+            renewed: Default::default(),
+            transport: crate::maintenance::http,
+            id: "c".into(),
+            bundle: current.clone(),
+            platform: fixture.platform.clone(),
+            profile,
+            // No Codex CLI on this Mac: the saved login is never handed to one.
+            codex: None,
+            native: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+        .run();
+        assert_eq!(result.state, "retry", "{leftover}");
+        assert_eq!(result.message, "未找到 Codex CLI");
+        assert!(!result.refreshed);
+        assert!(result.bundle == current);
+        assert_eq!(
+            fixture.platform.vault_read("c").unwrap(),
+            current.encoded(),
+            "{leftover}"
+        );
+    }
+}
+
+#[test]
 fn only_accounts_the_local_strategy_resets_are_paced_toward_their_line() {
     use crate::automation::{Config, Order, Rule};
     fn usage(

@@ -118,19 +118,28 @@ impl Work {
             outcome.refreshed = true;
             return outcome;
         }
-        let result = (|| -> Result<Vec<Quota>> {
-            let binary = self.codex.as_ref().ok_or("未找到 Codex CLI")?;
-            let home = if let Some(native) = &self.native {
-                native.directory.clone()
-            } else {
-                private_dir(&self.profile)?;
-                // Names the vault generation this check starts from; see `codex_leftover`.
-                std::fs::write(self.profile.join("base"), generation(&self.bundle))
-                    .map_err(|_| "无法写入检查目录")?;
-                write_json(&self.profile.join("auth.json"), &self.bundle.credential)?;
+        let binary = self.codex.as_ref().ok_or("未找到 Codex CLI");
+        let home = match &self.native {
+            Some(native) => native.directory.clone(),
+            None => {
+                // Until the saved login is in the check's profile, Codex was handed nothing and
+                // the profile holds no result of this check to read back.
+                let staged = binary.and_then(|_| {
+                    private_dir(&self.profile)?;
+                    // Names the vault generation this check starts from; see `codex_leftover`.
+                    std::fs::write(self.profile.join("base"), generation(&self.bundle))
+                        .map_err(|_| "无法写入检查目录")?;
+                    write_json(&self.profile.join("auth.json"), &self.bundle.credential)
+                });
+                if let Err(message) = staged {
+                    outcome.message = message.into();
+                    return outcome;
+                }
                 self.profile.clone()
-            };
-            let mut rpc = CodexRpc::start(binary, &home, self.native.is_none())?;
+            }
+        };
+        let result = (|| -> Result<Vec<Quota>> {
+            let mut rpc = CodexRpc::start(binary?, &home, self.native.is_none())?;
             if self.cancel.load(Ordering::Acquire) {
                 return Err("检查已停止");
             }
