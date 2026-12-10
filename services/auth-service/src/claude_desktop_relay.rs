@@ -931,6 +931,25 @@ fn run_osascript_admin(shell_script: &str, prompt: &str) -> Result<(), String> {
     }
 }
 
+/// The lines that put a staged managed-settings.json in place of `target`: copied beside it,
+/// given to root when asked, made readable, then moved over it.
+fn settings_step(staged: &Path, target: &str, with_chown: bool) -> String {
+    let tmp = sh_quote(&format!("{target}.tmp"));
+    let chown = if with_chown {
+        format!("/usr/sbin/chown root:wheel {tmp}\n")
+    } else {
+        String::new()
+    };
+    format!(
+        "/bin/cp {src} {tmp}\n\
+         {chown}\
+         /bin/chmod 0644 {tmp}\n\
+         /bin/mv {tmp} {dst}",
+        src = sh_quote(&staged.to_string_lossy()),
+        dst = sh_quote(target),
+    )
+}
+
 fn build_install_script(
     managed_dir: &str,
     staged_mkt: &Path,
@@ -940,17 +959,8 @@ fn build_install_script(
     let target_mkt = format!("{managed_dir}/{MARKETPLACE_NAME}");
     let target_mkt_tmp = format!("{target_mkt}.tmp");
     let target_settings = format!("{managed_dir}/managed-settings.json");
-    let target_settings_tmp = format!("{target_settings}.tmp");
     let chown_mkt = if with_chown {
         format!("/usr/sbin/chown -R root:wheel {}\n", sh_quote(&target_mkt_tmp))
-    } else {
-        String::new()
-    };
-    let chown_settings = if with_chown {
-        format!(
-            "/usr/sbin/chown root:wheel {}\n",
-            sh_quote(&target_settings_tmp)
-        )
     } else {
         String::new()
     };
@@ -963,17 +973,12 @@ fn build_install_script(
          /bin/chmod -R a+rX,go-w {mkt_tmp}\n\
          /bin/rm -rf {mkt}\n\
          /bin/mv {mkt_tmp} {mkt}\n\
-         /bin/cp {src_settings} {settings_tmp}\n\
-         {chown_settings}\
-         /bin/chmod 0644 {settings_tmp}\n\
-         /bin/mv {settings_tmp} {settings}",
+         {settings}",
         managed = sh_quote(managed_dir),
         mkt_tmp = sh_quote(&target_mkt_tmp),
         src_mkt = sh_quote(&staged_mkt.to_string_lossy()),
         mkt = sh_quote(&target_mkt),
-        src_settings = sh_quote(&staged_settings.to_string_lossy()),
-        settings_tmp = sh_quote(&target_settings_tmp),
-        settings = sh_quote(&target_settings),
+        settings = settings_step(staged_settings, &target_settings, with_chown),
     )
 }
 
@@ -984,25 +989,8 @@ fn build_uninstall_script(
 ) -> String {
     let target_mkt = format!("{managed_dir}/{MARKETPLACE_NAME}");
     let target_settings = format!("{managed_dir}/managed-settings.json");
-    let settings_step = if let Some(staged) = staged_settings {
-        let target_settings_tmp = format!("{target_settings}.tmp");
-        let chown_settings = if with_chown {
-            format!(
-                "/usr/sbin/chown root:wheel {}\n",
-                sh_quote(&target_settings_tmp)
-            )
-        } else {
-            String::new()
-        };
-        format!(
-            "/bin/cp {src} {tmp}\n\
-             {chown_settings}\
-             /bin/chmod 0644 {tmp}\n\
-             /bin/mv {tmp} {dst}",
-            src = sh_quote(&staged.to_string_lossy()),
-            tmp = sh_quote(&target_settings_tmp),
-            dst = sh_quote(&target_settings),
-        )
+    let settings = if let Some(staged) = staged_settings {
+        settings_step(staged, &target_settings, with_chown)
     } else {
         format!(
             "/bin/rm -f {dst}\n\
@@ -1014,7 +1002,7 @@ fn build_uninstall_script(
     format!(
         "set -e\n\
          /bin/rm -rf {mkt}\n\
-         {settings_step}",
+         {settings}",
         mkt = sh_quote(&target_mkt),
     )
 }
