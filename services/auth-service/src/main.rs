@@ -2,6 +2,7 @@ mod accounts;
 mod antigravity;
 mod auto_order;
 mod automation;
+mod cf;
 mod chrome_sync;
 mod claude;
 mod claude_desktop;

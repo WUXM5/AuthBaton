@@ -1,11 +1,10 @@
 //! Asks CFNetwork, the engine macOS itself uses, how one URL is routed (by a proxy
 //! auto-configuration (PAC) script, or past a manual proxy by the bypass list), so the answer is
 //! the one the system would give for that URL.
+use crate::cf::{self, CFTypeRef, Owned, UTF8};
 use crate::platform::Result;
 use std::ffi::c_void;
 use std::ptr::null;
-
-type CFTypeRef = *const c_void;
 
 #[derive(Debug, PartialEq)]
 pub enum Route {
@@ -19,19 +18,11 @@ pub enum Route {
 pub const FAILED: &str = "PAC 脚本运行出错";
 pub const NO_ROUTE: &str = "PAC 脚本没有给出能用的代理";
 
-// kCFStringEncodingUTF8, kCFNumberSInt64Type.
-const UTF8: u32 = 0x0800_0100;
+// kCFNumberSInt64Type.
 const SINT64: isize = 4;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
-    fn CFStringCreateWithBytes(
-        alloc: CFTypeRef,
-        bytes: *const u8,
-        len: isize,
-        encoding: u32,
-        external: u8,
-    ) -> CFTypeRef;
     fn CFURLCreateWithBytes(
         alloc: CFTypeRef,
         bytes: *const u8,
@@ -63,7 +54,6 @@ unsafe extern "C" {
         key_callbacks: *const c_void,
         value_callbacks: *const c_void,
     ) -> CFTypeRef;
-    fn CFRelease(value: CFTypeRef);
     // Only their addresses are used.
     static kCFTypeArrayCallBacks: u8;
     static kCFTypeDictionaryKeyCallBacks: u8;
@@ -94,27 +84,11 @@ unsafe extern "C" {
     fn CFNetworkCopyProxiesForURL(url: CFTypeRef, settings: CFTypeRef) -> CFTypeRef;
 }
 
-/// A Core Foundation object this code created or copied, released on drop.
-struct Owned(CFTypeRef);
-impl Drop for Owned {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { CFRelease(self.0) }
-        }
-    }
-}
-
 /// The first route the script gives for `url`. A fallback such as `PROXY a; DIRECT` is not
 /// tried: curl cannot fail over, and going direct when the proxy is down is not ours to guess.
 pub fn first_route(script: &str, url: &str) -> Result<Route> {
     unsafe {
-        let script = Owned(CFStringCreateWithBytes(
-            null(),
-            script.as_ptr(),
-            script.len() as isize,
-            UTF8,
-            0,
-        ));
+        let script = cf::string(script);
         let url = Owned(CFURLCreateWithBytes(
             null(),
             url.as_ptr(),
@@ -163,15 +137,6 @@ pub fn first_route(script: &str, url: &str) -> Result<Route> {
 /// asked rather than imitated.
 pub fn bypassed(entries: &[&str], url: &str) -> Option<bool> {
     unsafe {
-        let text = |s: &str| {
-            Owned(CFStringCreateWithBytes(
-                null(),
-                s.as_ptr(),
-                s.len() as isize,
-                UTF8,
-                0,
-            ))
-        };
         let url = Owned(CFURLCreateWithBytes(
             null(),
             url.as_ptr(),
@@ -179,9 +144,9 @@ pub fn bypassed(entries: &[&str], url: &str) -> Option<bool> {
             UTF8,
             null(),
         ));
-        let entries: Vec<Owned> = entries.iter().map(|entry| text(entry)).collect();
+        let entries: Vec<Owned> = entries.iter().map(|entry| cf::string(entry)).collect();
         // A stand-in proxy: only whether the URL goes past it matters.
-        let host = text("proxy.invalid");
+        let host = cf::string("proxy.invalid");
         let one = 1i64;
         let one = Owned(CFNumberCreate(null(), SINT64, (&raw const one).cast()));
         if [&url, &host, &one]
