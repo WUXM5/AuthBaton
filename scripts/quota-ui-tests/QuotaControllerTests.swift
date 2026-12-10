@@ -36,6 +36,19 @@ private final class FixtureIPC: @unchecked Sendable {
         precondition(directory.accounts.allSatisfy { $0.id.hasPrefix("synthetic-") })
     }
 
+    // Claude 桌面 with its Chrome sync in the given state, the rest of it idle; nil for no Claude 桌面 again.
+    func useChromeSync(_ chrome: String?) throws {
+        let desktop = try chrome.map { chrome in try decoder.decode(ClaudeDesktopStatus.self, from: Data(#"""
+            {"installed":true,"running":true,"switch_supported":true,"background":true,"syncing":false,"headline":"","sessions":0,"pending":0,
+             "restart_needed":false,"code_relogin":false,"accounts":[],"snapshots":[],"symlinks":0,
+             "chrome_sync":{"install_state":"installed","extension_id":"synthetic","claude_ext_installed":true,"claude_ext_enabled":true,
+              "claude_ext_may_disable":false,"message":"","desktop_matches":false,"desktop_saved":false,"saved_accounts":[],\#(chrome)}}
+            """#.utf8)) }
+        condition.lock()
+        directory.claudeDesktop = desktop
+        condition.unlock()
+    }
+
     // The socket stops answering: every request fails as a lost connection.
     func setConnectionLost(_ lost: Bool) {
         condition.lock()
@@ -300,6 +313,23 @@ enum Stub {
         precondition(logins.loginTarget == LoginTarget(accountID: second), "a refused login took over the earlier result")
         logins.clearLogin()
         precondition(logins.login == nil && logins.loginTarget == nil)
+
+        // Chrome sync waiting for the person can last for days: it is not an operation in flight, and is polled
+        // closely only while its sheet is open. One that is working is, as before.
+        let polling = ServiceController()
+        for waiting in [#""enabled":true,"connected":false,"state":"waiting_extension","busy":false"#,
+                        #""enabled":true,"connected":true,"state":"awaiting_login","busy":false"#] {
+            try IPCClient.fixture.useChromeSync(waiting)
+            await polling.reloadAccounts()
+            precondition(polling.pollInterval == .seconds(2), "polled every \(polling.pollInterval) while Chrome sync waits for the person")
+            polling.watchingChromeSync = true
+            precondition(polling.pollInterval == .milliseconds(500), "the open Chrome sync sheet is not followed closely")
+            polling.watchingChromeSync = false
+        }
+        try IPCClient.fixture.useChromeSync(#""enabled":true,"connected":true,"state":"syncing","busy":true"#)
+        await polling.reloadAccounts()
+        precondition(polling.pollInterval == .milliseconds(500), "a Chrome sync in flight is not followed closely")
+        try IPCClient.fixture.useChromeSync(nil)
 
         // Service lifecycle against the stand-in auth-service next to this binary.
         Stub.reset()

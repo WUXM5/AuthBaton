@@ -30,6 +30,7 @@ import Vision
     let isRefreshing = false
     var canRestart: Bool { !isConnecting }
     let socketPath = NSHomeDirectory() + "/Library/Application Support/AuthManager/service.sock"
+    var watchingChromeSync = false
     // Recorded instead of sent: "method {json params}".
     var calls: [String] = []
     var failNext: String?
@@ -2375,6 +2376,26 @@ extension NSWindow {
         Driver.press("改回真文件夹", .exact)
         let fix = check.lastCall("accounts.claude_desktop") ?? ""
         check.expect(fix.contains("\"desktop_action\":\"fix_symlinks\"") && fix.contains("\"confirm\":true"), "「改回真文件夹」发送 fix_symlinks")
+        // Chrome 登录同步 waiting for its extension can last for days: the wait is polled closely only while its sheet is open.
+        @MainActor func chromeSync(connected: Bool) {
+            var data = Fixture.directory("default")
+            var desktop = data["claude_desktop"] as! [String: Any]
+            desktop["chrome_sync"] = ["enabled": true, "install_state": "installed", "extension_id": "synthetic", "connected": connected,
+                                      "claude_ext_installed": true, "claude_ext_enabled": true, "claude_ext_may_disable": false,
+                                      "state": connected ? "synced" : "waiting_extension", "message": "", "busy": false,
+                                      "desktop_matches": true, "desktop_saved": true, "saved_accounts": [Any]()]
+            data["claude_desktop"] = desktop
+            state.directory = try! Fixture.decoder.decode(AccountDirectory.self, from: JSONSerialization.data(withJSONObject: data))
+        }
+        chromeSync(connected: false)
+        check.expect(!state.watchingChromeSync, "Chrome 登录同步在等扩展连上、框没开：不加快轮询")
+        let chromeSheet = open(ChromeSyncSheet(close: {}, openUninstall: {}), size: NSSize(width: 520, height: 420))
+        check.expect(Driver.visible("把扩展拖进Chrome") && state.watchingChromeSync, "打开 Chrome 登录同步的框：等扩展连上这段时间加快轮询")
+        chromeSync(connected: true)
+        check.expect(Driver.visible("已连上Chrome扩展") && state.watchingChromeSync, "连上后框换成管理页，仍算开着")
+        chromeSheet.contentView = nil
+        check.expect(!state.watchingChromeSync, "框关掉后不再加快")
+        chromeSheet.orderOut(nil)
         // Left to itself the page would drop Claude 桌面 once it is gone; someone who said they use both still sees why.
         UserDefaults.standard.set(ClaudeUse.both.rawValue, forKey: ClaudeUse.key)
         Fixture.load("desktopmissing", into: state)

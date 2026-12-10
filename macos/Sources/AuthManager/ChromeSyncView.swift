@@ -112,15 +112,21 @@ struct ChromeSyncSheet: View {
     private var chrome: ClaudeDesktopStatus.ChromeSyncStatus? { service.directory?.claudeDesktop?.chromeSync }
 
     var body: some View {
-        if let chrome, chrome.isInstalled {
-            if chrome.connected {
-                manageView(chrome)
+        // One container: the sheet opens and closes once, whichever of its three views it shows.
+        ZStack {
+            if let chrome, chrome.isInstalled {
+                if chrome.connected {
+                    manageView(chrome)
+                } else {
+                    installGuideView(chrome)
+                }
             } else {
-                installGuideView(chrome)
+                onboardingView
             }
-        } else {
-            onboardingView
         }
+        // What the sheet waits for (the extension, a sign-in in Chrome) is polled closely while it is open.
+        .onAppear { service.watchingChromeSync = true }
+        .onDisappear { service.watchingChromeSync = false }
     }
 
     // First-time boundary disclosure & local deployment.

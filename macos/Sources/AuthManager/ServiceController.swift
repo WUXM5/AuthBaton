@@ -372,21 +372,30 @@ final class ServiceController: ObservableObject {
         directoryTask?.cancel()
         directoryTask = Task {
             while !Task.isCancelled {
-                // A Claude desktop switch reports each step; follow it closely while it runs.
-                // A network switch too; while its page or the menu bar shows it, once a second.
-                let interval: Duration = directory?.claudeDesktop?.busy == true
-                    || directory?.claudeDesktop?.codeRelay?.busy == true
-                    || directory?.claudeDesktop?.chromeSync?.busy == true
-                    || directory?.claudeDesktop?.chromeSync?.state == "awaiting_login"
-                    || (directory?.claudeDesktop?.chromeSync?.enabled == true && directory?.claudeDesktop?.chromeSync?.connected == false)
-                    || directory?.network?.switching == true
-                    // An Antigravity sign-in brings its page, a switch its result.
-                    || directory?.antigravity?.operation?.running == true ? .milliseconds(500)
-                    : directory?.network?.watching == true ? .seconds(1) : .seconds(2)
-                do { try await Task.sleep(for: interval) } catch { return }
+                do { try await Task.sleep(for: pollInterval) } catch { return }
                 await reloadAccounts()
             }
         }
+    }
+
+    // Set while the Chrome 登录同步 sheet is open.
+    var watchingChromeSync = false
+
+    var pollInterval: Duration {
+        let chrome = directory?.claudeDesktop?.chromeSync
+        // Chrome sync waiting for the person (its extension not in Chrome yet, a sign-in to finish there) can
+        // last for days: only the sheet that shows the wait follows it closely.
+        let chromeWaits = watchingChromeSync && (chrome?.state == "awaiting_login" || (chrome?.enabled == true && chrome?.connected == false))
+        // A Claude desktop switch reports each step; follow it closely while it runs.
+        // A network switch too; while its page or the menu bar shows it, once a second.
+        return directory?.claudeDesktop?.busy == true
+            || directory?.claudeDesktop?.codeRelay?.busy == true
+            || chrome?.busy == true
+            || chromeWaits
+            || directory?.network?.switching == true
+            // An Antigravity sign-in brings its page, a switch its result.
+            || directory?.antigravity?.operation?.running == true ? .milliseconds(500)
+            : directory?.network?.watching == true ? .seconds(1) : .seconds(2)
     }
 
     private func launchService() throws -> Process {
