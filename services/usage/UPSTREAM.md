@@ -13,7 +13,7 @@ cc-switch's paths under `src-tauri/src/` so a later upstream version can be comp
 | `services/session_usage_agy.rs` (+ `native_models.rs`, `orchestrator_tests.rs`) | cc-switch's aggregation-key decoding removed; `provider_id` from `authbaton::agy_account`; tests for aggregation, the proxy logger and T3 Code roots removed; fixture path `tests/fixtures/sessions/agy.jsonl` |
 | `services/usage_stats.rs` (+ `tests.rs`), `services/sql_helpers.rs` | Unchanged |
 | `database/dao/usage_rollup.rs`, `codex_rollout_file.rs`, `proxy/usage/calculator.rs` | Unchanged except one calculator test that needs the proxy parser |
-| `proxy/usage/parser.rs` | Only `TokenUsage` and helpers; the proxy-response parsers removed |
+| `proxy/usage/parser.rs` | Only `TokenUsage` and the helpers session logs need; the proxy-response parsers and their helpers removed |
 | `database/schema.rs` | Only the usage tables in their current shape; `seed_model_pricing` verbatim; no migrations, no `repair_current_model_pricing` (it only corrects prices an older seed wrote; take it along with a newer seed); adds `authbaton_meta` |
 | `services/model_pricing.rs` | Edits go to the database only (no `model-pricing.json`) |
 | `models_dev.rs` | cc-switch's models.dev price sync, ported from its TypeScript (`src/lib/modelsDevPricing.ts`, `modelsDev.ts`, `modelsDevAutoSync.ts`): the newest six models of each common family, written with `update_model_pricing_batch`; no per-model picker or exclusions. The service downloads the list every six hours and runs `usage-service <database> pricing-sync` on it |

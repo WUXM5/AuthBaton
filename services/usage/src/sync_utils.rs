@@ -1,4 +1,4 @@
-//! From cc-switch `src-tauri/src/sync_utils.rs` (4.0.50, MIT).
+//! From cc-switch `src-tauri/src/sync_utils.rs` (4.0.50, MIT): only what the copied code uses.
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -12,14 +12,4 @@ impl<T: ?Sized> MutexExt<T> for Mutex<T> {
         self.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-}
-
-/// Serialize file operations without making one panicking caller disable the file.
-pub(crate) fn lock_file_operation(lock: &Mutex<()>) -> MutexGuard<'_, ()> {
-    lock.lock().unwrap_or_else(|poisoned| {
-        let guard = poisoned.into_inner();
-        lock.clear_poison();
-        log::warn!("Recovered file operation lock after a panic");
-        guard
-    })
 }
