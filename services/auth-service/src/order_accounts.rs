@@ -445,10 +445,7 @@ impl Accounts {
             .accounts
             .iter()
             .find(|a| a.provider == provider && a.native)?;
-        let rule = config
-            .accounts
-            .iter()
-            .find(|r| r.id == current.id && r.participate)?;
+        let rule = self.rule(&current.id).filter(|r| r.participate)?;
         // An account set to only reset is never switched away from, and one that needs signing in
         // again is left to the person.
         if rule.order == Order::ResetOnly
@@ -471,13 +468,7 @@ impl Accounts {
         // pause): an account ahead whose Fable week is at its line is no place to go back to, the
         // next Fable request would move the login away again.
         let fable = self.fable_lately(current);
-        let floor = |id: &str| {
-            config
-                .accounts
-                .iter()
-                .find(|r| r.id == id)
-                .map_or(0.0, |r| f64::from(r.below))
-        };
+        let floor = |id: &str| self.rule(id).map_or(0.0, |r| f64::from(r.below));
         // The first account ahead that can take the login now; one waiting for its five hours to
         // refill is shown until then, when nothing ahead can.
         let mut refilling = None;

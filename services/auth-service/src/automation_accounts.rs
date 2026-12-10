@@ -87,6 +87,15 @@ impl Accounts {
         self.automation.message.clear();
         self.save()
     }
+    /// The rule set for an account, whether or not it takes part.
+    pub(super) fn rule(&self, id: &str) -> Option<&automation::Rule> {
+        self.db
+            .automation
+            .config
+            .accounts
+            .iter()
+            .find(|r| r.id == id)
+    }
     pub(super) fn strategy_snapshot(&self) -> Value {
         let store = &self.db.automation;
         // On and idle, there is nothing to add to "watching N accounts". What the strategy last did stays
@@ -232,12 +241,7 @@ impl Accounts {
         current: &Account,
         observation: &automation::Observation,
     ) -> (Action, Option<String>) {
-        let config = &self.db.automation.config;
-        let Some(rule) = config
-            .accounts
-            .iter()
-            .find(|r| r.id == current.id && r.participate)
-        else {
+        let Some(rule) = self.rule(&current.id).filter(|r| r.participate) else {
             return (Action::None, None);
         };
         let latch = self.db.automation.latches.get(&current.id);
@@ -276,12 +280,11 @@ impl Accounts {
         current: &'a Account,
         fable: bool,
     ) -> impl Iterator<Item = (String, Option<bool>)> + 'a {
-        let rules = &self.db.automation.config.accounts;
         self.relay_order(&current.provider)
             .into_iter()
             .filter(|id| *id != current.id)
             .filter_map(move |id| {
-                let r = rules.iter().find(|r| r.id == id)?;
+                let r = self.rule(&id)?;
                 let account = self.db.accounts.iter().find(|a| a.id == r.id)?;
                 if !self.strategy_account_ready(account) {
                     return None;
@@ -316,10 +319,7 @@ impl Accounts {
             .accounts
             .iter()
             .find(|a| a.provider == provider && a.native)?;
-        let rule = config
-            .accounts
-            .iter()
-            .find(|r| r.id == current.id && r.participate)?;
+        let rule = self.rule(&current.id).filter(|r| r.participate)?;
         (config.enabled.on(provider)
             && rule.order.switches()
             && self.strategy_switch_blocker(current).is_none())
@@ -354,14 +354,7 @@ impl Accounts {
     /// The current Claude account's Fable week is at or under the account's line while Fable is
     /// in use. Outside use its Fable week counts for nothing, as other model limits do.
     pub(super) fn fable_low(&self, account: &Account) -> bool {
-        let Some(rule) = self
-            .db
-            .automation
-            .config
-            .accounts
-            .iter()
-            .find(|r| r.id == account.id && r.participate)
-        else {
+        let Some(rule) = self.rule(&account.id).filter(|r| r.participate) else {
             return false;
         };
         self.fable_in_use(account)
@@ -378,27 +371,14 @@ impl Accounts {
         account: &Account,
         observation: &automation::Observation,
     ) -> Option<String> {
-        let rule = self
-            .db
-            .automation
-            .config
-            .accounts
-            .iter()
-            .find(|r| r.id == account.id && r.participate)?;
+        let rule = self.rule(&account.id).filter(|r| r.participate)?;
         (rule.order.resets() && observation.remaining < 100.)
             .then(|| self.quota.expiring_credit(&account.id, now()))
             .flatten()
     }
     /// Plain-language state of an account the strategy leaves alone on this check.
     fn strategy_waiting(&self, account: &Account, observation: &automation::Observation) -> String {
-        let rule = self
-            .db
-            .automation
-            .config
-            .accounts
-            .iter()
-            .find(|r| r.id == account.id)
-            .unwrap();
+        let rule = self.rule(&account.id).unwrap();
         let depleted = observation.remaining <= f64::from(rule.below);
         if !depleted && !self.fable_low(account) {
             return format!("额度充足，高于见底线 {}%", rule.below);
@@ -630,15 +610,7 @@ impl Accounts {
     ) -> Result<()> {
         let request_id = random_id()?;
         let started_at = now();
-        let threshold = self
-            .db
-            .automation
-            .config
-            .accounts
-            .iter()
-            .find(|r| r.id == account.id)
-            .unwrap()
-            .below;
+        let threshold = self.rule(&account.id).unwrap().below;
         // A lapsing card spent inside an episode leaves that episode's latch as it is.
         let latched = self.db.automation.latches.contains_key(&account.id);
         if !latched {
@@ -713,15 +685,7 @@ impl Accounts {
         remaining: f64,
         kept: Option<String>,
     ) -> Result<()> {
-        let threshold = self
-            .db
-            .automation
-            .config
-            .accounts
-            .iter()
-            .find(|r| r.id == current.id)
-            .unwrap()
-            .below;
+        let threshold = self.rule(&current.id).unwrap().below;
         // Same episode rule as a desktop switch: the source must not spend a reset right after.
         let earlier = self.db.automation.latches.insert(
             current.id.clone(),
@@ -908,15 +872,7 @@ impl Accounts {
             let (id, source, target) = (run.id.clone(), run.source.clone(), run.target.clone());
             // Switching away ends the source's episode: without this latch the now non-current
             // source would still be depleted and could spend a reset right after the switch.
-            let threshold = self
-                .db
-                .automation
-                .config
-                .accounts
-                .iter()
-                .find(|r| r.id == source)
-                .unwrap()
-                .below;
+            let threshold = self.rule(&source).unwrap().below;
             let earlier = self.db.automation.latches.insert(
                 source,
                 Latch {

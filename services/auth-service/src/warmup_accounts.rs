@@ -173,13 +173,7 @@ impl Accounts {
     /// The account's 见底线 as set, whether or not the strategy runs; without a rule only an
     /// exhausted seven-day quota holds a warm-up back.
     fn warmup_line(&self, id: &str) -> f64 {
-        self.db
-            .automation
-            .config
-            .accounts
-            .iter()
-            .find(|r| r.id == id)
-            .map_or(0.0, |r| f64::from(r.below))
+        self.rule(id).map_or(0.0, |r| f64::from(r.below))
     }
     /// The day `time` belongs to in the plan: from its hour by hand, from its span when automatic.
     fn warmup_day(&self, account: &Account, plan: &Plan, time: u64) -> Option<u64> {
