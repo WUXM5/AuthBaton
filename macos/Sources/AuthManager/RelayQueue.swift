@@ -1103,19 +1103,16 @@ struct RelayRunCard: View {
     private func name(_ id: String) -> String { directory.accounts.first { $0.id == id }?.displayName ?? "账号" }
 }
 
-// The run, or the strategy stopped with nothing running: the slot under the page header.
+// This tool's run under way: the slot under the page header.
 struct RelayStatusSlot: View {
     let directory: AccountDirectory
     let provider: String
     let present: (AccountSheet) -> Void
 
     var body: some View {
-        if let status = directory.strategy {
-            if let run = status.run, directory.accounts.contains(where: { $0.id == run.target && $0.provider == provider }) {
-                RelayRunCard(run: run, status: status, directory: directory, present: present)
-            } else if status.run == nil, status.phase == "attention", !status.message.isEmpty {
-                Banner(glyph: .relay, title: "自动接力停下了", text: status.message)
-            }
+        if let status = directory.strategy, let run = status.run,
+           directory.accounts.contains(where: { $0.id == run.target && $0.provider == provider }) {
+            RelayRunCard(run: run, status: status, directory: directory, present: present)
         }
     }
 }
