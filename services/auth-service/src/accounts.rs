@@ -898,17 +898,20 @@ impl Accounts {
                 })
                 .ok_or("未找到 Claude CLI：请安装 Claude Code CLI，或在 Claude 桌面版先打开一次 Code 模式")?
         };
+        // Whatever refuses the login comes before its staging directory is made.
+        if let Some(id) = existing {
+            let account = &self.db.accounts[self.index(id)?];
+            if account.provider != provider {
+                return Err("账号类型不一致");
+            }
+            if account.native && (self.client_running)(provider) {
+                return Err("重新登录当前账号前，请先结束任务并退出相关官方客户端");
+            }
+        }
         let profile = random_id()?;
         let location = self.staging(provider, &profile)?;
         let index = if let Some(id) = existing {
-            let i = self.index(id)?;
-            if self.db.accounts[i].provider != provider {
-                return Err("账号类型不一致");
-            }
-            if self.db.accounts[i].native && (self.client_running)(provider) {
-                return Err("重新登录当前账号前，请先结束任务并退出相关官方客户端");
-            }
-            i
+            self.index(id)?
         } else {
             self.db.accounts.push(Account {
                 id: random_id()?,
@@ -1070,7 +1073,6 @@ impl Accounts {
             .staged_login(id)?
             .ok_or("官方登录未完成，未取得新授权")?;
         let metadata = bundle.metadata()?;
-        let native = self.staging(&account.provider, account.pending_profile.as_ref().unwrap())?;
         let mut backup = None;
         let replacing = if account.native {
             if (self.client_running)(&account.provider) {
@@ -1123,7 +1125,8 @@ impl Accounts {
                 .delete_key("io.github.wuxm5.authbaton.vault", &key);
         }
         // The login is saved; a staging copy that fails to clear is leftover, not pending work.
-        if native.remove_staging(&self.platform).is_err() {
+        let profile = account.pending_profile.as_ref().unwrap();
+        if self.clear_staging(&account.provider, profile).is_err() {
             self.notice = Some("新登录已保存，但临时授权未能清理；可在钥匙串中手动删除".into());
         }
         Ok(())

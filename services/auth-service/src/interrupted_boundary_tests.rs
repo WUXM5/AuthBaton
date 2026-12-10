@@ -374,6 +374,59 @@ fn a_login_that_ends_without_a_result_leaves_the_account_maintained() {
 }
 
 #[test]
+fn a_saved_login_takes_its_staging_directory_with_it() {
+    let fixture = Fixture::new();
+    let mut manager = fixture.manager();
+    let a = claude("a", "SYNTHETIC_A_REFRESH");
+    fixture.platform.vault_write("a", &a.encoded()).unwrap();
+    let mut entry = account("a", &a, false);
+    entry.pending_profile = Some("relogin-a".into());
+    manager.db.accounts.push(entry);
+    let staged = manager.staging("claude", "relogin-a").unwrap();
+    let fresh = claude("a", "SYNTHETIC_A_FRESH_LOGIN");
+    write_json(
+        &staged.directory.join(".credentials.json"),
+        &json!({"claudeAiOauth":fresh.credential}),
+    )
+    .unwrap();
+    write_json(&staged.config, &json!({"oauthAccount":fresh.identity})).unwrap();
+    let login = ended_login(&mut manager, "a", "succeeded");
+    assert_eq!(login.state.unwrap().phase, "succeeded");
+    assert_eq!(fixture.platform.vault_read("a").unwrap(), fresh.encoded());
+    assert!(manager.notice.is_none());
+    assert!(!fixture.root.join("profiles/relogin-a").exists());
+}
+
+#[test]
+fn a_refused_login_makes_no_staging_directory() {
+    let fixture = Fixture::new();
+    let mut manager = fixture.manager();
+    manager
+        .db
+        .accounts
+        .push(account("a", &claude("a", "SYNTHETIC_A_REFRESH"), true));
+    manager.sources.claude_bin = Some(fixture.root.join("fake-claude"));
+    manager.codex = Some(fixture.codex(false));
+    manager.client_running = |_| true;
+    let mut login = LoginManager::new();
+    assert_eq!(
+        manager.begin_login("claude", "", Some("a"), &mut login),
+        Err("重新登录当前账号前，请先结束任务并退出相关官方客户端")
+    );
+    assert_eq!(
+        manager.begin_login("codex", "", Some("a"), &mut login),
+        Err("账号类型不一致")
+    );
+    assert!(
+        !fixture.root.join("profiles").exists()
+            || fs::read_dir(fixture.root.join("profiles"))
+                .unwrap()
+                .next()
+                .is_none()
+    );
+}
+
+#[test]
 fn after_a_restart_only_a_login_that_can_still_be_saved_is_kept() {
     let fixture = Fixture::new();
     let mut manager = fixture.manager();
