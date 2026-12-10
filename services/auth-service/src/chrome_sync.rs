@@ -15,11 +15,10 @@
 //! - Metadata stored in `<root>/chrome-sync/meta.json` (`0600`) and snapshots published over UI IPC
 //!   never contain cookie values or raw account UUIDs (opaque 12-hex `handle` only).
 
-use crate::claude_desktop::DesktopIdentity;
+use crate::claude_desktop::{DesktopIdentity, handle_of};
 use crate::platform::{Platform, Result, private_dir};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -1292,16 +1291,6 @@ fn valid_uuid_like(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-pub fn handle_of(account_uuid: &str) -> String {
-    let digest = Sha256::digest(account_uuid.as_bytes());
-    let mut out = String::with_capacity(12);
-    for byte in &digest[..6] {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
-}
-
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -1317,6 +1306,7 @@ fn now_secs() -> u64 {
 mod tests {
     use super::*;
     use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
     use std::io::Cursor;
 
     fn make_fixture_platform(dir: &Path) -> Platform {
