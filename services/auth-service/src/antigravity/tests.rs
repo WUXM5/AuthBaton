@@ -924,6 +924,31 @@ fn a_reset_whose_outcome_stays_unknown_is_the_episode_s_one() {
 }
 
 #[test]
+fn a_retry_that_cannot_go_out_leaves_a_reset_that_did_as_the_episode_s_one() {
+    let mut lab = Lab::new();
+    let nova = low_with_a_card(&mut lab);
+    *lab.fake.claim_failures.lock().unwrap() = 1;
+    lab.command("refresh", Some(&nova), false).unwrap();
+    let mut at = NOW + 60;
+    lab.settle(at);
+    assert_eq!(lab.fake.methods(None, "ClaimBankedQuotaReset").len(), 1);
+    // It went out and may have gone through: asked again under the same ID only, here and after
+    // a restart, and given up on when no retry can go out.
+    lab.fake.isolate_down.store(true, Ordering::Release);
+    lab.restart();
+    for _ in 0..CLAIM_ATTEMPTS {
+        at += QUOTA_RETRY;
+        lab.settle(at);
+        assert_eq!(latch(&lab, &nova, at), "reset");
+    }
+    assert!(store::load(&lab.root).unwrap().claims.is_empty());
+    lab.fake.isolate_down.store(false, Ordering::Release);
+    at += QUOTA_RETRY;
+    lab.settle(at);
+    assert_eq!(lab.fake.methods(None, "ClaimBankedQuotaReset").len(), 1);
+}
+
+#[test]
 fn a_card_is_used_by_hand_only_when_confirmed_and_listed() {
     let mut lab = Lab::new();
     let (nova, _) = lab.two_accounts();

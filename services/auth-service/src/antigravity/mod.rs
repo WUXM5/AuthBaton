@@ -1772,7 +1772,8 @@ fn switch(shared: &Shared, to: &str, by: By, now: u64) -> Result<String> {
 /// Uses one banked reset, with a request ID saved before it is sent so a retry cannot use two.
 fn claim(shared: &Shared, account: &str, reset: &str, trigger: &str, now: u64) -> Result<String> {
     let system = &*shared.system;
-    let request_id = {
+    // A claim made here has not gone out yet; one found here may have, before a restart too.
+    let (request_id, new) = {
         let mut state = shared.state.lock().unwrap();
         let known = state
             .claims
@@ -1780,7 +1781,7 @@ fn claim(shared: &Shared, account: &str, reset: &str, trigger: &str, now: u64) -
             .find(|c| c.account == account && c.reset_id == reset)
             .map(|c| c.request_id.clone());
         match known {
-            Some(id) => id,
+            Some(id) => (id, false),
             None => {
                 let id = platform::random_id()?;
                 state.claims.push(Claim {
@@ -1791,8 +1792,15 @@ fn claim(shared: &Shared, account: &str, reset: &str, trigger: &str, now: u64) -
                     trigger: trigger.into(),
                     attempts: 0,
                 });
+                // The relay's one reset of this low episode, saved with the claim before it goes
+                // out.
+                if trigger == "relay"
+                    && let Ok(a) = state.account_mut(account)
+                {
+                    a.latch = Some(Latch::Reset);
+                }
                 store::save(&shared.root, &state)?;
-                id
+                (id, true)
             }
         }
     };
@@ -1813,13 +1821,6 @@ fn claim(shared: &Shared, account: &str, reset: &str, trigger: &str, now: u64) -
     })();
     let mut state = shared.state.lock().unwrap();
     let mut live = shared.live.lock().unwrap();
-    // The relay's one reset of a low episode is one that went out, whatever came of it.
-    if sent
-        && trigger == "relay"
-        && let Ok(a) = state.account_mut(account)
-    {
-        a.latch = Some(Latch::Reset);
-    }
     let result = match outcome {
         Ok(reply) => {
             state
@@ -1860,10 +1861,15 @@ fn claim(shared: &Shared, account: &str, reset: &str, trigger: &str, now: u64) -
         a.needs_login = true;
     }
     let mine = |c: &Claim| c.account == account && c.reset_id == reset;
-    if !sent && state.claims.iter().any(|c| mine(c) && c.attempts == 0) {
-        // It never went out: no outcome to wait for and no card spent. The rule that asked for it
-        // looks again after a while.
+    if new && !sent {
+        // It never went out: no outcome to wait for, no card spent and no reset of this episode.
+        // The rule that asked for it looks again after a while.
         state.claims.retain(|c| !mine(c));
+        if trigger == "relay"
+            && let Ok(a) = state.account_mut(account)
+        {
+            a.latch = None;
+        }
         if trigger == "expiring" {
             live.tried.remove(reset);
         }
