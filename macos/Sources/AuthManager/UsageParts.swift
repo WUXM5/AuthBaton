@@ -57,10 +57,10 @@ struct UsageChart: View {
     @State private var hovered: Int? = UsageChart.previewHover
 
     private let top: CGFloat = 24, base: CGFloat = 174
+    private var scale: Scale { Scale(max: columns.map(\.total).max() ?? 0, whole: metric != .cost) }
     // Room for the widest gridline label (a token axis reads "7,500 万").
     private var left: CGFloat {
-        let scale = Scale(max: columns.map(\.total).max() ?? 0)
-        return max(44, (scale.ticks.map { Self.width(metric.text($0, axis: true)) }.max() ?? 0) + 14)
+        max(44, (scale.ticks.map { Self.width(metric.text($0, axis: true)) }.max() ?? 0) + 14)
     }
 
     private static func width(_ text: String, weight: NSFont.Weight = .regular) -> CGFloat {
@@ -71,7 +71,7 @@ struct UsageChart: View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let left = self.left
-            let scale = Scale(max: columns.map(\.total).max() ?? 0)
+            let scale = self.scale
             let slot = columns.isEmpty ? 0 : (width - left - 4) / CGFloat(columns.count)
             ZStack(alignment: .topLeading) {
                 Canvas { context, _ in
@@ -194,16 +194,18 @@ struct UsageChart: View {
     }
 
     // A round step (1, 2, 2.5 or 5 times a power of ten) and the gridlines it gives, at most about five.
+    // Requests and tokens are counted (whole): their labels are whole numbers, so the step is one too, never
+    // under 1 and never 2.5, or two gridlines would read the same and others as rounded.
     struct Scale {
         let ticks: [Double]
         let top: Double
 
-        init(max: Double) {
+        init(max: Double, whole: Bool = false) {
             guard max > 0 else { ticks = [0]; top = 1; return }
-            let raw = max / 4
+            let raw = whole ? Swift.max(1, max / 4) : max / 4
             let magnitude = pow(10, floor(log10(raw)))
             let residual = raw / magnitude
-            let step = (residual <= 1 ? 1 : residual <= 2 ? 2 : residual <= 2.5 ? 2.5 : residual <= 5 ? 5 : 10) * magnitude
+            let step = (residual <= 1 ? 1 : residual <= 2 ? 2 : residual <= 2.5 && !(whole && magnitude == 1) ? 2.5 : residual <= 5 ? 5 : 10) * magnitude
             let count = Int((max / step).rounded(.up))
             ticks = (0...count).map { Double($0) * step }
             top = Double(count) * step

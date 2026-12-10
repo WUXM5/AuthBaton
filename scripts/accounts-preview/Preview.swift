@@ -4202,6 +4202,10 @@ extension NSWindow {
         check.expect(entry?.modelId == "codex-auto-review" && entry?.inputCostPerMillion == "1.5" && entry?.outputCostPerMillion == "0",
                      "完成后发 codex-auto-review 的价格，没填的写 0")
         check.expect(PreviewUsageBackend.last("dashboard") != nil, "改价后重新读用量")
+        // 请求 and Tokens are counted: their gridlines are whole numbers, so no two read the same (1 or 2 at most) and none is rounded (10).
+        let counted = [1.0, 2, 10].map { UsageChart.Scale(max: $0, whole: true).ticks }
+        check.expect(counted == [[0, 1], [0, 1, 2], [0, 5, 10]], "请求最多 1、2、10 次时纵轴刻度都是整数、不重复（\(counted)）")
+        check.expect(UsageChart.Scale(max: 1).ticks == [0, 0.25, 0.5, 0.75, 1], "花费的刻度照旧可以是小数")
         usage.tab = .accounts
     }
     main.orderOut(nil)
