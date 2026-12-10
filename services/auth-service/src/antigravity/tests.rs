@@ -8,6 +8,8 @@ const DESKTOP: u16 = 1;
 #[derive(Default)]
 struct Fake {
     keychain: Mutex<Option<Vec<u8>>>,
+    /// The keychain cannot be read.
+    keychain_down: AtomicBool,
     vault: Mutex<HashMap<String, Value>>,
     desktop: AtomicBool,
     agy: AtomicBool,
@@ -189,6 +191,9 @@ impl Fake {
 
 impl System for FakeSystem {
     fn read_login(&self) -> Result<Option<Vec<u8>>> {
+        if self.0.keychain_down.load(Ordering::Acquire) {
+            return Err("keychain unavailable");
+        }
         Ok(self.0.keychain.lock().unwrap().clone())
     }
     fn write_login(&self, raw: &[u8]) -> Result<()> {
@@ -680,6 +685,18 @@ fn signing_in_again_as_the_desktop_s_account_gives_the_desktop_the_new_sign_in()
         Some("1//orbit-2")
     );
     assert_eq!(in_keychain(&lab), None);
+}
+
+#[test]
+fn a_sign_in_is_saved_while_the_keychain_cannot_be_read() {
+    let mut lab = Lab::new();
+    let (nova, _) = lab.two_accounts();
+    lab.fake.keychain_down.store(true, Ordering::Release);
+    *lab.fake.login_as.lock().unwrap() = Some(credential("nova@example.com", "1//nova-2"));
+    lab.command("login", None, false).unwrap();
+    lab.settle(NOW + 1);
+    assert_eq!(lab.snapshot(NOW + 1)["operation"]["ok"], true);
+    assert_eq!(refresh_in_vault(&lab, &nova).as_deref(), Some("1//nova-2"));
 }
 
 #[test]

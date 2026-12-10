@@ -2106,10 +2106,13 @@ fn sign_in_new(shared: &Shared, now: u64) -> Result<(String, String)> {
         None => email_of(system, &at)?,
     };
     // The desktop signed in with this account takes the new sign-in too: the copy it holds is kept
-    // into the account at the next switch or start, over this one. Never while agy runs.
+    // into the account at the next switch or start, over this one. Never while agy runs. A keychain
+    // that cannot be read is not known to hold this account, and the sign-in is saved all the same.
     let _signing = shared.signing.lock().unwrap();
     let held = system
-        .read_login()?
+        .read_login()
+        .ok()
+        .flatten()
         .and_then(|raw| login::decode(&raw).ok())
         .and_then(|held| login::email(&held))
         .is_some_and(|held| held == email);
