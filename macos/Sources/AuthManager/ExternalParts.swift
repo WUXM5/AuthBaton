@@ -679,13 +679,7 @@ struct ExternalMenuItems: View {
             Task { if ag { await service.antigravity("refresh", account: account.id) } else { await service.checkQuota(id: account.id) } }
         }
         .disabled(querying || external.blocked || !held)
-        if external.allowsSwitch, held {
-            let joined = directory.rule(for: account.id)?.participate == true
-            Button(joined ? "移出自动接力" : "加入自动接力") {
-                if let config = directory.relayConfig(account.id, participate: !joined) { Task { await RelayRules.save(config, service) } }
-            }
-            .disabled(directory.strategy == nil)
-        }
+        if external.allowsSwitch, held { relayMembershipItem(account.id, directory, service) }
         Button("执行记录") { open(.history(account.id)) }
         Divider()
         Button("去来源网页 ↗") { ExternalLink.open(external.manageUrl ?? directory.source(of: account)?.manageUrl) }

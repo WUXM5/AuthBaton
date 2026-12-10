@@ -299,12 +299,9 @@ struct AccountMenuItems: View {
 
     @ViewBuilder private var own: some View {
         let checkDisabled = service.accountBusy || (directory.checksBlocked ?? true) || account.checkStatus != nil
-        let querying = service.quotaRequests.contains(account.id) || account.usage?.refreshing == true
+        quotaRefreshItem(account, service)
         // Two sets: an account this Mac renews, and one the authentication centre renews.
-        let cloud = account.cloudRenewed
-        Button(querying ? "正在查询额度…" : "查询额度") { Task { await service.checkQuota(id: account.id) } }
-            .disabled(querying)
-        if cloud {
+        if account.cloudRenewed {
             Button("云端状态检查") { Task { await service.cloudAction("refresh") } }.disabled(directory.cloud?.busy == true)
             Button("认证检查") { Task { await service.cloudAction("check", id: account.id, confirm: true) } }.disabled(directory.cloud?.busy == true)
         } else {
@@ -312,28 +309,52 @@ struct AccountMenuItems: View {
             Button("认证检查") { check(online: true) }.disabled(checkDisabled || account.state == "unsaved")
         }
         Divider()
-        if cloud {
-            Button("更新云端登录…") { open(.login(provider: account.provider, accountID: account.id)) }
-            Button("转回本机续期…") { open(.toLocal(account.id)) }
-        } else {
-            Button("重新登录…") { open(.login(provider: account.provider, accountID: account.id)) }
-            Button("转到云端续期…") { open(.toCloud(account.id)) }
-        }
-        Button("重命名…") { open(.rename(account.id)) }
-        Button("执行记录") { open(.history(account.id)) }
+        renewalItems(account, open: open)
         Divider()
-        if cloud {
-            Button("从认证中心移除…", role: .destructive) { open(.cloudRemove(account.id)) }
-                .disabled(account.removeBlocker(directory) != nil)
-        } else {
-            Button("从 AuthBaton 移除…", role: .destructive) { open(.remove(account.id)) }
-                .disabled(account.removeBlocker(directory) != nil)
-        }
+        removalItem(account, directory, open: open)
     }
 
     private func check(online: Bool) {
         Task { await service.accountOperation("accounts.check", params: LoginParams(id: account.id, online: online)) }
     }
+}
+
+// Items an account's menu and a Claude entry's have alike; the sets of items themselves stay apart (12-08).
+
+@MainActor @ViewBuilder func quotaRefreshItem(_ account: ManagedAccount, _ service: ServiceController) -> some View {
+    let querying = service.quotaRequests.contains(account.id) || account.usage?.refreshing == true
+    Button(querying ? "正在查询额度…" : "查询额度") { Task { await service.checkQuota(id: account.id) } }.disabled(querying)
+}
+
+// For an account the centre renews, logging in again updates the centre's login.
+@MainActor @ViewBuilder func renewalItems(_ account: ManagedAccount, open: @escaping (AccountSheet) -> Void) -> some View {
+    if account.cloudRenewed {
+        Button("更新云端登录…") { open(.login(provider: account.provider, accountID: account.id)) }
+        Button("转回本机续期…") { open(.toLocal(account.id)) }
+    } else {
+        Button("重新登录…") { open(.login(provider: account.provider, accountID: account.id)) }
+        Button("转到云端续期…") { open(.toCloud(account.id)) }
+    }
+    Button("重命名…") { open(.rename(account.id)) }
+    Button("执行记录") { open(.history(account.id)) }
+}
+
+@MainActor @ViewBuilder func removalItem(_ account: ManagedAccount, _ directory: AccountDirectory, open: @escaping (AccountSheet) -> Void) -> some View {
+    if account.cloudRenewed {
+        Button("从认证中心移除…", role: .destructive) { open(.cloudRemove(account.id)) }
+            .disabled(account.removeBlocker(directory) != nil)
+    } else {
+        Button("从 AuthBaton 移除…", role: .destructive) { open(.remove(account.id)) }
+            .disabled(account.removeBlocker(directory) != nil)
+    }
+}
+
+@MainActor @ViewBuilder func relayMembershipItem(_ id: String, _ directory: AccountDirectory, _ service: ServiceController) -> some View {
+    let joined = directory.rule(for: id)?.participate == true
+    Button(joined ? "移出自动接力" : "加入自动接力") {
+        if let config = directory.relayConfig(id, participate: !joined) { Task { await RelayRules.save(config, service) } }
+    }
+    .disabled(directory.strategy == nil)
 }
 
 struct AccountMenu: View {

@@ -1431,16 +1431,11 @@ struct ClaudeEntryMenuItems: View {
         let count = directory.claudeDesktop?.known.count ?? 0
         Button("账号详情") { AppNavigation.shared.claudeDetail = entry.id }
         if let cli = entry.cli {
-            let querying = service.quotaRequests.contains(cli.id) || cli.usage?.refreshing == true
-            Button(querying ? "正在查询额度…" : "查询额度") { Task { await service.checkQuota(id: cli.id) } }.disabled(querying)
+            quotaRefreshItem(cli, service)
             if cli.cloudRenewed {
                 Button("云端状态检查") { Task { await service.cloudAction("refresh") } }.disabled(directory.cloud?.busy == true)
             }
-            let joined = directory.rule(for: cli.id)?.participate == true
-            Button(joined ? "移出自动接力" : "加入自动接力") {
-                if let config = directory.relayConfig(cli.id, participate: !joined) { Task { await RelayRules.save(config, service) } }
-            }
-            .disabled(directory.strategy == nil)
+            relayMembershipItem(cli.id, directory, service)
         }
         if use.desk, let desk = entry.desk {
             Divider()
@@ -1458,16 +1453,7 @@ struct ClaudeEntryMenuItems: View {
         }
         Divider()
         if let cli = entry.cli {
-            // For an account the centre renews, logging in again updates the centre's login.
-            if cli.cloudRenewed {
-                Button("更新云端登录…") { open(.account(.login(provider: "claude", accountID: cli.id))) }
-                Button("转回本机续期…") { open(.account(.toLocal(cli.id))) }
-            } else {
-                Button("重新登录…") { open(.account(.login(provider: "claude", accountID: cli.id))) }
-                Button("转到云端续期…") { open(.account(.toCloud(cli.id))) }
-            }
-            Button("重命名…") { open(.account(.rename(cli.id))) }
-            Button("执行记录") { open(.account(.history(cli.id))) }
+            renewalItems(cli) { open(.account($0)) }
         } else if let desk = entry.desk {
             // Claude 桌面's own sign-in files never leave this Mac.
             Button {} label: {
@@ -1478,15 +1464,7 @@ struct ClaudeEntryMenuItems: View {
             Button("重命名…") { open(.desktop(.rename(desk.handle))) }
         }
         Divider()
-        if let cli = entry.cli {
-            if cli.cloudRenewed {
-                Button("从认证中心移除…", role: .destructive) { open(.account(.cloudRemove(cli.id))) }
-                    .disabled(cli.removeBlocker(directory) != nil)
-            } else {
-                Button("从 AuthBaton 移除…", role: .destructive) { open(.account(.remove(cli.id))) }
-                    .disabled(cli.removeBlocker(directory) != nil)
-            }
-        }
+        if let cli = entry.cli { removalItem(cli, directory) { open(.account($0)) } }
         if use.desk, let desk = entry.desk {
             Button("移除桌面登录…", role: .destructive) { open(.desktop(.remove(desk.handle))) }.disabled(desk.inUse)
         }
