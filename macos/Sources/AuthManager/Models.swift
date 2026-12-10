@@ -327,7 +327,6 @@ struct CodexStrategyStatus: Decodable, Equatable, Sendable {
     let phase: String?
     let busy: Bool
     let message: String
-    let lastAt: Double?
     let run: Run?
     var accountStates: [AccountState]? = nil
     // Where the rules would move each tool's login if its account reached its line now; the account each page
@@ -494,7 +493,6 @@ struct ManagedAccount: Decodable, Equatable, Identifiable, Sendable {
     let lastOnline: Double?
     let lastRefresh: Double?
     let nextCheck: Double
-    let quota: [AccountQuota]
     let usage: QuotaStatus?
     let reset: QuotaResetAttempt?
     let renewalMode: String?
@@ -581,8 +579,6 @@ struct QuotaStatus: Decodable, Equatable, Sendable {
     let message: String
     let windows: [AccountQuota]
     let checkedAt: Double?
-    let attemptedAt: Double?
-    let nextUpdate: Double
     let refreshing: Bool
     let resetCredits: QuotaResetCredits?
     let claudeResets: ClaudeResetStatus?
