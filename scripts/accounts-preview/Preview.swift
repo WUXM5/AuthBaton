@@ -4699,6 +4699,11 @@ struct PreviewUsageBackend: UsageBackend {
         // APPEARANCE=light or dark draws one of them: render.sh runs each in its own process, since one process
         // drawing every page twice runs SwiftUI's attribute graph out of room.
         for appearance in ProcessInfo.processInfo.environment["APPEARANCE"].map({ [$0] }) ?? ["light", "dark"] {
+            // Draws a view to "<appearance>-<name>.png" and prints the size it came out at.
+            func shot<V: View>(_ name: String, _ view: V, size: NSSize? = nil) {
+                let drawn = render(view, size: size, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
+                print("\(appearance)/\(name): \(drawn.width) × \(drawn.height)")
+            }
             let pages: [(String, String, Page, String?)] = [
                 ("accounts", "default", .accounts, nil), ("accounts-attention", "attention", .accounts, nil), ("accounts-empty", "empty", .accounts, nil),
                 ("accounts-connected", "connected", .accounts, nil), ("accounts-plain", "plain", .accounts, nil), ("accounts-claude2", "claude2", .accounts, nil),
@@ -4801,8 +4806,7 @@ struct PreviewUsageBackend: UsageBackend {
                 UserDefaults.standard.set(name == "codex-expanded", forKey: CodexRelayDeck.expandedKey)
                 AppNavigation.shared.show(page, select: selection)
                 if selection == nil { AppNavigation.shared.selection = nil }
-                let size = render(DashboardView(), size: sizes[name] ?? window, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
-                print("\(appearance)/\(name): \(size.width) × \(size.height)")
+                shot(name, DashboardView(), size: sizes[name] ?? window)
             }
             // 更新说明 (12-01): after an update from 0.37.3 (four versions skipped, then opened), an existing user's first notes,
             // every version, and the menu bar's line.
@@ -4816,10 +4820,8 @@ struct PreviewUsageBackend: UsageBackend {
                 print("\(appearance)/\(name)")
             }
             changelog.shown = nil
-            let skippedSize = render(ChangelogCard(shown: .update(from: "0.37.3"), current: changelog.current, close: {}, all: {}, expanded: true)
-                                        .padding(24).background(Palette.ground),
-                                     size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-changelog-skipped.png"))
-            print("\(appearance)/changelog-skipped: \(skippedSize.width) × \(skippedSize.height)")
+            shot("changelog-skipped", ChangelogCard(shown: .update(from: "0.37.3"), current: changelog.current, close: {}, all: {}, expanded: true)
+                .padding(24).background(Palette.ground))
             changelog.pending = ChangelogModel.Pending(from: "0.37.3")
             _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-menubar-changelog.png"))
             changelog.pending = nil
@@ -4845,10 +4847,7 @@ struct PreviewUsageBackend: UsageBackend {
                 ("sheet-network-new", AnyView(NetworkSwitchSheet(initial: .wifi("Cafe Guest"), started: {}, close: {}))),
                 ("sheet-network-phone", AnyView(NetworkSwitchSheet(initial: .phone("我的 iPhone"), started: {}, close: {}))),
             ]
-            for (name, view) in sheets {
-                let size = render(view, size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
-                print("\(appearance)/\(name): \(size.width) × \(size.height)")
-            }
+            for (name, view) in sheets { shot(name, view) }
             // Auto order (12-01): the queue title's popover for each tool, turning Claude's relay on with auto order on, the
             // run history with its two new records, and the menu bar naming an account whose week runs out while held.
             RelayHint.shared.id = nil
@@ -4860,10 +4859,7 @@ struct PreviewUsageBackend: UsageBackend {
                 ("sheet-strategy-start-order", AnyView(StrategyStartSheet(provider: "claude", close: {}))),
                 ("history-order", AnyView(ResetHistoryView(accountID: nil))),
             ]
-            for (name, view) in orderViews {
-                let size = render(view, size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
-                print("\(appearance)/\(name): \(size.width) × \(size.height)")
-            }
+            for (name, view) in orderViews { shot(name, view) }
             state.historyOrder = false
             Fixture.load("orderurgent", into: state)
             _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-menubar-order.png"))
@@ -4882,10 +4878,7 @@ struct PreviewUsageBackend: UsageBackend {
                 ("sheet-login-cloud", AnyView(LoginView(provider: "codex", account: cloudAccount("synthetic-nova"), cloudAccountID: "cloud-nova"))),
                 ("menubar-cloud", AnyView(MenuBarPanel(openWindow: {}))),
             ]
-            for (name, view) in cloudSheets {
-                let size = render(view.background(Palette.card), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
-                print("\(appearance)/\(name): \(size.width) × \(size.height)")
-            }
+            for (name, view) in cloudSheets { shot(name, view.background(Palette.card)) }
             MenuBarPanel.previewQuitting = true
             _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-menubar-cloud-quit.png"))
             MenuBarPanel.previewQuitting = false
@@ -4913,41 +4906,30 @@ struct PreviewUsageBackend: UsageBackend {
             externalRenders.append(("menubar-external", "externalinuse", { _, _, _, _ in AnyView(MenuBarPanel(openWindow: {})) }))
             for (name, scenario, make) in externalRenders {
                 let (a, b, c, source) = externalViews(scenario)
-                let size = render(make(a, b, c, source).background(Palette.card), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
-                print("\(appearance)/\(name): \(size.width) × \(size.height)")
+                shot(name, make(a, b, c, source).background(Palette.card))
             }
             UserDefaults.standard.removeObject(forKey: ClaudeUse.key)
             Fixture.load("default", into: state)
-            let consentSize = render(TokenQuotaSheet(close: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-sheet-token-quota.png"))
-            print("\(appearance)/sheet-token-quota: \(consentSize.width) × \(consentSize.height)")
-            let relayConsentSize = render(CodeRelaySheet(close: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-sheet-code-relay.png"))
-            print("\(appearance)/sheet-code-relay: \(relayConsentSize.width) × \(relayConsentSize.height)")
-            let relayUninstallSize = render(CodeRelayUninstallSheet(close: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-sheet-code-relay-uninstall.png"))
-            print("\(appearance)/sheet-code-relay-uninstall: \(relayUninstallSize.width) × \(relayUninstallSize.height)")
+            shot("sheet-token-quota", TokenQuotaSheet(close: {}))
+            shot("sheet-code-relay", CodeRelaySheet(close: {}))
+            shot("sheet-code-relay-uninstall", CodeRelayUninstallSheet(close: {}))
             Fixture.load("coderelayon", into: state)
             AppNavigation.shared.show(.claude, select: nil)
-            let relayOnSize = render(DashboardView(), size: window, appearance: appearance, to: output.appendingPathComponent("\(appearance)-claude-coderelayon.png"))
-            print("\(appearance)/claude-coderelayon: \(relayOnSize.width) × \(relayOnSize.height)")
+            shot("claude-coderelayon", DashboardView(), size: window)
             Fixture.load("coderelaydeskonly", into: state)
-            let noCodeSize = render(ClaudeSwitchSheet(request: ClaudeSwitchRequest(entryID: "desktop:h-nova", code: false, desk: true, choice: false), close: {}, login: {}),
-                                    size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-sheet-desktop-switch-nocode.png"))
-            print("\(appearance)/sheet-desktop-switch-nocode: \(noCodeSize.width) × \(noCodeSize.height)")
+            shot("sheet-desktop-switch-nocode",
+                 ClaudeSwitchSheet(request: ClaudeSwitchRequest(entryID: "desktop:h-nova", code: false, desk: true, choice: false), close: {}, login: {}))
             // Both sides can move: the switch sheet offers 一起换 / 只换 Code / 只换桌面.
             Fixture.load("claudeboth", into: state)
-            let choice = ClaudeSwitchSheet(request: ClaudeSwitchRequest(entryID: "synthetic-claude-b", code: true, desk: true, choice: true), close: {}, login: {})
-            let choiceSize = render(choice, size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-sheet-claude-switch.png"))
-            print("\(appearance)/sheet-claude-switch: \(choiceSize.width) × \(choiceSize.height)")
+            shot("sheet-claude-switch",
+                 ClaudeSwitchSheet(request: ClaudeSwitchRequest(entryID: "synthetic-claude-b", code: true, desk: true, choice: true), close: {}, login: {}))
             // A saved Claude account with two kinds of reset card to choose from.
             Fixture.load("claude2", into: state)
             let claudeB = state.directory!.accounts.first { $0.id == "synthetic-claude-b" }!
-            let resetSize = render(ResetSheet(account: claudeB, creditID: nil, requestID: "r", expiresAt: claudeB.nextReset?.expiresAt, retry: false, close: {}),
-                                   size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-sheet-reset-claude.png"))
-            print("\(appearance)/sheet-reset-claude: \(resetSize.width) × \(resetSize.height)")
+            shot("sheet-reset-claude", ResetSheet(account: claudeB, creditID: nil, requestID: "r", expiresAt: claudeB.nextReset?.expiresAt, retry: false, close: {}))
             for (name, scenario) in [("sheet-network-waiting", "netwaiting"), ("sheet-network-wrong", "netwrong")] {
                 Fixture.load(scenario, into: state)
-                let size = render(NetworkProgressSheet(close: {}, retry: { _ in }), size: nil, appearance: appearance,
-                                  to: output.appendingPathComponent("\(appearance)-\(name).png"))
-                print("\(appearance)/\(name): \(size.width) × \(size.height)")
+                shot(name, NetworkProgressSheet(close: {}, retry: { _ in }))
             }
             Fixture.load("netwaiting", into: state)
             _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-menubar-network-waiting.png"))
@@ -4958,29 +4940,22 @@ struct PreviewUsageBackend: UsageBackend {
             UserDefaults.standard.removeObject(forKey: ClaudeUse.key)
             Fixture.load("default", into: state)
             ClaudeLogin.waiting(state)
-            let loginSize = render(LoginView(provider: "claude").background(Palette.card), size: nil, appearance: appearance,
-                                   to: output.appendingPathComponent("\(appearance)-sheet-login-claude.png"))
-            print("\(appearance)/sheet-login-claude: \(loginSize.width) × \(loginSize.height)")
+            shot("sheet-login-claude", LoginView(provider: "claude").background(Palette.card))
             state.login = nil
             state.loginTarget = nil
             Fixture.load("connected", into: state)
-            let switchSize = render(SwitchSheet(account: state.directory!.accounts.first { $0.id == "synthetic-nova" }!, close: {}).background(Palette.card),
-                                    size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-sheet-switch-desktop.png"))
-            print("\(appearance)/sheet-switch-desktop: \(switchSize.width) × \(switchSize.height)")
+            shot("sheet-switch-desktop", SwitchSheet(account: state.directory!.accounts.first { $0.id == "synthetic-nova" }!, close: {}).background(Palette.card))
             for (name, scenario, use) in [("sheet-desktop-connection-on", "connected", CodexUse.both), ("sheet-desktop-connection-unmanaged", "unmanaged", .both),
                                           ("sheet-switch-takeover", "unmanaged", .both), ("sheet-switch-plain", "hotoff", .both), ("sheet-switch-cli", "hotoff", .cli)] {
                 UserDefaults.standard.set(use.rawValue, forKey: CodexUse.key)
                 Fixture.load(scenario, into: state)
                 let view = name.hasPrefix("sheet-desktop") ? AnyView(CodexConnectSheet(close: {}))
                     : AnyView(SwitchSheet(account: state.directory!.accounts.first { $0.id == "synthetic-nova" }!, close: {}))
-                let size = render(view.background(Palette.card), size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-\(name).png"))
-                print("\(appearance)/\(name): \(size.width) × \(size.height)")
+                shot(name, view.background(Palette.card))
             }
             UserDefaults.standard.removeObject(forKey: CodexUse.key)
             Fixture.load("claude2", into: state)
-            let claudeSize = render(SwitchSheet(account: state.directory!.accounts.first { $0.id == "synthetic-claude-b" }!, close: {}).background(Palette.card),
-                                    size: nil, appearance: appearance, to: output.appendingPathComponent("\(appearance)-sheet-switch-claude.png"))
-            print("\(appearance)/sheet-switch-claude: \(claudeSize.width) × \(claudeSize.height)")
+            shot("sheet-switch-claude", SwitchSheet(account: state.directory!.accounts.first { $0.id == "synthetic-claude-b" }!, close: {}).background(Palette.card))
             // The service is gone: nothing it published stays on screen.
             state.isConnected = false
             state.directory = nil
