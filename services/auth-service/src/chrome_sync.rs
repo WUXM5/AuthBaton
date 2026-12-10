@@ -649,55 +649,60 @@ impl Runtime {
 /// JSON on AuthBaton's private `0600` Unix socket.
 pub fn run_native_host(socket_path: &Path) -> Result<()> {
     let stream = UnixStream::connect(socket_path).map_err(|_| "无法连接 AuthBaton Chrome 同步服务")?;
-    let reader_stream = stream.try_clone().map_err(|_| "无法复制本地连接")?;
-    let mut writer_stream = stream;
+    bridge(stream, io::stdin(), io::stdout())
+}
+
+/// Ends when the service's side of the socket does, though Chrome still holds stdin open: the
+/// host going away is what tells Chrome, and the extension connects again.
+fn bridge(
+    stream: UnixStream,
+    mut stdin: impl Read + Send + 'static,
+    mut stdout: impl Write,
+) -> Result<()> {
+    let mut writer_stream = stream.try_clone().map_err(|_| "无法复制本地连接")?;
+
+    // Chrome stdin -> Socket
+    std::thread::spawn(move || {
+        loop {
+            let payload = match read_native_frame(&mut stdin) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) | Err(_) => break,
+            };
+            // Validate JSON and strip any embedded newlines so socket framing stays 1 line = 1 message.
+            let Ok(value) = serde_json::from_slice::<Value>(&payload) else {
+                continue;
+            };
+            let Ok(compact) = serde_json::to_vec(&value) else {
+                continue;
+            };
+            if writer_stream.write_all(&compact).is_err()
+                || writer_stream.write_all(b"\n").is_err()
+                || writer_stream.flush().is_err()
+            {
+                break;
+            }
+        }
+        let _ = writer_stream.shutdown(std::net::Shutdown::Both);
+    });
 
     // Socket -> Chrome stdout
-    let sock_to_stdout = std::thread::spawn(move || {
-        let mut reader = BufReader::new(reader_stream);
-        let mut stdout = io::stdout().lock();
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    if write_native_frame(&mut stdout, trimmed.as_bytes()).is_err() {
-                        break;
-                    }
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if write_native_frame(&mut stdout, trimmed.as_bytes()).is_err() {
+                    break;
                 }
             }
         }
-    });
-
-    // Chrome stdin -> Socket
-    let mut stdin = io::stdin().lock();
-    loop {
-        let payload = match read_native_frame(&mut stdin) {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) | Err(_) => break,
-        };
-        // Validate JSON and strip any embedded newlines so socket framing stays 1 line = 1 message.
-        let Ok(value) = serde_json::from_slice::<Value>(&payload) else {
-            continue;
-        };
-        let Ok(compact) = serde_json::to_vec(&value) else {
-            continue;
-        };
-        if writer_stream.write_all(&compact).is_err()
-            || writer_stream.write_all(b"\n").is_err()
-            || writer_stream.flush().is_err()
-        {
-            break;
-        }
     }
-
-    let _ = writer_stream.shutdown(std::net::Shutdown::Both);
-    let _ = sock_to_stdout.join();
     Ok(())
 }
 
@@ -1783,5 +1788,34 @@ else:
 
         rt.stop();
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn the_native_host_ends_when_the_service_s_side_of_the_socket_does() {
+        let (mut service, host) = UnixStream::pair().unwrap();
+        let (mut chrome_out, stdin) = UnixStream::pair().unwrap();
+        let (stdout, mut chrome_in) = UnixStream::pair().unwrap();
+        for stream in [&service, &chrome_in] {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+        }
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(bridge(host, stdin, stdout)));
+
+        write_native_frame(&mut chrome_out, br#"{"type": "hello"}"#).unwrap();
+        let mut line = String::new();
+        BufReader::new(&service).read_line(&mut line).unwrap();
+        assert_eq!(line, "{\"type\":\"hello\"}\n");
+        service.write_all(b"{\"type\":\"capture_current\"}\n").unwrap();
+        assert_eq!(
+            read_native_frame(&mut chrome_in).unwrap().unwrap(),
+            br#"{"type":"capture_current"}"#
+        );
+        // The service restarts. Chrome still holds the host's stdin open and sends nothing: only
+        // the host ending tells Chrome, and the extension connects again.
+        drop(service);
+        assert_eq!(ended.recv_timeout(Duration::from_secs(3)), Ok(Ok(())));
+        drop(chrome_out);
     }
 }
