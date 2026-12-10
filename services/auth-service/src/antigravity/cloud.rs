@@ -134,7 +134,7 @@ fn relink(account: &Account, id: &str, version: u64, digest: String, now: u64) -
 }
 
 /// Sends this Mac's sign-in of an account up: the first time, or because it changed here.
-fn put(shared: &Shared, link: &Link, id: &str, now: u64) -> Result<()> {
+fn put(shared: &Shared, link: &Link, id: &str) -> Result<()> {
     let (_, credential) = super::credential(shared, id)?;
     let digest = digest(&credential).ok_or("这个账号没有保存的登录，请重新登录")?;
     let label = shared
@@ -156,20 +156,23 @@ fn put(shared: &Shared, link: &Link, id: &str, now: u64) -> Result<()> {
         }
     })?;
     let (cloud_id, version) = reply(&answer)?;
+    // Linked from when the cloud answered, not from when this job began: a directory read that began
+    // in between may have reached the cloud first, and it does not show the account gone.
+    let since = crate::status::now();
     let mut state = shared.state.lock().unwrap();
     let account = state.account_mut(id)?;
-    account.cloud = Some(relink(account, &cloud_id, version, digest, now));
+    account.cloud = Some(relink(account, &cloud_id, version, digest, since));
     store::save(&shared.root, &state)
 }
 
 /// 同步到云端, asked for by the person.
-pub(super) fn send_up(shared: &Shared, id: &str, now: u64) -> Result<String> {
+pub(super) fn send_up(shared: &Shared, id: &str) -> Result<String> {
     let link = link(shared)?;
     let account = shared.state.lock().unwrap().account(id)?.clone();
     if account.needs_login {
         return Err("这个账号的登录已失效，请先重新登录");
     }
-    put(shared, &link, id, now)?;
+    put(shared, &link, id)?;
     Ok(format!("已把 {} 同步到个人云端", account.email))
 }
 
@@ -214,7 +217,7 @@ pub(super) fn round(shared: &Shared, now: u64) {
         .collect();
     for id in dirty {
         let sent = match changed_here(shared, &id) {
-            Ok(true) => put(shared, &link, &id, now),
+            Ok(true) => put(shared, &link, &id),
             Ok(false) => Ok(()),
             Err(e) => Err(e),
         };

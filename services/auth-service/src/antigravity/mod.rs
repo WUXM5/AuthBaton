@@ -1293,7 +1293,7 @@ fn run(shared: &Shared, job: Job, now: u64) {
         }
         Job::CloudSync => cloud::round(shared, now),
         Job::CloudPut(id) => {
-            let result = cloud::send_up(shared, &id, now);
+            let result = cloud::send_up(shared, &id);
             finish(shared, "cloud_put", Some(&id), result, now);
         }
         Job::CloudRemove(id) => {

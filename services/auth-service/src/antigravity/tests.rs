@@ -1356,6 +1356,43 @@ fn removing_from_the_centre_removes_it_on_every_mac_and_signs_the_desktop_out() 
 }
 
 #[test]
+fn a_read_begun_before_the_cloud_had_an_account_does_not_remove_it() {
+    let shelf = centre();
+    let mut a = Lab::new();
+    let (_, orbit) = a.two_accounts();
+    read(&a, &shelf, NOW);
+    a.settle(NOW);
+    // The job that sends orbit up began five seconds ago; the centre answers now.
+    let begun = crate::status::now() - 5;
+    a.command("cloud_put", Some(&orbit), true).unwrap();
+    a.settle(begun);
+    assert_eq!(calls(&shelf), ["sync.put"]);
+    // A directory read that began after the job and reached the centre before it: no orbit there yet.
+    a.runtime.set_cloud(
+        Some(cloud::Link {
+            api: api(&shelf),
+            rows: vec![],
+            checked_at: begun + 1,
+        }),
+        begun + 1,
+    );
+    a.settle(begun + 40);
+    let snapshot = a.snapshot(begun + 40);
+    let card = snapshot["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == orbit)
+        .expect("orbit is still here");
+    assert_eq!(card["cloud"]["origin"], "this");
+    // A read that began once the centre had it and does not list it: removed on another Mac.
+    shelf.lock().unwrap().entries.clear();
+    read(&a, &shelf, crate::status::now() + 1);
+    a.settle(begun + 80);
+    assert!(refresh_in_vault(&a, &orbit).is_none());
+}
+
+#[test]
 fn a_mac_that_has_the_account_already_is_linked_and_unpairing_keeps_every_sign_in() {
     let shelf = centre();
     let mut a = Lab::new();
