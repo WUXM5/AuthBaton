@@ -717,6 +717,56 @@ fn the_relay_switches_away_when_gemini_reaches_its_line() {
     assert_eq!(row["latch"], "switched");
 }
 
+/// The relay's `depleted`: the relay would switch from the signed-in account now and has nowhere to,
+/// each other account being at its line. Not when one of them cannot be told, or needs signing in,
+/// or no switch would happen anyway.
+#[test]
+fn depleted_says_every_other_account_in_the_queue_is_at_its_line() {
+    let mut lab = Lab::new();
+    let (nova, orbit) = lab.two_accounts();
+    lab.rule(&nova, true, Order::SwitchFirst, 5);
+    lab.rule(&orbit, true, Order::SwitchFirst, 5);
+    lab.relay(true);
+    let relay = |lab: &Lab, now: u64| lab.snapshot(now)["relay"].clone();
+    let depleted = |lab: &Lab, now: u64| relay(lab, now)["depleted"].clone();
+    lab.command("refresh", None, false).unwrap();
+    lab.settle(NOW + 1);
+    assert_eq!(relay(&lab, NOW + 1)["next"], orbit);
+    assert_eq!(depleted(&lab, NOW + 1), false);
+    // orbit's Gemini goes down to its line: nova has nowhere to go.
+    let five = Some("2026-12-07T16:00:00Z");
+    lab.set_quota("orbit@example.com", quota(0.9, five, 0.04, json!([])));
+    lab.command("refresh", None, false).unwrap();
+    lab.settle(NOW + 60);
+    assert_eq!(relay(&lab, NOW + 60)["next"], Value::Null);
+    assert_eq!(depleted(&lab, NOW + 60), true);
+    // A reading too old to pick a target is too old to say so.
+    assert_eq!(depleted(&lab, NOW + 60 + relay::FRESH + 1), false);
+    // No switch would happen: agy runs, the relay is off, nova is only ever reset.
+    lab.fake.agy.store(true, Ordering::Release);
+    lab.settle(NOW + 80);
+    assert_eq!(depleted(&lab, NOW + 80), false);
+    lab.fake.agy.store(false, Ordering::Release);
+    lab.settle(NOW + 100);
+    assert_eq!(depleted(&lab, NOW + 100), true);
+    lab.relay(false);
+    assert_eq!(depleted(&lab, NOW + 100), false);
+    lab.relay(true);
+    lab.rule(&nova, true, Order::ResetOnly, 5);
+    assert_eq!(depleted(&lab, NOW + 100), false);
+    lab.rule(&nova, true, Order::SwitchFirst, 5);
+    assert_eq!(depleted(&lab, NOW + 100), true);
+    // An account that needs signing in is not one to switch to: nobody is left to ask.
+    lab.fake
+        .expired
+        .lock()
+        .unwrap()
+        .insert("orbit@example.com".into());
+    lab.command("refresh", Some(&orbit), false).unwrap();
+    lab.settle(NOW + 101);
+    assert_eq!(depleted(&lab, NOW + 101), false);
+}
+
 #[test]
 fn the_other_groups_never_decide_a_switch() {
     let mut lab = Lab::new();

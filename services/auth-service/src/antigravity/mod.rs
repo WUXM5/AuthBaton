@@ -622,7 +622,20 @@ impl Runtime {
         let queue = queue_ids(&state, &live, now);
         let next = current
             .as_deref()
-            .and_then(|id| relay::target(id, &candidates(&state, &live, &queue), now));
+            .map(|id| relay::next(id, &candidates(&state, &live, &queue), now));
+        // The relay would switch from this account now, and has nowhere to: each other one is at
+        // its line.
+        let depleted = next == Some(relay::Next::Depleted)
+            && state.relay.enabled
+            && look.is_some_and(|l| !l.agy)
+            && current
+                .as_deref()
+                .and_then(|id| state.account(id).ok())
+                .is_some_and(|a| a.rule.participate && a.rule.order.switches());
+        let next = match next {
+            Some(relay::Next::To(id)) => Some(id),
+            _ => None,
+        };
         let accounts: Vec<Value> = state
             .accounts
             .iter()
@@ -685,6 +698,7 @@ impl Runtime {
                 "hold_until": state.relay.hold_until.filter(|t| *t > now),
                 "queue": queue,
                 "next": next,
+                "depleted": depleted,
             },
             "operation": operation,
             "records": records,
