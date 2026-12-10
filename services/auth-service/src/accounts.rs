@@ -114,6 +114,11 @@ pub struct Accounts {
     relay_last_sync: u64,
     relay_last_fingerprint: String,
     relay_pending_switch: Option<String>,
+    /// Set by a check the moment it has saved a renewed Claude login: the access the relay lends
+    /// is refused from then on, and the check itself goes on for two more requests.
+    relay_renewed: Arc<AtomicBool>,
+    /// When the relay's tokens were last re-read for a lease that waits for a renewed one.
+    relay_wait_sync: Option<std::time::Instant>,
     network: crate::network_switch::Runtime,
     netwatch: crate::network_watch::Runtime,
     usage: crate::usage::Runtime,
@@ -307,6 +312,8 @@ impl Accounts {
             relay_last_sync: 0,
             relay_last_fingerprint: String::new(),
             relay_pending_switch: None,
+            relay_renewed: Arc::new(AtomicBool::new(false)),
+            relay_wait_sync: None,
             network: crate::network_switch::Runtime::off(),
             netwatch: crate::network_watch::Runtime::off(),
             usage: crate::usage::Runtime::off(),
@@ -1309,6 +1316,7 @@ impl Accounts {
         let profile = self.root.join("profiles").join(format!("check-{id}"));
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
+        let renewed = self.relay_renewed.clone();
         if online {
             self.db.accounts[index].state = "checking".into();
             self.db.accounts[index].message = "正在读取凭据并检查认证，必要时续期".into();
@@ -1345,6 +1353,7 @@ impl Accounts {
                     let work = Work {
                         transport: crate::maintenance::http,
                         cancel: worker_cancel.clone(),
+                        renewed,
                         id: account.id.clone(),
                         bundle,
                         platform: platform.clone(),
@@ -2003,6 +2012,8 @@ impl Accounts {
             let _ = self.claude_desktop.set_code_relay_config(true);
             self.sync_claude_desktop_relay(true);
         }
+        // The relay lends the access of the login a check has just renewed, not the one before it.
+        let mut reread = self.relay_renewed.swap(false, Ordering::AcqRel);
         let events = self.claude_desktop_relay.drain_events();
         for event in events {
             match event {
@@ -2034,13 +2045,16 @@ impl Accounts {
                     }
                 }
                 crate::claude_desktop_relay::RelayEvent::Unauthorized { account_id } => {
-                    // An external row's login is renewed at its source, asked to by naming the
-                    // access that was refused.
-                    if !self.external_access_refused(&account_id)
-                        && self.ensure_check_admission().is_ok()
-                    {
+                    // An external row's login is renewed at its source, and a cloud row's in the
+                    // cloud, each asked to by naming the access that was refused.
+                    if self.external_access_refused(&account_id) {
+                    } else if self.cloud_lease_id(&account_id).is_some() {
+                        self.cloud_access_refused(&account_id);
+                    } else if self.ensure_check_admission().is_ok() {
                         let _ = self.request_check(&account_id, true);
                     }
+                    // Whoever renewed the login may have left the newer access here already.
+                    reread = true;
                 }
             }
         }
@@ -2053,7 +2067,18 @@ impl Accounts {
             }
             self.sync_claude_desktop_relay(true);
         }
-        self.sync_claude_desktop_relay(false);
+        // A lease that waits for a renewed token gets it as soon as it is stored here.
+        if self.claude_desktop_relay.waiting()
+            && self
+                .relay_wait_sync
+                .is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(250))
+        {
+            reread = true;
+        }
+        if reread {
+            self.relay_wait_sync = Some(std::time::Instant::now());
+        }
+        self.sync_claude_desktop_relay(reread);
     }
     /// The default login follows the account the Code relay moved to. An external row goes in
     /// with access leased for this use: asked for first when missing, and the switch follows it.
@@ -2156,18 +2181,22 @@ impl Accounts {
                 self.db.accounts.iter().find(same_team)
             })
             .cloned();
-        // An external row's login is renewed at its source: the version leased tells it apart.
+        // An external row's login is renewed at its source and a cloud row's in the cloud: the
+        // version leased tells it apart.
         let active_summary = active_candidate
             .as_ref()
             .map(|a| {
                 format!(
-                    "{}:{}:{:?}:{:?}:{:?}",
+                    "{}:{}:{:?}:{:?}:{:?}:{:?}",
                     a.id,
                     a.label,
                     a.last_local,
                     a.last_refresh,
                     self.external_key(&a.id)
-                        .and_then(|key| self.external.lease(&key).map(|l| l.version))
+                        .and_then(|key| self.external.lease(&key).map(|l| l.version)),
+                    self.cloud_lease_id(&a.id)
+                        .and_then(|id| self.cloud.lease(id))
+                        .and_then(|l| l["version"].as_u64())
                 )
             })
             .unwrap_or_default();

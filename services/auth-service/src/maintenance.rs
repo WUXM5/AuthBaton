@@ -31,6 +31,9 @@ pub struct Work {
     pub codex: Option<PathBuf>,
     pub native: Option<NativeStore>,
     pub cancel: Arc<AtomicBool>,
+    /// Set once a renewed Claude login is saved: its earlier access is refused from then on, and
+    /// whoever lends that access out must not wait for the rest of this check.
+    pub renewed: Arc<AtomicBool>,
     pub transport: Transport,
 }
 pub struct Outcome {
@@ -288,6 +291,7 @@ impl Work {
                         }
                         current = next;
                         result.refreshed = true;
+                        self.renewed.store(true, Ordering::Release);
                         result.bundle = current.clone();
                     }
                     Err(message) => {

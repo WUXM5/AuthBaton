@@ -15,9 +15,12 @@
 //!   built-in `next()` fetch.
 //! - On 429, the Mod reports the outcome and requests the next same-Team fallback via `/v1/lease`,
 //!   calling `next()` a second time inside the same `http.fetch` hook for zero-error failover.
-//! - On 401, Claude Code core automatically marks modified-credential responses `x-should-retry: false`
-//!   (0 `oauth_token_refresh` sent to Desktop), while `/v1/outcome` asks AuthBaton to check/refresh
-//!   the target account in the background.
+//! - A 401 never reaches Claude Code: it would not retry a request whose credential a Mod changed,
+//!   the turn would end on an authentication error, and the Desktop would then expire its own
+//!   sign-in (12-10). A login that is renewed has its earlier access token refused at once, so the
+//!   Mod reports the 401 with the lease's `gen` and leases again naming it: `/v1/lease` never
+//!   hands a refused token out again, waits for the one that replaces it, then moves the request to
+//!   the next same-Team account, or answers inactive and the Desktop's own request goes out.
 //! - Fail-Open: whenever AuthBaton is stopped, disabled, or refuses cross-Team traffic, `/v1/lease`
 //!   returns `active: false` (or is unreachable) and the Mod immediately returns `next(e)`.
 
@@ -55,6 +58,11 @@ const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 8 * 1024;
 const MAX_CONCURRENT_CONNS: usize = 32;
 const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
+/// How long a lease waits for the token that replaces a refused one: a renewal that is under way
+/// lands within a second or two. With another account to move to the request moves after the
+/// first; with none the only other way is the Desktop's own login, so it waits out the second.
+const WAIT_WITH_BACKUP: Duration = Duration::from_secs(4);
+const WAIT_ALONE: Duration = Duration::from_secs(15);
 const OVERRIDE_ACTIVE_TTL: Duration = Duration::from_secs(60);
 const LOG_ROTATE_BYTES: u64 = 256 * 1024;
 
@@ -90,6 +98,14 @@ pub struct RelayAccount {
 impl Drop for RelayAccount {
     fn drop(&mut self) {
         zero_string(&mut self.access_token);
+    }
+}
+
+impl RelayAccount {
+    /// Names this token to the Mod without being it: a lease carries it, and the report of a 401
+    /// and the lease after one send it back.
+    fn generation(&self) -> String {
+        format!("{:x}", Sha256::digest(self.access_token.as_bytes()))[..12].to_string()
     }
 }
 
@@ -141,8 +157,16 @@ struct SharedState {
     /// Set briefly after a 429 failover before `Accounts::tick()` activates the new native account.
     override_active: Option<(String, Instant)>,
     cooldowns: HashMap<String, Instant>,
+    /// The token of an account that the API refused (401), and when that was first reported.
+    refused: HashMap<String, (String, Instant)>,
     last_switch_at: Option<u64>,
     last_error: Option<String>,
+}
+
+enum Lease<'a> {
+    Give(&'a RelayAccount, bool),
+    Wait,
+    None,
 }
 
 impl SharedState {
@@ -183,12 +207,60 @@ impl SharedState {
             && self.effective_active().is_some()
     }
 
-    /// Returns ordered same-Team candidates excluding `exclude` (non-cooldown first).
-    fn candidates(&self, exclude: &[String]) -> Vec<RelayAccount> {
-        self.ordered(exclude).into_iter().cloned().collect()
+    /// When the token this account holds now was reported refused.
+    fn refused_at(&self, account: &RelayAccount) -> Option<Instant> {
+        self.refused
+            .get(&account.id)
+            .filter(|(generation, _)| *generation == account.generation())
+            .map(|(_, at)| *at)
     }
 
-    /// [`Self::candidates`] without copying anyone's token.
+    /// Records a refused token, unless the account has another one by now.
+    fn refuse(&mut self, id: &str, generation: &str) {
+        let held = self
+            .active
+            .iter()
+            .chain(&self.fallbacks)
+            .any(|a| a.id == id && a.generation() == generation);
+        if held && self.refused.get(id).is_none_or(|(g, _)| g != generation) {
+            self.refused
+                .insert(id.into(), (generation.into(), Instant::now()));
+        }
+    }
+
+    /// Who a request is leased, in relay order; a refused token is never leased again. While the
+    /// account first in line holds one, a request that has not moved past it (`named`: it met the
+    /// refusal itself) waits for the token that replaces it. After that it gets the next account,
+    /// as a 429 gives it; with none left the Desktop's own request goes out.
+    fn lease(&self, exclude: &[String], named: Option<&str>, now: Instant) -> Lease<'_> {
+        let ordered = self.ordered(exclude);
+        let Some(head) = ordered.first() else {
+            return Lease::None;
+        };
+        let usable: Vec<&RelayAccount> = ordered
+            .iter()
+            .copied()
+            .filter(|a| self.refused_at(a).is_none())
+            .collect();
+        if let Some(at) = self.refused_at(head)
+            && (exclude.is_empty() || named == Some(head.id.as_str()))
+        {
+            let patience = if usable.is_empty() {
+                WAIT_ALONE
+            } else {
+                WAIT_WITH_BACKUP
+            };
+            if now < at + patience {
+                return Lease::Wait;
+            }
+        }
+        match usable.first() {
+            Some(account) => Lease::Give(account, usable.len() > 1),
+            None => Lease::None,
+        }
+    }
+
+    /// Same-Team candidates in relay order, without `exclude` (non-cooldown first).
     fn ordered(&self, exclude: &[String]) -> Vec<&RelayAccount> {
         if !self.is_relay_active() {
             return Vec::new();
@@ -236,6 +308,8 @@ struct BrokerContext {
     events: Mutex<VecDeque<RelayEvent>>,
     relayed_count: AtomicU64,
     active_conns: AtomicUsize,
+    /// Leases waiting for the token that replaces a refused one.
+    waiting: AtomicUsize,
     log_path: PathBuf,
     log_lock: Mutex<()>,
 }
@@ -339,6 +413,7 @@ impl Runtime {
             events: Mutex::new(VecDeque::new()),
             relayed_count: AtomicU64::new(0),
             active_conns: AtomicUsize::new(0),
+            waiting: AtomicUsize::new(0),
             log_path: desktop_dir.join("relay.log"),
             log_lock: Mutex::new(()),
         });
@@ -369,6 +444,13 @@ impl Runtime {
 
     pub fn is_active_runtime(&self) -> bool {
         self.enabled && self.ctx.is_some()
+    }
+
+    /// A lease is waiting for the token that replaces a refused one.
+    pub fn waiting(&self) -> bool {
+        self.ctx
+            .as_ref()
+            .is_some_and(|ctx| ctx.waiting.load(Ordering::Relaxed) > 0)
     }
 
     pub fn refresh_install_state(&mut self) -> InstallState {
@@ -456,11 +538,21 @@ impl Runtime {
             }
             state.active = input.active;
             state.fallbacks = input.fallbacks;
+            let held: Vec<(String, String)> = state
+                .active
+                .iter()
+                .chain(&state.fallbacks)
+                .map(|a| (a.id.clone(), a.generation()))
+                .collect();
+            state.refused.retain(|id, (generation, _)| {
+                held.iter().any(|(i, g)| i == id && g == generation)
+            });
         } else {
             state.active = None;
             state.fallbacks.clear();
             state.override_active = None;
             state.cooldowns.clear();
+            state.refused.clear();
         }
     }
 
@@ -1048,6 +1140,29 @@ struct LeaseRequest {
     exclude: Vec<String>,
     #[serde(default)]
     model: Option<String>,
+    /// The lease this request used before, whose token got a 401.
+    #[serde(default)]
+    refused: Option<Refused>,
+}
+
+#[derive(Deserialize)]
+struct Refused {
+    id: String,
+    #[serde(default)]
+    r#gen: String,
+}
+
+struct Waiting<'a>(&'a AtomicUsize);
+impl<'a> Waiting<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count)
+    }
+}
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 #[derive(Deserialize)]
@@ -1070,6 +1185,9 @@ struct OutcomeRequest {
     rl_5h: Option<f64>,
     #[serde(default)]
     rl_7d: Option<f64>,
+    /// The `gen` of the lease the request went out on.
+    #[serde(default)]
+    r#gen: Option<String>,
 }
 
 enum Route {
@@ -1101,23 +1219,38 @@ fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<
                 }
             };
             let _ = &req.model;
-            let state = ctx.state.read().unwrap();
-            let candidates = state.candidates(&req.exclude);
-            if let Some(first) = candidates.first() {
-                (
-                    "200 OK",
-                    json!({
-                        "active": true,
-                        "id": first.id,
-                        "label": first.label,
-                        "account_uuid": first.account_uuid,
-                        "access_token": first.access_token,
-                        "has_fallback": candidates.len() > 1,
-                    }),
-                )
-            } else {
-                ("200 OK", json!({"active": false}))
+            let named = req.refused.as_ref().filter(|r| !r.r#gen.is_empty());
+            if let Some(refused) = named {
+                ctx.state
+                    .write()
+                    .unwrap()
+                    .refuse(&refused.id, &refused.r#gen);
             }
+            let named = named.map(|r| r.id.as_str());
+            let mut waiting = None;
+            let reply = loop {
+                {
+                    let state = ctx.state.read().unwrap();
+                    match state.lease(&req.exclude, named, Instant::now()) {
+                        Lease::Give(account, has_fallback) => {
+                            break json!({
+                                "active": true,
+                                "id": account.id,
+                                "label": account.label,
+                                "account_uuid": account.account_uuid,
+                                "access_token": account.access_token,
+                                "has_fallback": has_fallback,
+                                "gen": account.generation(),
+                            });
+                        }
+                        Lease::None => break json!({"active": false}),
+                        Lease::Wait => {}
+                    }
+                }
+                waiting.get_or_insert_with(|| Waiting::new(&ctx.waiting));
+                std::thread::sleep(Duration::from_millis(25));
+            };
+            ("200 OK", reply)
         }
         Ok((Route::Outcome, body)) => match serde_json::from_slice::<OutcomeRequest>(&body) {
             Ok(outcome) if !outcome.id.is_empty() && outcome.id.len() <= 128 => {
@@ -1138,6 +1271,12 @@ fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) {
         (Some(a), None) | (None, Some(a)) => Some((a * 100.0).clamp(0.0, 100.0)),
         (None, None) => None,
     };
+
+    if outcome.status == 401
+        && let Some(generation) = outcome.r#gen.as_deref().filter(|g| !g.is_empty())
+    {
+        ctx.state.write().unwrap().refuse(&outcome.id, generation);
+    }
 
     if outcome.status == 429 {
         let mut state = ctx.state.write().unwrap();
@@ -1452,7 +1591,7 @@ mod tests {
         st.active.as_mut().unwrap().org_uuid = "org-other-2".into();
         assert_eq!(st.same_team(), Some(false));
         assert!(!st.is_relay_active());
-        assert!(st.candidates(&[]).is_empty());
+        assert!(st.ordered(&[]).is_empty());
     }
 
     #[test]
@@ -1483,6 +1622,7 @@ mod tests {
             events: Mutex::new(VecDeque::new()),
             relayed_count: AtomicU64::new(0),
             active_conns: AtomicUsize::new(0),
+            waiting: AtomicUsize::new(0),
             log_path: log_path.clone(),
             log_lock: Mutex::new(()),
         };
@@ -1569,6 +1709,7 @@ mod tests {
             events: Mutex::new(VecDeque::new()),
             relayed_count: AtomicU64::new(0),
             active_conns: AtomicUsize::new(0),
+            waiting: AtomicUsize::new(0),
             log_path: dir.join("relay.log"),
             log_lock: Mutex::new(()),
         };
@@ -1586,4 +1727,225 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&dir);
     }
+    fn relay_account(id: &str, token: &str) -> RelayAccount {
+        RelayAccount {
+            id: id.into(),
+            label: format!("号 {id}"),
+            account_uuid: format!("uuid-{id}"),
+            org_uuid: "org-same".into(),
+            access_token: token.into(),
+        }
+    }
+
+    fn relay_ctx(dir: &Path, fallbacks: Vec<RelayAccount>) -> Arc<BrokerContext> {
+        Arc::new(BrokerContext {
+            state: RwLock::new(SharedState {
+                enabled: true,
+                install_state: InstallState::Installed,
+                desktop_org_uuid: Some("org-same".into()),
+                active: Some(relay_account("acct-a", "synthetic-secret-a")),
+                fallbacks,
+                ..SharedState::default()
+            }),
+            events: Mutex::new(VecDeque::new()),
+            relayed_count: AtomicU64::new(0),
+            active_conns: AtomicUsize::new(0),
+            waiting: AtomicUsize::new(0),
+            log_path: dir.join("relay.log"),
+            log_lock: Mutex::new(()),
+        })
+    }
+
+    /// The runtime `Accounts` syncs, over a context no socket serves.
+    fn runtime_over(ctx: Arc<BrokerContext>) -> Runtime {
+        Runtime {
+            enabled: true,
+            root: None,
+            home: None,
+            sock_path: None,
+            ctx: Some(ctx),
+            stop: Arc::new(AtomicBool::new(false)),
+            listener_thread: None,
+            admin_job: None,
+            last_install_check: None,
+            auto_enable_ready: false,
+        }
+    }
+
+    /// As if the refusal of `id`'s token had been reported `ago` earlier.
+    fn age(ctx: &BrokerContext, id: &str, ago: Duration) {
+        ctx.state.write().unwrap().refused.get_mut(id).unwrap().1 = Instant::now() - ago;
+    }
+
+    fn refuse_first_lease(ctx: &BrokerContext) -> String {
+        let first = exchange(ctx, "/v1/lease", &json!({"exclude": []}));
+        assert_eq!(first["access_token"], "synthetic-secret-a");
+        let generation = first["gen"].as_str().unwrap().to_string();
+        assert!(!generation.contains("synthetic"));
+        let _ = exchange(
+            ctx,
+            "/v1/outcome",
+            &json!({"id": "acct-a", "status": 401, "gen": generation}),
+        );
+        generation
+    }
+
+    // 12-10: a login is renewed and its earlier access token is refused at once, while the relay
+    // still held that token. The 401 went to Claude Desktop, which expired its own sign-in.
+    #[test]
+    fn a_refused_token_is_not_leased_again_and_the_lease_waits_for_the_one_that_replaces_it() {
+        let dir = temp_dir("refused-renewed");
+        let ctx = relay_ctx(&dir, vec![]);
+        let generation = refuse_first_lease(&ctx);
+        let events: Vec<RelayEvent> = ctx.events.lock().unwrap().drain(..).collect();
+        assert!(events.iter().any(
+            |e| matches!(e, RelayEvent::Unauthorized { account_id } if account_id == "acct-a")
+        ));
+
+        // The renewed login reaches the relay a moment later, as `Accounts` syncs it.
+        let mut runtime = runtime_over(ctx.clone());
+        let renewal = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            runtime.sync(RelaySyncInput {
+                enabled: true,
+                desktop_org_uuid: Some("org-same".into()),
+                active: Some(relay_account("acct-a", "synthetic-secret-a2")),
+                ..RelaySyncInput::default()
+            });
+            runtime
+        });
+        let started = Instant::now();
+        let again = exchange(
+            &ctx,
+            "/v1/lease",
+            &json!({"exclude": [], "refused": {"id": "acct-a", "gen": generation}}),
+        );
+        let waited = started.elapsed();
+        let runtime = renewal.join().unwrap();
+        assert_eq!(again["id"], "acct-a");
+        assert_eq!(again["access_token"], "synthetic-secret-a2");
+        assert_ne!(again["gen"], generation.as_str());
+        assert!(waited >= Duration::from_millis(100), "{waited:?}");
+        assert!(waited < WAIT_WITH_BACKUP, "{waited:?}");
+        assert_eq!(ctx.waiting.load(Ordering::Relaxed), 0);
+        assert!(ctx.state.read().unwrap().refused.is_empty());
+        // Other requests are leased the renewed token as usual.
+        let fresh = exchange(&ctx, "/v1/lease", &json!({"exclude": []}));
+        assert_eq!(fresh["access_token"], "synthetic-secret-a2");
+        drop(runtime);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn with_no_renewed_token_requests_move_to_the_next_account_after_the_short_wait() {
+        let dir = temp_dir("refused-backup");
+        let ctx = relay_ctx(&dir, vec![relay_account("acct-b", "synthetic-secret-b")]);
+        let generation = refuse_first_lease(&ctx);
+        let named = json!({"exclude": [], "refused": {"id": "acct-a", "gen": generation}});
+        {
+            let state = ctx.state.read().unwrap();
+            let now = Instant::now();
+            assert!(matches!(state.lease(&[], Some("acct-a"), now), Lease::Wait));
+            assert!(matches!(state.lease(&[], None, now), Lease::Wait));
+        }
+
+        // The short wait is nearly over: the request waits out the rest, then moves.
+        age(&ctx, "acct-a", WAIT_WITH_BACKUP - Duration::from_millis(120));
+        let started = Instant::now();
+        let moved = exchange(&ctx, "/v1/lease", &named);
+        assert!(started.elapsed() >= Duration::from_millis(80));
+        assert_eq!(moved["id"], "acct-b");
+        assert_eq!(moved["access_token"], "synthetic-secret-b");
+        assert_eq!(moved["has_fallback"], false);
+
+        // So does a request that has not met the refusal itself: never the refused token, and
+        // not the Desktop's own login while an account of the relay can serve.
+        let fresh = exchange(&ctx, "/v1/lease", &json!({"exclude": []}));
+        assert_eq!(fresh["id"], "acct-b");
+        assert_eq!(fresh["access_token"], "synthetic-secret-b");
+        // A 429 failover passes the refused token over without waiting.
+        let failover = exchange(&ctx, "/v1/lease", &json!({"exclude": ["acct-x"]}));
+        assert_eq!(failover["id"], "acct-b");
+
+        // The request that moved reports it; from then on the relay leases B first.
+        let _ = exchange(
+            &ctx,
+            "/v1/outcome",
+            &json!({"id": "acct-b", "status": 200, "switched": true}),
+        );
+        let events: Vec<RelayEvent> = ctx.events.lock().unwrap().drain(..).collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, RelayEvent::Switched { to_id } if to_id == "acct-b"))
+        );
+        let next = exchange(&ctx, "/v1/lease", &json!({"exclude": []}));
+        assert_eq!(next["id"], "acct-b");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn with_no_other_account_the_wait_is_the_long_one_then_the_desktop_login_serves() {
+        let dir = temp_dir("refused-alone");
+        let ctx = relay_ctx(&dir, vec![]);
+        let generation = refuse_first_lease(&ctx);
+        let named = json!({"exclude": [], "refused": {"id": "acct-a", "gen": generation}});
+
+        // Past the short wait there is still nowhere better to go: it keeps waiting.
+        age(&ctx, "acct-a", WAIT_WITH_BACKUP + Duration::from_secs(1));
+        {
+            let state = ctx.state.read().unwrap();
+            let now = Instant::now();
+            assert!(matches!(state.lease(&[], Some("acct-a"), now), Lease::Wait));
+            assert!(matches!(state.lease(&[], None, now), Lease::Wait));
+        }
+
+        // The long wait is over: no account at all, at once, for every request.
+        age(&ctx, "acct-a", WAIT_ALONE);
+        let started = Instant::now();
+        assert_eq!(exchange(&ctx, "/v1/lease", &named)["active"], false);
+        assert_eq!(
+            exchange(&ctx, "/v1/lease", &json!({"exclude": []}))["active"],
+            false
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        // A renewed token brings the account back.
+        let mut runtime = runtime_over(ctx.clone());
+        runtime.sync(RelaySyncInput {
+            enabled: true,
+            desktop_org_uuid: Some("org-same".into()),
+            active: Some(relay_account("acct-a", "synthetic-secret-a2")),
+            ..RelaySyncInput::default()
+        });
+        let back = exchange(&ctx, "/v1/lease", &json!({"exclude": []}));
+        assert_eq!(back["access_token"], "synthetic-secret-a2");
+        drop(runtime);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_401_that_names_no_token_or_one_already_replaced_takes_nothing_out_of_the_relay() {
+        let dir = temp_dir("refused-stale");
+        let ctx = relay_ctx(&dir, vec![]);
+        // The Mod before 2.0.2 reports a 401 without the lease's `gen`.
+        let _ = exchange(&ctx, "/v1/outcome", &json!({"id": "acct-a", "status": 401}));
+        // A report about the token the account held before this one.
+        let _ = exchange(
+            &ctx,
+            "/v1/outcome",
+            &json!({"id": "acct-a", "status": 401, "gen": "000000000000"}),
+        );
+        assert!(ctx.state.read().unwrap().refused.is_empty());
+        let started = Instant::now();
+        let lease = exchange(
+            &ctx,
+            "/v1/lease",
+            &json!({"exclude": [], "refused": {"id": "acct-a", "gen": "000000000000"}}),
+        );
+        assert_eq!(lease["access_token"], "synthetic-secret-a");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }

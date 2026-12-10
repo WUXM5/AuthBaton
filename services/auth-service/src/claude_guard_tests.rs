@@ -76,6 +76,7 @@ if operation in ('read', 'db.read'):
     *SCENARIO.lock().unwrap() = Some((fixture.root.clone(), scenario));
     GRANTS.store(0, Ordering::Relaxed);
     let work = Work {
+        renewed: Default::default(),
         id: "a".into(),
         bundle,
         platform: fixture.platform.clone(),
