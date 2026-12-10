@@ -21,6 +21,12 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.47.4", month: 12, day: 10, items: [
+            .init(title: "登录续期时，桌面 Code 的对话不再中断",
+                  detail: "以前账号的登录刚续期的那一两秒里，Claude 桌面的 Code 对话可能报「OAuth access token has been revoked」然后停下。现在会等新登录到了再接着发；开着自动接力时，实在等不到就换同 Team 的下一个号。"),
+            .init(title: "无感换号插件要更新一次",
+                  detail: "这次的修复有一部分在插件里。Claude 页会提醒你更新，要再输一次管理员密码。"),
+        ]),
         ReleaseNote(version: "0.47.3", month: 12, day: 9, items: [
             .init(title: "换号后 Claude Code 的会话照常继续",
                   detail: "新版 Claude Code 发现登录换成了另一个账号时，可能停下正在跑的回复，问这个会话属于谁。现在换号前，AuthBaton 会在 Claude Code 的设置里替你关掉这个提问。"),
