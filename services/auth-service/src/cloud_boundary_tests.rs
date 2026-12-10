@@ -838,7 +838,7 @@ fn activating_a_cloud_row_keeps_an_unregistered_native_login_as_its_own_row() {
 
 #[test]
 fn strategy_rules_may_name_cloud_rows() {
-    use crate::automation::{Config, Order, Rule};
+    use crate::automation::{Config, Order};
     let f = Fixture::new();
     let mut m = paired(&f);
     let nova = bundle("nova", "SYNTHETIC-nova", now() + 3600);
@@ -851,16 +851,11 @@ fn strategy_rules_may_name_cloud_rows() {
         &bundle("orbit", "SYNTHETIC-orbit", now() + 3600),
         "other",
     );
-    let rule = |id: &str| Rule {
-        id: id.into(),
-        order: Order::SwitchFirst,
-        participate: true,
-        below: 5,
-    };
+    let relay_rule = |id: &str| rule(id, Order::SwitchFirst, 5);
     m.configure_strategy(
         Config {
             enabled: crate::automation::Enabled::both(false),
-            accounts: vec![rule("nova"), rule("orbit")],
+            accounts: vec![relay_rule("nova"), relay_rule("orbit")],
         },
         false,
     )
@@ -877,7 +872,7 @@ fn strategy_rules_may_name_cloud_rows() {
         m.configure_strategy(
             Config {
                 enabled: crate::automation::Enabled::both(false),
-                accounts: vec![rule("nova"), rule("missing")],
+                accounts: vec![relay_rule("nova"), relay_rule("missing")],
             },
             false,
         )
@@ -1455,7 +1450,7 @@ fn a_desktop_refused_with_a_cloud_rows_access_gets_the_cloud_to_renew_it() {
 
 #[test]
 fn routine_cloud_reads_never_hold_back_what_a_person_asks_for() {
-    use crate::automation::{Config, Order, Rule};
+    use crate::automation::{Config, Order};
     let f = Fixture::new();
     let mut m = paired(&f);
     let native = f.native();
@@ -1468,12 +1463,7 @@ fn routine_cloud_reads_never_hold_back_what_a_person_asks_for() {
     add_cloud_row(&mut m, "orbit", "cloud-orbit", &orbit, "other");
     let rules = || Config {
         enabled: crate::automation::Enabled::both(false),
-        accounts: vec![Rule {
-            id: "orbit".into(),
-            order: Order::SwitchFirst,
-            participate: true,
-            below: 5,
-        }],
+        accounts: vec![rule("orbit", Order::SwitchFirst, 5)],
     };
     let listing = std::rc::Rc::new(std::cell::RefCell::new(vec![
         directory_row("cloud-orbit", &orbit, "orbit"),

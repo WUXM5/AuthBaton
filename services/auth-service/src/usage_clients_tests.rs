@@ -665,17 +665,12 @@ fn removal_waits_for_a_running_warmup_and_leaves_nothing_behind() {
 
 #[test]
 fn claude_accounts_the_strategy_resets_are_paced_too() {
-    use crate::automation::{Config, Order, Rule};
+    use crate::automation::{Config, Order};
     let fixture = Fixture::new();
     let mut manager = warmup_manager(&fixture, |_, _, _| panic!("no warm-up planned"));
     manager.db.automation.config = Config {
         enabled: crate::automation::Enabled::both(true),
-        accounts: vec![Rule {
-            id: "a".into(),
-            order: Order::SwitchFirst,
-            participate: true,
-            below: 3,
-        }],
+        accounts: vec![rule("a", Order::SwitchFirst, 3)],
     };
     manager.quota_tick();
     assert_eq!(manager.quota.line("a"), Some(3.0));
