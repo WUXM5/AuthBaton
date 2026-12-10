@@ -246,10 +246,7 @@ fn response(
     }
     let operation = || -> Result<Value, &'static str> {
         if !request.method.starts_with("accounts.")
-            && !matches!(
-                request.method.as_str(),
-                "login.start" | "login.cancel" | "login.code"
-            )
+            && !matches!(request.method.as_str(), "login.cancel" | "login.code")
             && !request.params.is_null()
         {
             return Err("此操作不接受参数");
@@ -258,7 +255,6 @@ fn response(
             "ping" => json!({"service_version":env!("CARGO_PKG_VERSION")}),
             "snapshot" => serde_json::to_value(status::snapshot(sources)).unwrap(),
             "login.status" => json!({"attempt":login.state}),
-            "login.start" => return Err("请从账号列表添加或重新登录"),
             method if method.starts_with("accounts.") => {
                 let manager = accounts.as_mut().ok_or("账号存储服务不可用")?;
                 let params: AccountParams = if request.params.is_null() {
@@ -754,29 +750,6 @@ mod tests {
                 node("v20.1.0"),
             ]
         );
-    }
-
-    #[test]
-    fn login_requires_explicit_confirmation_and_strict_parameters() {
-        let mut login = login::LoginManager::new();
-        for params in [
-            json!({"provider":"codex","confirm_replace":false}),
-            json!({"provider":"codex","confirm_replace":true,"extra":"synthetic-secret"}),
-            json!({"provider":"pi","confirm_replace":true}),
-        ] {
-            let request = json!({"version":1,"id":"test","method":"login.start","params":params});
-            let result = response(
-                request.to_string().as_bytes(),
-                &unused_sources(),
-                Some(Path::new("/unused")),
-                &mut login,
-                &mut false,
-                &mut None,
-            );
-            assert!(result.get("error").is_some());
-            assert!(!result.to_string().contains("synthetic-secret"));
-            assert!(login.state.is_none());
-        }
     }
 
     #[test]
