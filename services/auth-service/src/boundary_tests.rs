@@ -327,6 +327,28 @@ fn scheduler_writes_back_a_held_result_and_never_regrants_over_it() {
 }
 
 #[test]
+fn scheduler_leaves_a_due_account_alone_while_a_cloud_job_runs() {
+    let fixture = Fixture::new();
+    let mut manager = fixture.manager();
+    let a = claude("a", "SYNTHETIC_REFRESH");
+    fixture.platform.vault_write("a", &a.encoded()).unwrap();
+    manager.db.accounts.push(account("a", &a, false));
+    // A transfer, removal, pairing or leaving in flight.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    manager.cloud.job = Some(std::thread::spawn(move || {
+        let _ = held.recv();
+        Err("synthetic")
+    }));
+    manager.last_scan = 0;
+    manager.tick();
+    drop(release);
+    let _ = manager.cloud.job.take().unwrap().join();
+    assert!(manager.job.is_none());
+    assert_eq!(manager.db.accounts[0].state, "saved");
+    assert_eq!(manager.db.accounts[0].message, "");
+}
+
+#[test]
 fn unanswered_claude_states_stay_scheduled_and_survive_restart_as_reconciliation() {
     let fixture = Fixture::new();
     let mut manager = fixture.manager();

@@ -1740,12 +1740,14 @@ impl Accounts {
         self.automation_tick();
         self.start_next_check();
         self.quota_tick();
+        // Whatever would refuse the check below waits here: a refusal there parks the account.
         if self.job.is_some()
             || self.reset_job.is_some()
             || self.pending_login.is_some()
             || self.db.switch.is_some()
             || self.storage_fault.get()
             || self.automation_busy()
+            || self.cloud.job.is_some()
             || self.desktop.job.is_some()
             || self.desktop.refresh.is_some()
             || self.desktop.pending_switch.is_some()
