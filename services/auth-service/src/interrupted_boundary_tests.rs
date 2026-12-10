@@ -170,13 +170,12 @@ fn interrupted_switch_settles_when_the_store_holds_no_login() {
 }
 
 fn codex_for(user: &str, refresh: &str) -> Bundle {
-    let token = |claims: Value| format!("x.{}.x", URL_SAFE_NO_PAD.encode(claims.to_string()));
     Bundle {
         provider: "codex".into(),
         identity: Value::Null,
         credential: json!({"tokens":{
-            "id_token":token(json!({"https://api.openai.com/auth":{"chatgpt_user_id":user,"chatgpt_account_id":format!("workspace-{user}")}})),
-            "access_token":token(json!({"exp":9999999999u64})),
+            "id_token":jwt(json!({"https://api.openai.com/auth":{"chatgpt_user_id":user,"chatgpt_account_id":format!("workspace-{user}")}})),
+            "access_token":jwt(json!({"exp":9999999999u64})),
             "refresh_token":refresh,"account_id":format!("workspace-{user}")}}),
     }
 }
@@ -693,15 +692,9 @@ fn retry_save_after_a_restart_recovers_a_codex_rotation_from_the_profile() {
 
 fn codex_login_for(user: &str, padding: usize) -> Bundle {
     let mut bundle = codex_bundle();
-    bundle.credential["tokens"]["id_token"] = json!(format!(
-        "x.{}.x",
-        URL_SAFE_NO_PAD.encode(
-            json!({"https://api.openai.com/auth":{
-                "chatgpt_user_id":user,"chatgpt_account_id":"synthetic-account"},
-                "padding":"x".repeat(padding)})
-            .to_string()
-        )
-    ));
+    bundle.credential["tokens"]["id_token"] = json!(jwt(json!({"https://api.openai.com/auth":{
+        "chatgpt_user_id":user,"chatgpt_account_id":"synthetic-account"},
+        "padding":"x".repeat(padding)})));
     bundle
 }
 

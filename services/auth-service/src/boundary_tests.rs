@@ -497,19 +497,15 @@ fn recovery_rejects_unknown_credentials_without_clearing_journal() {
     assert_eq!(fixture.platform.vault_read("b").unwrap(), target.encoded());
 }
 
+/// A token that carries `claims`; nothing here checks a signature.
+fn jwt(claims: Value) -> String {
+    format!("x.{}.x", URL_SAFE_NO_PAD.encode(claims.to_string()))
+}
+
 fn codex_bundle() -> Bundle {
-    let id = format!(
-        "x.{}.x",
-        URL_SAFE_NO_PAD.encode(
-            json!({"https://api.openai.com/auth":{
-        "chatgpt_user_id":"synthetic-user","chatgpt_account_id":"synthetic-account"}})
-            .to_string()
-        )
-    );
-    let access = format!(
-        "x.{}.x",
-        URL_SAFE_NO_PAD.encode(json!({"exp":9999999999u64}).to_string())
-    );
+    let id = jwt(json!({"https://api.openai.com/auth":{
+        "chatgpt_user_id":"synthetic-user","chatgpt_account_id":"synthetic-account"}}));
+    let access = jwt(json!({"exp":9999999999u64}));
     Bundle {
         provider: "codex".into(),
         identity: Value::Null,
@@ -956,10 +952,7 @@ fn scheduler_advances_between_accounts_without_refreshing_native_shadow() {
             crate::credentials::claims(bundle.credential["tokens"]["id_token"].as_str().unwrap())
                 .unwrap();
         claims["https://api.openai.com/auth"]["chatgpt_user_id"] = json!(id);
-        bundle.credential["tokens"]["id_token"] = json!(format!(
-            "x.{}.x",
-            URL_SAFE_NO_PAD.encode(claims.to_string())
-        ));
+        bundle.credential["tokens"]["id_token"] = json!(jwt(claims));
         fixture.platform.vault_write(id, &bundle.encoded()).unwrap();
         manager.db.accounts.push(account(id, &bundle, false));
     }
@@ -1241,10 +1234,7 @@ fn file_import_is_offline_paused_and_keeps_native_and_duplicate_credentials() {
             crate::credentials::claims(bundle.credential["tokens"]["id_token"].as_str().unwrap())
                 .unwrap();
         claims["https://api.openai.com/auth"]["chatgpt_user_id"] = json!(name);
-        bundle.credential["tokens"]["id_token"] = json!(format!(
-            "x.{}.x",
-            URL_SAFE_NO_PAD.encode(claims.to_string())
-        ));
+        bundle.credential["tokens"]["id_token"] = json!(jwt(claims));
         let path = manager.sources.codex_home.join(if name == "current" {
             "auth.json".to_string()
         } else {
