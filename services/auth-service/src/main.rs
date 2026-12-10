@@ -153,21 +153,8 @@ fn sources(home: &Path) -> Sources {
 /// `~/Library/Application Support/Claude/claude-code/<version>/[<hash>/]claude.app/Contents/MacOS/claude`,
 /// ordered newest semantic version first.
 pub(crate) fn desktop_claude(home: &Path) -> Vec<PathBuf> {
-    let base = home.join("Library/Application Support/Claude/claude-code");
-    let mut versions: Vec<((u32, u32, u32), PathBuf)> = std::fs::read_dir(&base)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let mut parts = name.trim_start_matches('v').split('.').map(|p| p.parse().ok());
-            let version = (parts.next()??, parts.next()??, parts.next()??);
-            Some((version, entry.path()))
-        })
-        .collect();
-    versions.sort_by_key(|(version, _)| std::cmp::Reverse(*version));
     let mut found = Vec::new();
-    for (_, ver_dir) in versions {
+    for ver_dir in newest_first(home.join("Library/Application Support/Claude/claude-code")) {
         found.push(ver_dir.join("claude.app/Contents/MacOS/claude"));
         found.push(ver_dir.join("claude"));
         let mut subdirs: Vec<PathBuf> = std::fs::read_dir(&ver_dir)
@@ -207,21 +194,26 @@ fn npm_claude(home: &Path) -> Vec<PathBuf> {
         .map(|prefix| prefix.join("bin/claude"))
         .collect();
     found.push(home.join(".npm-global/bin/claude"));
-    let mut versions: Vec<((u32, u32, u32), PathBuf)> =
-        std::fs::read_dir(home.join(".nvm/versions/node"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let name = entry.file_name().into_string().ok()?;
-                let mut parts = name.strip_prefix('v')?.split('.').map(|p| p.parse().ok());
-                let version = (parts.next()??, parts.next()??, parts.next()??);
-                Some((version, entry.path().join("bin/claude")))
-            })
-            .collect();
-    versions.sort_by_key(|(version, _)| std::cmp::Reverse(*version));
-    found.extend(versions.into_iter().map(|(_, path)| path));
+    let node = newest_first(home.join(".nvm/versions/node"));
+    found.extend(node.into_iter().map(|version| version.join("bin/claude")));
     found
+}
+
+/// The folders in `dir` named after a version (`1.2.3` or `v1.2.3`), newest first.
+fn newest_first(dir: PathBuf) -> Vec<PathBuf> {
+    let mut versions: Vec<((u32, u32, u32), PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let mut parts = name.trim_start_matches('v').split('.').map(|p| p.parse().ok());
+            let version = (parts.next()??, parts.next()??, parts.next()??);
+            Some((version, entry.path()))
+        })
+        .collect();
+    versions.sort_by_key(|(version, _)| std::cmp::Reverse(*version));
+    versions.into_iter().map(|(_, path)| path).collect()
 }
 
 fn response(
