@@ -122,6 +122,13 @@ struct SharedState {
 }
 
 impl SharedState {
+    /// Nobody is waited for to log in to the Claude extension any more.
+    fn clear_awaiting(&mut self) {
+        self.awaiting_login_uuid = None;
+        self.awaiting_login_email = None;
+        self.oauth_armed_until = None;
+    }
+
     /// A result ends the request it answers. One that answers another, the popup's own or one that
     /// timed out, says nothing about the request in flight.
     fn awaits_another(&self, result: &Value) -> bool {
@@ -335,9 +342,7 @@ impl Runtime {
         st.meta.accounts.remove(&uuid);
         let _ = save_meta(&ctx.meta_path, &st.meta);
         if st.awaiting_login_uuid.as_deref() == Some(uuid.as_str()) {
-            st.awaiting_login_uuid = None;
-            st.awaiting_login_email = None;
-            st.oauth_armed_until = None;
+            st.clear_awaiting();
         }
         Ok(())
     }
@@ -459,9 +464,7 @@ impl Runtime {
                 drop(st);
                 let mut st = ctx.state.lock().unwrap();
                 st.missing_session_uuid = Some(account_uuid.to_string());
-                st.awaiting_login_uuid = None;
-                st.awaiting_login_email = None;
-                st.oauth_armed_until = None;
+                st.clear_awaiting();
                 st.last_notice = Some(
                     "Chrome 还没保存当前桌面账号的网页会话，点「本地切空登新号」登录一次即可自动同步"
                         .into(),
@@ -929,15 +932,11 @@ fn process_inbound(ctx: &Arc<Context>, msg: &Value) {
                     st.oauth_armed_until = armed_until;
                     st.last_notice = Some("已切换网页登录并重置插件，点 Claude 插件的 Log in 即可自动授权".into());
                 } else {
-                    st.awaiting_login_uuid = None;
-                    st.awaiting_login_email = None;
-                    st.oauth_armed_until = None;
+                    st.clear_awaiting();
                     st.last_notice = None;
                 }
             } else {
-                st.awaiting_login_uuid = None;
-                st.awaiting_login_email = None;
-                st.oauth_armed_until = None;
+                st.clear_awaiting();
                 st.last_error = error.or_else(|| Some("切换 Chrome 登录失败".into()));
             }
         }
@@ -962,9 +961,7 @@ fn process_inbound(ctx: &Arc<Context>, msg: &Value) {
                 st.chrome_signed_in = false;
                 st.chrome_account_uuid = None;
                 st.chrome_email = None;
-                st.awaiting_login_uuid = None;
-                st.awaiting_login_email = None;
-                st.oauth_armed_until = None;
+                st.clear_awaiting();
                 st.last_error = None;
                 st.last_notice = Some("已清空本地 Cookie，请在 Chrome 登录新账号".into());
             } else {
@@ -983,9 +980,7 @@ fn process_inbound(ctx: &Arc<Context>, msg: &Value) {
                     st.last_notice = Some("已自动点击 Authorize，等待授权完成…".into());
                 }
                 "completed" => {
-                    st.awaiting_login_uuid = None;
-                    st.awaiting_login_email = None;
-                    st.oauth_armed_until = None;
+                    st.clear_awaiting();
                     st.last_sync_at = Some(now_secs());
                     st.last_error = None;
                     st.last_notice = Some("Chrome 的 Claude 插件已完成自动授权".into());
