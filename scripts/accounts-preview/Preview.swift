@@ -110,6 +110,19 @@ enum Fixture {
     static func credit(_ id: String, _ days: Double) -> [String: Any] {
         ["id": id, "reset_type": "codex_rate_limits", "status": "available", "expires_at": iso(days * 86400)]
     }
+    // The relay's saved rules and switches, or one account by its ID: taken out of the directory, changed, put back.
+    static func config(_ data: inout [String: Any], _ edit: (inout [String: Any]) -> Void) {
+        var strategy = data["strategy"] as! [String: Any]
+        var config = strategy["config"] as! [String: Any]
+        edit(&config)
+        strategy["config"] = config
+        data["strategy"] = strategy
+    }
+    static func change(_ data: inout [String: Any], _ id: String, _ edit: (inout [String: Any]) -> Void) {
+        var list = data["accounts"] as! [[String: Any]]
+        if let index = list.firstIndex(where: { $0["id"] as? String == id }) { edit(&list[index]) }
+        data["accounts"] = list
+    }
     // Claude desktop with three signed-in accounts whose session lists match, one older folder.
     // The Claude page of the 11-22 redesign (canvas 待确认, Gemini 稿 A): a*** in Claude 桌面, beta-3 in Code,
     // beta-2 / beta-1 / beta-4 in the relay (beta-4's week used up), lab outside it, desk-only only in Claude 桌面.
@@ -428,15 +441,13 @@ enum Fixture {
         accounts += rows + codexRows
         data["accounts"] = accounts
         if queued {
-            var strategy = data["strategy"] as! [String: Any]
-            var config = strategy["config"] as! [String: Any]
-            var rules = config["accounts"] as! [[String: Any]]
-            let place = rules.firstIndex { $0["id"] as? String == "c-b2" } ?? rules.count
-            rules.insert(contentsOf: [["id": "x-c", "order": "switch_only", "participate": true, "below": 5],
-                                      ["id": "x-e", "order": "reset_first", "participate": true, "below": 3]], at: place)
-            config["accounts"] = rules
-            strategy["config"] = config
-            data["strategy"] = strategy
+            config(&data) { config in
+                var rules = config["accounts"] as! [[String: Any]]
+                let place = rules.firstIndex { $0["id"] as? String == "c-b2" } ?? rules.count
+                rules.insert(contentsOf: [["id": "x-c", "order": "switch_only", "participate": true, "below": 5],
+                                          ["id": "x-e", "order": "reset_first", "participate": true, "below": 3]], at: place)
+                config["accounts"] = rules
+            }
         }
         data["external"] = ["sources": [[
             "id": "src-lab", "label": "lab-center", "site_url": "https://lab-center.example.invalid", "manage_url": manage,
@@ -736,34 +747,23 @@ enum Fixture {
             if scenario == "offconnected" {
                 data["desktop"] = ["enabled": true, "port": 9522, "connected": true, "managed": true, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
             }
-            var strategy = data["strategy"] as! [String: Any]
-            var config = strategy["config"] as! [String: Any]
-            config["enabled"] = ["codex": false, "claude": false]
-            strategy["config"] = config
-            strategy["message"] = ""
-            data["strategy"] = strategy
+            config(&data) { $0["enabled"] = ["codex": false, "claude": false] }
         case "switchonly":
             // Strategy off, and every rule only switches: nothing here may promise a reset.
-            var strategy = data["strategy"] as! [String: Any]
-            var config = strategy["config"] as! [String: Any]
-            config["enabled"] = ["codex": false, "claude": false]
-            config["accounts"] = (config["accounts"] as! [[String: Any]]).map { rule -> [String: Any] in
-                var rule = rule
-                rule["order"] = "switch_only"
-                return rule
+            config(&data) { config in
+                config["enabled"] = ["codex": false, "claude": false]
+                config["accounts"] = (config["accounts"] as! [[String: Any]]).map { rule -> [String: Any] in
+                    var rule = rule
+                    rule["order"] = "switch_only"
+                    return rule
+                }
             }
-            strategy["config"] = config
-            strategy["message"] = ""
-            data["strategy"] = strategy
         case "staged":
             // The account in use signed in again while its client was running: the new login waits to be saved.
-            data["accounts"] = (data["accounts"] as! [[String: Any]]).map { account -> [String: Any] in
-                guard account["id"] as? String == "synthetic-claude" else { return account }
-                var account = account
+            change(&data, "synthetic-claude") { account in
                 account["state"] = "attention"
                 account["message"] = "新授权已暂存，请退出官方客户端后点「本地检查」保存"
                 account["staged"] = true
-                return account
             }
         case "empty":
             data["accounts"] = []
@@ -793,14 +793,12 @@ enum Fixture {
             second["native"] = false; second["state"] = "healthy"; second["message"] = ""; second["expires_at"] = now + 3600
             list.append(second)
             data["accounts"] = list
-            var strategy = data["strategy"] as! [String: Any]
-            var config = strategy["config"] as! [String: Any]
-            config["enabled"] = ["codex": true, "claude": false]
-            config["accounts"] = (config["accounts"] as! [[String: Any]])
-                + [["id": "synthetic-claude", "order": "switch_first", "participate": true, "below": 3],
-                   ["id": "synthetic-claude-b", "order": "switch_first", "participate": true, "below": 3]]
-            strategy["config"] = config
-            data["strategy"] = strategy
+            config(&data) { config in
+                config["enabled"] = ["codex": true, "claude": false]
+                config["accounts"] = (config["accounts"] as! [[String: Any]])
+                    + [["id": "synthetic-claude", "order": "switch_first", "participate": true, "below": 3],
+                       ["id": "synthetic-claude-b", "order": "switch_first", "participate": true, "below": 3]]
+            }
         case "chatlinked":
             // The account Chat uses has its Code account now.
             var desktop = claudeDesktop(now)
@@ -1012,12 +1010,10 @@ enum Fixture {
             }
             data["accounts"] = list
             // Rules for 01–28, left out of the relay: with the 4 above that is the 32 the service takes.
-            var strategy = data["strategy"] as! [String: Any]
-            var config = strategy["config"] as! [String: Any]
-            config["accounts"] = (config["accounts"] as! [[String: Any]])
-                + (1...28).map { ["id": String(format: "synthetic-extra-%02d", $0), "order": "switch_only", "participate": false, "below": 3] }
-            strategy["config"] = config
-            data["strategy"] = strategy
+            config(&data) { config in
+                config["accounts"] = (config["accounts"] as! [[String: Any]])
+                    + (1...28).map { ["id": String(format: "synthetic-extra-%02d", $0), "order": "switch_only", "participate": false, "below": 3] }
+            }
         default: break
         }
         // What the service's relay_target gives Codex: an account only while Codex 桌面 is connected (11-25).
@@ -1063,19 +1059,14 @@ enum Fixture {
                 account["state"] = "cloud_transfer"; account["automatic"] = false; account["message"] = "云端交接中"
             }
         }
-        func change(_ id: String, _ edit: (inout [String: Any]) -> Void) {
-            var list = data["accounts"] as! [[String: Any]]
-            if let index = list.firstIndex(where: { $0["id"] as? String == id }) { edit(&list[index]) }
-            data["accounts"] = list
-        }
         switch name {
         case "cloudmix":
             // Codex: nova renewed by the centre, last used on lab Mac mini too. Claude (the in-use page): Code's beta-3 came
             // from another Mac, beta-2 went up from this one; desk-only can never go up.
-            change("synthetic-nova") { renewed(&$0, renewal("cloud-nova", usedBy: [lab, here])) }
+            change(&data, "synthetic-nova") { renewed(&$0, renewal("cloud-nova", usedBy: [lab, here])) }
             inUse(&data, "inuse", now: now)
-            change("c-b3") { renewed(&$0, renewal("cloud-b3", origin: "other", usedBy: [here, lab])) }
-            change("c-b2") { renewed(&$0, renewal("cloud-b2", usedBy: [here])) }
+            change(&data, "c-b3") { renewed(&$0, renewal("cloud-b3", origin: "other", usedBy: [here, lab])) }
+            change(&data, "c-b2") { renewed(&$0, renewal("cloud-b2", usedBy: [here])) }
             // Claude 桌面 in use on the account only it has signed in: its card's 转到云端续期… says why it cannot go up.
             var desktop = data["claude_desktop"] as! [String: Any]
             desktop["accounts"] = (desktop["accounts"] as! [[String: Any]]).map { row -> [String: Any] in
@@ -1087,32 +1078,28 @@ enum Fixture {
         case "cloudtransfer":
             // The four states of a move: to the centre under way (个人) and failed (lab team), back to this Mac under
             // way (nova) and failed (orbit, in use).
-            change("synthetic-p") { renewed(&$0, renewal(nil, maintainer: "local", transfer: ["direction": "to_cloud", "running": true])) }
-            change("synthetic-team") {
+            change(&data, "synthetic-p") { renewed(&$0, renewal(nil, maintainer: "local", transfer: ["direction": "to_cloud", "running": true])) }
+            change(&data, "synthetic-team") {
                 renewed(&$0, renewal(nil, maintainer: "local", transfer: ["direction": "to_cloud", "running": false, "error": "认证中心连接超时"]))
             }
-            change("synthetic-nova") { renewed(&$0, renewal("cloud-nova", transfer: ["direction": "to_local", "running": true], usedBy: [here])) }
-            change("synthetic-orbit") {
+            change(&data, "synthetic-nova") { renewed(&$0, renewal("cloud-nova", transfer: ["direction": "to_local", "running": true], usedBy: [here])) }
+            change(&data, "synthetic-orbit") {
                 renewed(&$0, renewal("cloud-orbit", transfer: ["direction": "to_local", "running": false, "error": "认证中心返回 503，未能迁回凭据。"],
                                      usedBy: [here]))
             }
         case "cloudtrouble":
             // The centre could not renew the Claude account in use; nova is fine. One state is newer than this build.
-            change("synthetic-nova") { renewed(&$0, renewal("cloud-nova", usedBy: [here])) }
-            change("synthetic-claude") { renewed(&$0, renewal("cloud-claude", error: "续期被拒（刷新凭据已失效），需重新登录以恢复云端续期。", usedBy: [here])) }
-            change("synthetic-p") { $0["state"] = "synthetic_future"; $0["message"] = "合成：这个版本不认识的状态" }
+            change(&data, "synthetic-nova") { renewed(&$0, renewal("cloud-nova", usedBy: [here])) }
+            change(&data, "synthetic-claude") { renewed(&$0, renewal("cloud-claude", error: "续期被拒（刷新凭据已失效），需重新登录以恢复云端续期。", usedBy: [here])) }
+            change(&data, "synthetic-p") { $0["state"] = "synthetic_future"; $0["message"] = "合成：这个版本不认识的状态" }
         case "cloudother":
             // Another Mac: nova just came from 测试 MacBook Pro through the centre, with no relay rule yet.
             pairCloud(&data, this: "lab Mac mini", other: "测试 MacBook Pro")
             data["accounts"] = (data["accounts"] as! [[String: Any]]).filter { ["synthetic-orbit", "synthetic-nova", "synthetic-claude"].contains($0["id"] as? String ?? "") }
-            change("synthetic-nova") {
+            change(&data, "synthetic-nova") {
                 renewed(&$0, renewal("cloud-nova", origin: "other", fresh: true, usedBy: [["label": "测试 MacBook Pro", "at": now - 120, "this": false]]))
             }
-            var strategy = data["strategy"] as! [String: Any]
-            var config = strategy["config"] as! [String: Any]
-            config["accounts"] = (config["accounts"] as! [[String: Any]]).filter { $0["id"] as? String == "synthetic-orbit" }
-            strategy["config"] = config
-            data["strategy"] = strategy
+            config(&data) { $0["accounts"] = ($0["accounts"] as! [[String: Any]]).filter { $0["id"] as? String == "synthetic-orbit" } }
         default: break
         }
     }
