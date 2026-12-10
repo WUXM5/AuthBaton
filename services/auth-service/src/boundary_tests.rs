@@ -764,7 +764,7 @@ fn requested_quota_reads_as_refreshing_from_request_until_result() {
     assert!(!refreshing(&manager));
     manager.db.accounts[0].pending_profile = None;
     assert!(refreshing(&manager));
-    manager.quota.invalidate("native");
+    manager.quota.forget("native");
     // An account the scheduler skips is refused instead of staying queued forever.
     manager.db.accounts[0].native = false;
     manager.db.accounts[0].state = "unsaved".into();

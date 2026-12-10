@@ -660,9 +660,6 @@ impl Runtime {
         let credit = entry.reset_credits.as_ref()?.credit(credit_id)?;
         Some(credit.expires_at.clone())
     }
-    pub fn invalidate(&mut self, id: &str) {
-        self.entries.remove(id);
-    }
     /// A check renewed or confirmed this login: quota that waited for it asks again now.
     pub fn renewed(&mut self, id: &str, time: u64) {
         self.sooner(time, |key, state| {

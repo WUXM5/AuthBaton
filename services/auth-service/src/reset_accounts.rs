@@ -267,7 +267,7 @@ impl Accounts {
             self.notice = Some(message.into());
         }
         // The POST outcome is durable before querying again. Failed reads never redeem again.
-        self.quota.invalidate(&id);
+        self.quota.forget(&id);
     }
 
     pub fn reset_history(
