@@ -4,7 +4,7 @@
 //! Every answer is a `Serialize` struct (or enum) with snake_case fields. None holds a credential
 //! or anything read from Claude's sign-in files: account IDs and emails at most. What cc-same's
 //! command line and app did with the engine is here: [`overview`] is everything the app's window
-//! showed, [`plan`] / [`sync_once`] / [`run_watch`] sync, [`switch`] / [`add`] trade Claude's
+//! showed, [`sync_once`] / [`run_watch`] sync, [`switch`] / [`add`] trade Claude's
 //! sign-in while [`recover`] finishes a switch cut short, and the rest edit the account list,
 //! snapshots, transcript retention and settings. Messages are English; the window words the
 //! `reason`s and `kind`s itself.
@@ -17,7 +17,7 @@ use crate::ctx::{Ctx, FakeDesktop, LogSink};
 use crate::desktop::{self, NotReady, Quitting, Step};
 use crate::fsx;
 use crate::logins;
-use crate::model::{Action, ActionKind, Surface, short};
+use crate::model::{ActionKind, Surface, short};
 use crate::paths::Paths;
 use crate::report::{self, PartitionView, Warning};
 use crate::retention::{self, Kept, Limit};
@@ -28,18 +28,11 @@ use crate::watch::{self, Pass, WatchOptions};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 // ------------------------------------------------------------------------ the engine
-
-/// The engine with its default locations: Claude Desktop's data, our state in
-/// `~/Library/Application Support/AuthManager/claude-desktop`, and the log `engine.log` there.
-/// Keep one for the life of the service: it caches what it has read.
-pub fn context() -> Result<Ctx, Failure> {
-    context_in(crate::paths::default_state_dir())
-}
 
 /// The engine with Claude Desktop's default locations and our state in `state_dir` (AuthManager
 /// passes the folder inside its own runtime root).
@@ -653,109 +646,6 @@ fn symlinked_folders(ctx: &Ctx) -> Vec<String> {
 
 // ------------------------------------------------------------------------ syncing
 
-/// What kind of change a sync makes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChangeKind {
-    NewSessions,
-    UpdatedSessions,
-    DeletedSessions,
-    DeletionMarkers,
-    StaleDeletionMarkers,
-    MergedTaskLists,
-    ArchiveHint,
-}
-
-fn change_kind(a: &Action) -> ChangeKind {
-    match a.kind {
-        ActionKind::WriteRecord if a.additive => ChangeKind::NewSessions,
-        ActionKind::WriteRecord => ChangeKind::UpdatedSessions,
-        ActionKind::TrashRecord => ChangeKind::DeletedSessions,
-        ActionKind::WriteTomb => ChangeKind::DeletionMarkers,
-        ActionKind::TrashTomb => ChangeKind::StaleDeletionMarkers,
-        ActionKind::WriteCollection => ChangeKind::MergedTaskLists,
-        ActionKind::WriteArchiveIdx => ChangeKind::ArchiveHint,
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ChangeCount {
-    pub kind: ChangeKind,
-    pub count: usize,
-}
-
-/// The changes a sync would make in one session list.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct PlanTarget {
-    pub account_id: String,
-    pub org_id: String,
-    pub changes: Vec<ChangeCount>,
-}
-
-/// Changes waiting for Claude to let go of one session list.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct DeferredChanges {
-    pub account_id: String,
-    pub org_id: String,
-    pub count: usize,
-}
-
-/// What a sync would do now (a dry run).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct PlanSummary {
-    /// Changes to the account Claude has open wait until it switches accounts or quits.
-    pub claude_running: bool,
-    pub changes: usize,
-    /// Sessions that would be copied or updated somewhere.
-    pub sessions: usize,
-    pub targets: Vec<PlanTarget>,
-    pub deferred: Vec<DeferredChanges>,
-    pub deferred_total: usize,
-    /// Things left alone and why, in English.
-    pub notes: Vec<String>,
-}
-
-pub fn plan(ctx: &Ctx) -> PlanSummary {
-    let (plan, app, _) = crate::plan::build_plan(ctx, None, None);
-    let mut targets: Vec<PlanTarget> = Vec::new();
-    let mut counts: Vec<BTreeMap<ChangeKind, usize>> = Vec::new();
-    for a in &plan.actions {
-        let i = match targets.iter().position(|t| t.account_id == a.part.acct && t.org_id == a.part.org) {
-            Some(i) => i,
-            None => {
-                let target =
-                    PlanTarget { account_id: a.part.acct.clone(), org_id: a.part.org.clone(), changes: Vec::new() };
-                targets.push(target);
-                counts.push(BTreeMap::new());
-                targets.len() - 1
-            }
-        };
-        *counts[i].entry(change_kind(a)).or_default() += 1;
-    }
-    for (target, counts) in targets.iter_mut().zip(counts) {
-        target.changes = counts.into_iter().map(|(kind, count)| ChangeCount { kind, count }).collect();
-    }
-    let sessions: BTreeSet<&str> =
-        plan.actions.iter().filter(|a| a.kind == ActionKind::WriteRecord).map(|a| a.name.as_str()).collect();
-    let deferred = plan
-        .deferred
-        .iter()
-        .map(|(key, count)| {
-            let (acct, org) = key.split_once('/').unwrap_or((key.as_str(), ""));
-            DeferredChanges { account_id: acct.into(), org_id: org.into(), count: *count }
-        })
-        .collect();
-    PlanSummary {
-        claude_running: app.running,
-        changes: plan.actions.len(),
-        sessions: sessions.len(),
-        targets,
-        deferred,
-        deferred_total: plan.deferred_total(),
-        notes: plan.notes.clone(),
-    }
-}
-
 /// What a sync did.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SyncResult {
@@ -901,10 +791,6 @@ pub struct ConfigChange {
     pub include: Vec<String>,
 }
 
-pub fn config(ctx: &Ctx) -> ConfigView {
-    config_view(&ctx.config())
-}
-
 /// Change the settings in the engine's `config.json`; the background sync picks them up on its
 /// next look.
 pub fn set_config(ctx: &Ctx, change: &ConfigChange) -> Result<ConfigView, Failure> {
@@ -990,12 +876,6 @@ fn snapshot_infos(ctx: &Ctx, baseline: Option<&str>) -> Vec<SnapshotInfo> {
         .collect()
 }
 
-/// Oldest first.
-pub fn snapshots(ctx: &Ctx) -> Vec<SnapshotInfo> {
-    let state = crate::config::State::load(&ctx.paths);
-    snapshot_infos(ctx, state.baseline.as_deref())
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Restored {
     pub snapshot: String,
@@ -1079,10 +959,6 @@ fn retention_status(r: &retention::Retention) -> RetentionStatus {
     }
 }
 
-pub fn retention(ctx: &Ctx) -> RetentionStatus {
-    retention_status(&retention::read(&ctx.paths))
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TranscriptsKept {
@@ -1118,19 +994,6 @@ pub struct RetentionUndone {
 
 pub fn undo_retention(ctx: &Ctx) -> Result<RetentionUndone, Failure> {
     Ok(RetentionUndone { changed: retention::undo(&ctx.paths)? })
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct CleanupDaysSet {
-    pub days: u32,
-    /// The settings file existed and was backed up beside itself.
-    pub backed_up: bool,
-}
-
-/// Set `cleanupPeriodDays` (terminal sessions and other data); at least 1.
-pub fn set_cleanup_days(ctx: &Ctx, days: u32) -> Result<CleanupDaysSet, Failure> {
-    let backup = retention::set_cleanup_days(&ctx.paths, days)?;
-    Ok(CleanupDaysSet { days, backed_up: backup.is_some() })
 }
 
 // ------------------------------------------------------------------------ the list of accounts
