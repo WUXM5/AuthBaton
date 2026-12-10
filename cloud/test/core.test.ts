@@ -49,13 +49,13 @@ class SyntheticIssuer implements Issuer {
     return bundle(value.provider, this.refreshes + 1, this.refreshedUser ?? (value.provider === 'claude' ? value.identity.accountUuid : 'synthetic-user'));
   }
 }
-async function pair(authority: Authority, suffix = 'a') {
+async function pair(authority: Authority, suffix = 'a', role?: 'lease') {
   const proof = suffix.repeat(64);
-  const pending = await authority.run('pair.begin', { proof, label: `synthetic-${suffix}` }, null);
+  const pending = await authority.run('pair.begin', { proof, label: `synthetic-${suffix}`, role }, null);
   const proofHash = await hash(proof);
   await authority.run('admin.approve', { id: pending.id, code: pending.code }, null, true);
   const response = await authority.run('pair.poll', { id: pending.id }, proofHash);
-  return { id: response.device_id as string, bearer: await hash(response.device_token), pending, proofHash };
+  return { id: response.device_id as string, bearer: await hash(response.device_token), role: response.role as string, pending, proofHash };
 }
 async function setup(provider: 'claude' | 'codex' = 'claude', issuer: Issuer = new SyntheticIssuer()) {
   const store = new Memory(); let time = Math.floor(Date.now() / 1000);
@@ -848,14 +848,6 @@ test('nobody can remove an account while it is being taken back', async () => {
   assert.deepEqual(await f.authority.run('remove', { id: f.id }, other.bearer), { removed: true });
 });
 
-async function pairLease(authority: Authority, suffix = 'c') {
-  const proof = suffix.repeat(64);
-  const pending = await authority.run('pair.begin', { proof, label: `synthetic-${suffix}`, role: 'lease' }, null);
-  await authority.run('admin.approve', { id: pending.id, code: pending.code }, null, true);
-  const response = await authority.run('pair.poll', { id: pending.id }, await hash(proof));
-  return { id: response.device_id as string, bearer: await hash(response.device_token), role: response.role as string };
-}
-
 test('pairing shows the owner the role a device asks for, and refuses an unknown one', async () => {
   const authority = new Authority(new Memory(), new SyntheticIssuer());
   await assert.rejects(authority.run('pair.begin', { proof: 'a'.repeat(64), label: 'Synthetic', role: 'admin' }, null), code('invalid_role'));
@@ -865,14 +857,14 @@ test('pairing shows the owner the role a device asks for, and refuses an unknown
   assert.deepEqual(pairs.map((p: any) => [p.label, p.role]), [['Synthetic full', 'full'], ['Synthetic lease', 'lease']]);
   const full = await pair(authority, 'd');
   assert.equal((await authority.run('pair.poll', { id: full.pending.id }, full.proofHash)).role, 'full');
-  assert.equal((await pairLease(authority)).role, 'lease');
+  assert.equal((await pair(authority, 'c', 'lease')).role, 'lease');
   const { devices } = await authority.run('admin.devices', {}, null, true);
   assert.deepEqual(devices.map((d: any) => d.role), ['full', 'lease']);
 });
 
 test('a lease-only device lists accounts and leases one, and is refused everything else', async () => {
   const { authority, id, commit } = await setup(); await commit();
-  const lease = await pairLease(authority);
+  const lease = await pair(authority, 'c', 'lease');
   const listed = await authority.run('accounts', {}, lease.bearer);
   assert.deepEqual(Object.keys(listed), ['accounts']);
   assert.equal(listed.accounts[0].id, id);
@@ -924,13 +916,6 @@ function agCredential(refresh = 'SYNTHETIC-ag-refresh-1', access = 'SYNTHETIC-ag
   return { token: { access_token: access, token_type: 'Bearer', refresh_token: refresh, expiry: '2026-12-09T15:00:00+08:00', expires_in: 3599 },
     auth_method: 'consumer', id_token_email: email, writer_id: 'synthetic-writer' };
 }
-async function leaseDevice(authority: Authority) {
-  const proof = 'c'.repeat(64);
-  const pending = await authority.run('pair.begin', { proof, label: 'synthetic-lease', role: 'lease' }, null);
-  await authority.run('admin.approve', { id: pending.id, code: pending.code }, null, true);
-  const response = await authority.run('pair.poll', { id: pending.id }, await hash(proof));
-  return await hash(response.device_token);
-}
 
 test('an Antigravity account is kept once per email, and only a new refresh token makes a new version', async () => {
   const store = new Memory(); const issuer = new SyntheticIssuer(); const authority = new Authority(store, issuer);
@@ -973,7 +958,7 @@ test('an Antigravity account is never renewed, leased, checked, imported or take
 
 test('a lease-only device neither sees nor gets Antigravity accounts', async () => {
   const authority = new Authority(new Memory(), new SyntheticIssuer());
-  const a = await pair(authority, 'a'); const borrower = await leaseDevice(authority);
+  const a = await pair(authority, 'a'); const borrower = (await pair(authority, 'c', 'lease')).bearer;
   const kept = await authority.run('sync.put', { label: 'nova', credential: agCredential() }, a.bearer);
   assert.deepEqual((await authority.run('accounts', {}, borrower)).accounts, []);
   await assert.rejects(authority.run('sync.get', { id: kept.id }, borrower), code('role_forbidden'));
