@@ -652,9 +652,9 @@ enum When {
             day = nil
         } else if tomorrow {
             day = "明天"
-        } else if let week, week.contains(at) {
+        } else if let week, at < week.end {
             day = "周" + weekday(parts.weekday)
-        } else if let week, let next = calendar.dateInterval(of: .weekOfYear, for: week.end), next.contains(at) {
+        } else if let week, let next = calendar.dateInterval(of: .weekOfYear, for: week.end), at < next.end {
             day = "下周" + weekday(parts.weekday)
         } else {
             day = "\(parts.month ?? 0)月\(parts.day ?? 0)日"
