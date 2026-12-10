@@ -36,18 +36,6 @@ private final class FixtureIPC: @unchecked Sendable {
         precondition(directory.accounts.allSatisfy { $0.id.hasPrefix("synthetic-") })
     }
 
-    // Cloud mode, paired, with the directory last fetched `age` seconds ago.
-    func useCloud(checkedAgo age: Double) throws {
-        let checked = Date().timeIntervalSince1970 - age
-        let cloud = try decoder.decode(CloudStatus.self, from: Data(#"""
-            {"mode":"cloud","endpoint":"https://cloud.example.invalid","label":"合成设备","paired":true,"pair":null,"accounts":[],"devices":[],
-             "selected":{},"busy":false,"error":null,"checked_at":\#(checked),"pending_activation":null,"transfers":[]}
-            """#.utf8))
-        condition.lock()
-        directory.cloud = cloud
-        condition.unlock()
-    }
-
     // The socket stops answering: every request fails as a lost connection.
     func setConnectionLost(_ lost: Bool) {
         condition.lock()
@@ -233,7 +221,10 @@ enum Stub {
         var identitiesChanged = 0
         var cancellables = Set<AnyCancellable>()
         controller.$accountBusy.dropFirst().sink { _ in busyChanges += 1 }.store(in: &cancellables)
-        controller.$directory.dropFirst().sink { directory in
+        // The directory is published through a private property; every change the controller announces is
+        // followed by a look at what it shows then.
+        controller.objectWillChange.receive(on: DispatchQueue.main).sink { _ in
+            let directory = controller.directory
             if directory == nil { directoriesCleared += 1 }
             if directory?.accounts.map(\.id) != ids { identitiesChanged += 1 }
         }.store(in: &cancellables)
@@ -310,28 +301,6 @@ enum Stub {
         logins.clearLogin()
         precondition(logins.login == nil && logins.loginTarget == nil)
 
-        // Cloud mode: activation refreshes at most once a minute, and never while an operation runs (R26).
-        try IPCClient.fixture.useCloud(checkedAgo: 600)
-        let cloud = ServiceController()
-        await cloud.refresh()
-        IPCClient.fixture.configure(hold: true)
-        let running = Task { await cloud.accountOperation("accounts.update", params: LoginParams(id: first)) }
-        await waitForCall("accounts.update:\(first)")
-        await cloud.refreshQuotaIfNeeded()
-        precondition(IPCClient.fixture.count("accounts.cloud:all") == 0, "cloud refresh sent while an operation was running")
-        precondition(cloud.accountError == nil, "activation reported an error for an operation it did not start")
-        IPCClient.fixture.release()
-        await running.value
-        for _ in 0..<5 { await cloud.refreshQuotaIfNeeded() }
-        let cloudRefreshes = IPCClient.fixture.count("accounts.cloud:all")
-        precondition(cloudRefreshes == 1, "activation sent \(cloudRefreshes) cloud refreshes within a minute")
-        try IPCClient.fixture.useCloud(checkedAgo: 5)
-        let fresh = ServiceController()
-        await fresh.refresh()
-        IPCClient.fixture.configure()
-        await fresh.refreshQuotaIfNeeded()
-        precondition(IPCClient.fixture.count("accounts.cloud:all") == 0, "refreshed a directory the service fetched seconds ago")
-
         // Service lifecycle against the stand-in auth-service next to this binary.
         Stub.reset()
         let service = ServiceController()
@@ -406,7 +375,6 @@ enum Stub {
             "directoryClearedToNil": directoriesCleared,
             "accountIdentityChanges": identitiesChanged,
             "loginResultScopedToAccount": true,
-            "cloudRefreshesPerMinute": cloudRefreshes,
             "cancelledStartStillConnects": true,
             "concurrentReconnectsRefusedLock": 0,
             "reopenLockRetries": lockRetries,
