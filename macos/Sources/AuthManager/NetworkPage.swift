@@ -25,7 +25,7 @@ struct NetworkPage: View {
     private var status: NetworkStatus? { service.directory?.network }
 
     var body: some View {
-        PageScaffold(title: "网络", subtitle: Text(status?.current.title.prefixed("现在连着 ") ?? "正在读取…"), glyph: .wifi, narrow: true) {
+        PageScaffold(title: "网络", subtitle: Text(status.map { "现在连着 " + $0.current.title } ?? "正在读取…"), glyph: .wifi, narrow: true) {
             if status?.switching != true {
                 Button { sheet = .pick(nil) } label: {
                     HStack(spacing: 5) { Icon(.relay, size: 12, color: .white); Text("切换网络") }
@@ -143,7 +143,6 @@ struct NetworkPage: View {
             HStack(spacing: 5) {
                 Circle().fill(source.state == "live" ? Palette.brand : source.state == "held" ? Palette.solid : .clear)
                     .overlay { if source.state == "idle" { Circle().strokeBorder(Palette.dashStrong, lineWidth: 1.2) } }
-                    .padding(source.state == "held" ? 0 : 0)
                     .frame(width: 6, height: 6)
                     .background { if source.state == "held" { Circle().fill(Palette.soft).frame(width: 10, height: 10) } }
                 Text(label).font(.system(size: 11)).foregroundStyle(source.state == "idle" ? Palette.ink3 : Palette.ink)
@@ -266,10 +265,6 @@ struct NetworkPage: View {
         if record.result == "done" { return (record.waited ?? 0) > 0 ? "等了 \(record.waited ?? 0) 秒" : "没等" }
         return record.message ?? "没切"
     }
-}
-
-private extension String {
-    func prefixed(_ prefix: String) -> String { prefix + self }
 }
 
 // The 切网时机 signature: a calm ring when nothing is in flight, brand arcs while replies stream,
