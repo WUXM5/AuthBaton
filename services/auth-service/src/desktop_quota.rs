@@ -300,7 +300,7 @@ impl Quota {
                 }
                 continue;
             }
-            if !self.may_query(&account.id, &file, now) {
+            if !self.may_query(&account.id, now) {
                 continue;
             }
             chosen = Some((account.id.clone(), file));
@@ -398,17 +398,11 @@ impl Quota {
         row.unauthorized && cipher_hash(file).is_some_and(|hash| Some(hash) != row.blocked_hash)
     }
 
-    fn may_query(&self, account: &str, file: &Path, now: Instant) -> bool {
+    fn may_query(&self, account: &str, now: Instant) -> bool {
         let state = self.shared.state.lock().unwrap();
         let Some(row) = state.rows.get(account) else {
             return true;
         };
-        if row.unauthorized {
-            let hash = cipher_hash(file);
-            if hash.is_some() && hash == row.blocked_hash {
-                return row.retry_at.is_none_or(|at| now >= at);
-            }
-        }
         row.retry_at.is_none_or(|at| now >= at)
     }
 
@@ -544,12 +538,13 @@ fn run_job(job: Job, shared: &Shared, fetch: Fetch) {
                 .entry(account.clone())
                 .or_insert_with(AccountRow::checking);
             row.checked_at = Some(unix_secs());
+            // Only a refusal's wait is cut short by a new cache; the other waits run their time.
+            row.unauthorized = matches!(outcome, Query::Unauthorized);
             match outcome {
                 Query::Ready(windows) => {
                     row.state = "ready";
                     row.message = "已从桌面登录读到额度";
                     row.windows = windows;
-                    row.unauthorized = false;
                     row.blocked_hash = None;
                     row.retry_at = None;
                     state.due.insert(account, now + POLL);
@@ -558,7 +553,6 @@ fn run_job(job: Job, shared: &Shared, fetch: Fetch) {
                     row.state = "no_token";
                     row.message = "这个账号还没在 Claude 桌面用过 Code 模式";
                     row.windows.clear();
-                    row.unauthorized = false;
                     row.retry_at = None;
                     state.due.insert(account, now + POLL);
                 }
@@ -566,7 +560,6 @@ fn run_job(job: Job, shared: &Shared, fetch: Fetch) {
                     row.state = "unauthorized";
                     row.message = "额度接口没接受桌面登录里的令牌，AuthBaton 不会替桌面续期";
                     row.windows.clear();
-                    row.unauthorized = true;
                     row.blocked_hash = hash;
                     row.retry_at = Some(now + UNAUTHORIZED_WAIT);
                     state.due.insert(account, now + UNAUTHORIZED_WAIT);
@@ -1047,7 +1040,7 @@ fn test_fetch(_token: &str) -> Result<(u16, Value), &'static str> {
         return Err("拒绝的地址");
     }
     Ok((
-        200,
+        TEST_STATUS.load(Ordering::SeqCst),
         json!({
             "five_hour": {"utilization": 3, "resets_at": "2099-01-01T00:00:00Z"},
             "seven_day": {"utilization": 9, "resets_at": "2099-01-02T00:00:00Z"}
@@ -1057,6 +1050,8 @@ fn test_fetch(_token: &str) -> Result<(u16, Value), &'static str> {
 
 #[cfg(test)]
 static TEST_CALLS: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static TEST_STATUS: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(200);
 #[cfg(test)]
 static TEST_URL: Mutex<String> = Mutex::new(String::new());
 
@@ -1358,5 +1353,74 @@ mod tests {
         assert!(!text.contains("synthetic-access-token-not-a-secret"));
         assert_eq!(TEST_CALLS.load(Ordering::SeqCst), 1);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    fn write_cache(user: &Path, key: &[u8; 16], account: &str, token: &str) {
+        let cache_key = format!(
+            "acct:{account}|{CLAUDE_CODE_CLIENT}:bbbbbbbb-0000-4000-8000-000000000002:https://api.anthropic.com:{BASE_SCOPE}"
+        );
+        let body = json!({&cache_key: {"token": token, "expiresAt": 4_000_000_000_000u64}});
+        let blob = encrypt_v10(key, body.to_string().as_bytes());
+        let encoded = base64::engine::general_purpose::STANDARD.encode(blob);
+        fs::write(
+            user.join("config.json"),
+            json!({"lastKnownAccountUuid": account, "oauth:tokenCacheV2": encoded}).to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_new_cache_after_a_refusal_is_tried_once_then_waits() {
+        // What the try of the new cache meets: a rate limit, an endpoint that cannot be reached.
+        for (status, url, state) in [(429, USAGE_URL, "limited"), (200, "unreachable", "error")] {
+            let mut quota = Quota::testing();
+            quota.set_enabled(true);
+            let key = derive_key(b"synthetic-safe-storage").unwrap();
+            quota.install_key(key);
+            let root = std::env::temp_dir().join(format!(
+                "authmanager-desktop-quota-refused-{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&root);
+            let user = root.join("Claude");
+            fs::create_dir_all(&user).unwrap();
+            let account = "aaaaaaaa-0000-4000-8000-000000000001";
+            write_cache(&user, &key, account, "synthetic-access-one");
+            let ctx = Ctx::new(
+                Paths::new(user.clone(), root.join("state")),
+                claude_desktop::Config::default(),
+                claude_desktop::FakeDesktop::default(),
+                claude_desktop::LogSink::Silent,
+            );
+            let candidate = Candidate {
+                id: account.into(),
+                known: true,
+                login: LoginState::SignedIn,
+            };
+            let polls = |quota: &mut Quota, times: usize| {
+                for _ in 0..times {
+                    quota.poll(&ctx, std::slice::from_ref(&candidate), |_| false);
+                    quota.wait_for_job();
+                }
+            };
+            // The usage endpoint refuses the token: the same cache waits out its six hours.
+            *TEST_URL.lock().unwrap() = USAGE_URL.into();
+            TEST_STATUS.store(401, Ordering::SeqCst);
+            TEST_CALLS.store(0, Ordering::SeqCst);
+            polls(&mut quota, 3);
+            let field = quota.account_field(&candidate, false).unwrap();
+            assert_eq!(field["state"], "unauthorized");
+            assert_eq!(TEST_CALLS.load(Ordering::SeqCst), 1);
+            // The desktop writes a new cache: tried at once, and once, whatever comes back.
+            write_cache(&user, &key, account, "synthetic-access-two");
+            *TEST_URL.lock().unwrap() = url.into();
+            TEST_STATUS.store(status, Ordering::SeqCst);
+            polls(&mut quota, 6);
+            TEST_STATUS.store(200, Ordering::SeqCst);
+            let field = quota.account_field(&candidate, false).unwrap();
+            assert_eq!(field["state"], state);
+            assert_eq!(TEST_CALLS.load(Ordering::SeqCst), 2, "{state}");
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 }
