@@ -103,7 +103,6 @@ struct ClaudeExtInfo {
 struct SharedState {
     install_state: InstallState,
     connected: bool,
-    extension_version: Option<String>,
     chrome_signed_in: bool,
     chrome_account_uuid: Option<String>,
     chrome_email: Option<String>,
@@ -816,9 +815,6 @@ fn process_inbound(ctx: &Arc<Context>, msg: &Value) {
         "hello" | "pong" => {
             let mut st = ctx.state.lock().unwrap();
             st.connected = true;
-            if let Some(ver) = msg.get("extension_version").and_then(Value::as_str) {
-                st.extension_version = Some(ver.to_string());
-            }
             if let Some(ext) = parse_claude_ext(msg.get("claude_ext")) {
                 st.claude_ext = ext;
             }
