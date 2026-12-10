@@ -434,6 +434,17 @@ impl Accounts {
             .position(|a| a.id == id)
             .ok_or("账号不存在")
     }
+    /// Claude accounts with a login of their own here, each with the account and organization
+    /// UUID of its owner.
+    fn local_claude_owners(&self) -> impl Iterator<Item = (&Account, &str, &str)> {
+        self.db.accounts.iter().filter_map(|a| {
+            if a.provider != "claude" || self.is_external(&a.id) {
+                return None;
+            }
+            let (account, org) = parse_claude_owner(&a.metadata.as_ref()?.owner)?;
+            Some((a, account, org))
+        })
+    }
     fn ensure_idle(&self) -> Result<()> {
         self.ensure_check_admission()?;
         if self.job.is_some() || !self.check_queue.is_empty() {
@@ -600,18 +611,9 @@ impl Accounts {
             })
             .collect();
         let mut desktop_snapshot = self.claude_desktop.snapshot(|uuid| {
-            let prefix = format!("claude:{uuid}:");
-            self.db
-                .accounts
-                .iter()
-                .find(|a| {
-                    a.provider == "claude"
-                        && !self.is_external(&a.id)
-                        && a.metadata
-                            .as_ref()
-                            .is_some_and(|m| m.owner.starts_with(&prefix))
-                })
-                .map(|a| a.id.clone())
+            self.local_claude_owners()
+                .find(|(_, account, _)| *account == uuid)
+                .map(|(a, ..)| a.id.clone())
         });
         if let Some(obj) = desktop_snapshot.as_object_mut() {
             obj.insert(
@@ -1707,16 +1709,11 @@ impl Accounts {
     pub fn tick(&mut self) {
         self.claude_desktop.tick();
         let owners: Vec<String> = self
-            .db
-            .accounts
-            .iter()
-            .filter(|account| account.provider == "claude" && !self.is_external(&account.id))
-            .filter_map(|account| account.metadata.as_ref().map(|meta| meta.owner.clone()))
+            .local_claude_owners()
+            .map(|(_, account, _)| account.to_string())
             .collect();
-        self.claude_desktop.tick_quota(|uuid| {
-            let prefix = format!("claude:{uuid}:");
-            owners.iter().any(|owner| owner.starts_with(&prefix))
-        });
+        self.claude_desktop
+            .tick_quota(|uuid| owners.iter().any(|account| account == uuid));
         self.tick_claude_desktop_relay();
         let time = now();
         // Automatic warm-up follows the person's working hours, learned from Claude use here.
