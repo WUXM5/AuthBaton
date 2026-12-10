@@ -1,5 +1,5 @@
 //! Synthetic failure tests. Include as a child module of `accounts`.
-//! The helper below stores fixtures in this test's temporary directory; it never uses Keychain.
+//! The store helper keeps fixtures in this test's temporary directory; it never uses Keychain.
 use super::*;
 #[path = "automation_boundary_tests.rs"]
 mod automation_boundary_tests;
@@ -30,7 +30,7 @@ mod usage_clients_tests;
 #[path = "warmup_boundary_tests.rs"]
 mod warmup_boundary_tests;
 use crate::login::LoginState;
-use crate::platform::{read_json, write_json};
+use crate::platform::{FAKE_STORE, read_json, write_json};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -107,38 +107,6 @@ impl Drop for Fixture {
         let _ = fs::remove_dir_all(&self.root);
     }
 }
-
-const FAKE_STORE: &str = r#"#!/usr/bin/python3
-import base64, json, pathlib, sys
-root = pathlib.Path(__file__).resolve().parent
-request = json.load(sys.stdin)
-operation = request['operation']
-if operation.startswith('db.'):
-    path = pathlib.Path(request['path']).resolve()
-    if not path.is_relative_to(root):
-        raise SystemExit(2)
-else:
-    name = base64.urlsafe_b64encode((request['service'] + '\0' + request['account']).encode()).decode()
-    path = root / ('key-' + name)
-if operation in ('read', 'db.read'):
-    result = {'status': 'ok', 'value': path.read_text()} if path.exists() else {'status': 'missing'}
-elif operation in ('write', 'db.write'):
-    if (operation == 'write' and (root / 'fail-write').exists()) or (operation == 'db.write' and (root / 'fail-db').exists()):
-        result = {'status': 'failed'}
-    else:
-        if not (operation == 'write' and (root / 'drop-write').exists()):
-            path.write_text(request['value'])
-        result = {'status': 'ok'}
-elif operation == 'delete':
-    if (root / 'fail-delete').exists():
-        result = {'status': 'failed'}
-    else:
-        path.unlink(missing_ok=True)
-        result = {'status': 'ok'}
-else:
-    result = {'status': 'invalid'}
-print(json.dumps(result))
-"#;
 
 const FAKE_CODEX: &str = r#"#!/usr/bin/python3
 import json, os, pathlib, sys

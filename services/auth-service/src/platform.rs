@@ -579,6 +579,40 @@ pub(crate) fn pipe_status_of(
     Ok((status, bytes))
 }
 
+/// The credential helper of a test: it keeps each item as a file beside itself.
+#[cfg(test)]
+pub(crate) const FAKE_STORE: &str = r#"#!/usr/bin/python3
+import base64, json, pathlib, sys
+root = pathlib.Path(__file__).resolve().parent
+request = json.load(sys.stdin)
+operation = request['operation']
+if operation.startswith('db.'):
+    path = pathlib.Path(request['path']).resolve()
+    if not path.is_relative_to(root):
+        raise SystemExit(2)
+else:
+    name = base64.urlsafe_b64encode((request['service'] + '\0' + request['account']).encode()).decode()
+    path = root / ('key-' + name)
+if operation in ('read', 'db.read'):
+    result = {'status': 'ok', 'value': path.read_text()} if path.exists() else {'status': 'missing'}
+elif operation in ('write', 'db.write'):
+    if (operation == 'write' and (root / 'fail-write').exists()) or (operation == 'db.write' and (root / 'fail-db').exists()):
+        result = {'status': 'failed'}
+    else:
+        if not (operation == 'write' and (root / 'drop-write').exists()):
+            path.write_text(request['value'])
+        result = {'status': 'ok'}
+elif operation == 'delete':
+    if (root / 'fail-delete').exists():
+        result = {'status': 'failed'}
+    else:
+        path.unlink(missing_ok=True)
+        result = {'status': 'ok'}
+else:
+    result = {'status': 'invalid'}
+print(json.dumps(result))
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;

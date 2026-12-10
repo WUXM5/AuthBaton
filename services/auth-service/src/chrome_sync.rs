@@ -1299,34 +1299,8 @@ mod tests {
     use std::io::Cursor;
 
     fn make_fixture_platform(dir: &Path) -> Platform {
-        let store_path = dir.join("fake-vault.json");
-        let helper = dir.join("fake-helper.py");
-        let script = format!(
-            r#"#!/usr/bin/env python3
-import json, os, sys
-p = {store_path:?}
-req = json.loads(sys.stdin.read())
-db = json.load(open(p)) if os.path.exists(p) else {{}}
-op = req["operation"]
-key = f"{{req.get('service','')}}:{{req.get('account','')}}"
-if op == "write":
-    db[key] = req["value"]
-    open(p, "w").write(json.dumps(db))
-    print(json.dumps({{"status": "ok"}}))
-elif op == "read":
-    if key in db:
-        print(json.dumps({{"status": "ok", "value": db[key]}}))
-    else:
-        print(json.dumps({{"status": "missing"}}))
-elif op == "delete":
-    db.pop(key, None)
-    open(p, "w").write(json.dumps(db))
-    print(json.dumps({{"status": "ok"}}))
-else:
-    print(json.dumps({{"status": "ok"}}))
-"#
-        );
-        fs::write(&helper, script).unwrap();
+        let helper = dir.join("fake-store.py");
+        fs::write(&helper, crate::platform::FAKE_STORE).unwrap();
         fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
         Platform {
             helper,
