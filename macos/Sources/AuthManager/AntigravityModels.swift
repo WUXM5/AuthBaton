@@ -94,7 +94,6 @@ struct AntigravityAccount: Decodable, Equatable, Sendable, Identifiable {
     let name: String?
     // The name, or the email when none.
     let label: String
-    let addedAt: Double
     let current: Bool
     let needsLogin: Bool
     let rule: Rule
