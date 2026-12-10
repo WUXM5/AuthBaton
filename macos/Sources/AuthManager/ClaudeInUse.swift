@@ -1066,7 +1066,11 @@ struct ClaudeDeskRotation: View {
     private func commit(_ handle: String) {
         guard let draft, let offset = draft.firstIndex(of: handle), let number = listed[offset].desk?.number,
               listed[offset].desk?.handle != handle else { self.draft = nil; return }
-        Task { await service.claudeDesktop("move", account: handle, number: number) }
+        Task {
+            await service.claudeDesktop("move", account: handle, number: number)
+            // A move the service did not take leaves its numbers; the list goes back to them, as the queues do.
+            if service.accountError != nil { self.draft = nil }
+        }
     }
 }
 
