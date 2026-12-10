@@ -213,9 +213,7 @@ impl Quota {
                 state.message = OFF_MESSAGE;
                 state.rows.clear();
                 state.due.clear();
-                if let Some(key) = state.key.take() {
-                    drop(key);
-                }
+                state.key = None;
             }
         }
         if on {
@@ -413,9 +411,7 @@ impl Quota {
         }
         let mut state = self.shared.state.lock().unwrap();
         state.generation = state.generation.wrapping_add(1);
-        if let Some(key) = state.key.take() {
-            drop(key);
-        }
+        state.key = None;
         state.rows.clear();
         state.due.clear();
     }
