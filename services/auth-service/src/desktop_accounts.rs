@@ -218,13 +218,7 @@ impl Accounts {
         Ok(())
     }
     fn desktop_switch_ready(&self, id: &str) -> Result<()> {
-        if self.job.is_some()
-            || !self.check_queue.is_empty()
-            || self.reset_job.is_some()
-            || self.pending_login.is_some()
-            || self.desktop.job.is_some()
-            || self.desktop.refresh.is_some()
-        {
+        if self.switch_waits() || self.pending_login.is_some() {
             return Err("请等待当前检查或桌面操作完成");
         }
         if self.storage_fault.get() {
