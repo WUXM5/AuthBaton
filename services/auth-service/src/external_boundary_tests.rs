@@ -1467,6 +1467,32 @@ fn a_refusal_that_meets_a_lease_on_its_way_names_the_version_afterwards() {
     assert_eq!(named(), 1);
 }
 
+/// Access for a quota read and access for a use are asked for side by side. The reply from before
+/// a renewal may come in after the one from after it: its access is revoked already.
+#[test]
+fn a_lease_that_comes_in_after_a_newer_one_does_not_replace_it() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let center = Center::new(vec![codex_entry("nova")]);
+    connect(&mut m);
+    let nova = ext(&m, "ref-nova");
+    let key = m.external_key(&nova).unwrap();
+    let source = m.external.config.sources[0].clone();
+    let entry = source.entry("ref-nova").unwrap().clone();
+    for (tag, purpose, version) in [("lease", "quota", 2), ("use", "use", 1)] {
+        let lease = codex_lease("nova", version);
+        center.leases.borrow_mut().insert("ref-nova".into(), lease);
+        let (platform, source, entry) = (f.platform.clone(), source.clone(), entry.clone());
+        m.external
+            .start(&format!("{tag}:{key}"), &source.id.clone(), move || {
+                crate::external::lease(&platform, &source, &entry, purpose, None)
+            });
+    }
+    m.external_tick();
+    assert_eq!(m.external.lease(&key).unwrap().version, 2);
+    assert!(m.external.use_ready(&key), "the use was asked for");
+}
+
 #[test]
 fn antigravity_accounts_get_no_rows_keep_a_mode_each_and_their_whole_login_is_handed_over() {
     let f = Fixture::new();

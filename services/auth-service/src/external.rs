@@ -1055,10 +1055,16 @@ impl Runtime {
     }
     /// A newer lease replaces the one held; it keeps when access was last asked for to be used.
     fn keep(&mut self, key: String, mut lease: Lease) {
-        if let Some(old) = self.leases.get(&key) {
+        if let Some(old) = self.leases.get_mut(&key) {
             if old.metadata.owner != lease.metadata.owner {
                 self.failed
                     .insert(key, (now(), IDENTITY_CHANGED.to_string()));
+                return;
+            }
+            // A reply from before the login was renewed, in after the one from after it: its
+            // access is revoked.
+            if old.version > lease.version {
+                old.used_at = old.used_at.max(lease.used_at);
                 return;
             }
             lease.used_at = lease.used_at.max(old.used_at);
