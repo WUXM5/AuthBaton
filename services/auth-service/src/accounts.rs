@@ -966,9 +966,9 @@ impl Accounts {
         self.pending_login = Some(id);
         // The login staged before gives way to this one, and nothing else names its staging now.
         if let Some(previous) = previous
-            && let Err(message) = self.clear_staging(provider, &previous)
+            && self.clear_staging(provider, &previous).is_err()
         {
-            self.notice = Some(message.into());
+            self.notice = Some("上一次的临时授权未能清理；可在钥匙串中手动删除".into());
         }
         Ok(())
     }
