@@ -1027,23 +1027,14 @@ impl Accounts {
                         },
                     );
                     self.db.accounts.push(Account {
-                        id,
-                        provider: provider.into(),
-                        label,
                         metadata,
                         native: false,
                         automatic: false,
                         state: "external".into(),
                         message: external::ROW_MESSAGE.into(),
-                        last_local: None,
-                        last_online: None,
-                        last_refresh: None,
                         next_check: 0,
-                        failures: 0,
-                        quota: vec![],
-                        pending_profile: None,
                         warmup: None,
-                        warmup_off: None,
+                        ..Account::new(id, provider, label)
                     });
                     (rows, config) = (true, true);
                     continue;

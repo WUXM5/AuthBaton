@@ -120,23 +120,13 @@ impl Accounts {
         let label = format!("{} · 新授权", cloud["label"].as_str().unwrap_or("云端账号"));
         let id = random_id()?;
         self.db.accounts.push(Account {
-            id: id.clone(),
-            provider: provider.clone(),
-            label: label.clone(),
-            metadata: None,
             native: false,
             automatic: false,
             state: "pending".into(),
             message: "等待官方登录后更新同一云端账号".into(),
-            last_local: None,
-            last_online: None,
-            last_refresh: None,
             next_check: 0,
-            failures: 0,
-            quota: vec![],
-            pending_profile: None,
             warmup: None,
-            warmup_off: None,
+            ..Account::new(id.clone(), &provider, label.clone())
         });
         self.save()?;
         self.cloud
@@ -989,26 +979,20 @@ impl Accounts {
                 let provider = d["provider"].as_str().unwrap_or("").to_string();
                 let cloud_id = d["id"].as_str().unwrap_or("").to_string();
                 self.db.accounts.push(Account {
-                    id: row.clone(),
-                    provider: provider.clone(),
-                    label: d["label"]
-                        .as_str()
-                        .and_then(|l| valid_label(l).ok())
-                        .unwrap_or_else(|| placeholder_label(&provider).into()),
-                    metadata: None,
                     native: false,
                     automatic: false,
                     state: "cloud_managed".into(),
                     message: CLOUD_ROW.into(),
-                    last_local: None,
-                    last_online: None,
-                    last_refresh: None,
                     next_check: 0,
-                    failures: 0,
-                    quota: vec![],
-                    pending_profile: None,
                     warmup: super::warmup_accounts::new_warmup(&provider),
-                    warmup_off: None,
+                    ..Account::new(
+                        row.clone(),
+                        &provider,
+                        d["label"]
+                            .as_str()
+                            .and_then(|l| valid_label(l).ok())
+                            .unwrap_or_else(|| placeholder_label(&provider).into()),
+                    )
                 });
                 self.cloud.config.bindings.insert(
                     row,

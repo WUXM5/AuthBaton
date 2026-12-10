@@ -38,6 +38,32 @@ pub struct Account {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warmup_off: Option<crate::warmup::Plan>,
 }
+impl Account {
+    /// A row with no login and nothing recorded yet. Whether it is the default login, whether it
+    /// is maintained, its state, its next check and its warm-up differ from one kind of row to
+    /// the next, so whoever makes a row names those itself.
+    fn new(id: String, provider: &str, label: String) -> Self {
+        Self {
+            id,
+            provider: provider.into(),
+            label,
+            metadata: None,
+            native: false,
+            automatic: false,
+            state: "saved".into(),
+            message: String::new(),
+            last_local: None,
+            last_online: None,
+            last_refresh: None,
+            next_check: 0,
+            failures: 0,
+            quota: vec![],
+            pending_profile: None,
+            warmup: None,
+            warmup_off: None,
+        }
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 struct Switch {
     provider: String,
@@ -812,28 +838,22 @@ impl Accounts {
             self.db.accounts[index].clone()
         } else {
             Account {
-                id: random_id()?,
-                provider: bundle.provider.clone(),
-                // A blank import name defaults to the login email, which stays true after switching.
-                label: valid_label(if label.trim().is_empty() {
-                    &metadata.display
-                } else {
-                    label
-                })?,
-                metadata: None,
                 native: false,
                 automatic: true,
                 state: "saved".into(),
-                message: String::new(),
-                last_local: None,
-                last_online: None,
-                last_refresh: None,
                 next_check: now() + 60,
-                failures: 0,
-                quota: vec![],
-                pending_profile: None,
                 warmup: warmup_accounts::new_warmup(&bundle.provider),
-                warmup_off: None,
+                ..Account::new(
+                    random_id()?,
+                    &bundle.provider,
+                    // A blank import name defaults to the login email, which stays true after
+                    // switching.
+                    valid_label(if label.trim().is_empty() {
+                        &metadata.display
+                    } else {
+                        label
+                    })?,
+                )
             }
         };
         account.native = native;
@@ -916,28 +936,22 @@ impl Accounts {
             self.index(id)?
         } else {
             self.db.accounts.push(Account {
-                id: random_id()?,
-                provider: provider.into(),
-                // No name yet: the login's email replaces the placeholder once it is saved.
-                label: valid_label(if label.trim().is_empty() {
-                    placeholder_label(provider)
-                } else {
-                    label
-                })?,
-                metadata: None,
                 native: false,
                 automatic: true,
                 state: "pending".into(),
                 message: "等待官方登录".into(),
-                last_local: None,
-                last_online: None,
-                last_refresh: None,
                 next_check: now() + 60,
-                failures: 0,
-                quota: vec![],
-                pending_profile: None,
                 warmup: warmup_accounts::new_warmup(provider),
-                warmup_off: None,
+                ..Account::new(
+                    random_id()?,
+                    provider,
+                    // No name yet: the login's email replaces the placeholder once it is saved.
+                    valid_label(if label.trim().is_empty() {
+                        placeholder_label(provider)
+                    } else {
+                        label
+                    })?,
+                )
             });
             self.db.accounts.len() - 1
         };
@@ -2640,9 +2654,6 @@ mod tests {
     #[test]
     fn scheduler_does_not_retry_uncertain_refresh_or_override_pause() {
         let mut a = Account {
-            id: "id".into(),
-            provider: "claude".into(),
-            label: "test".into(),
             metadata: Some(Metadata {
                 owner: "test".into(),
                 display: "test".into(),
@@ -2653,16 +2664,9 @@ mod tests {
             native: false,
             automatic: true,
             state: "attention".into(),
-            message: String::new(),
-            last_local: None,
-            last_online: None,
-            last_refresh: None,
             next_check: 1,
-            failures: 0,
-            quota: vec![],
-            pending_profile: None,
             warmup: None,
-            warmup_off: None,
+            ..Account::new("id".into(), "claude", "test".into())
         };
         assert!(!due(&a, 2));
         a.state = "healthy".into();
