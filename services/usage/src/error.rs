@@ -1,7 +1,6 @@
 //! Derived from cc-switch `src-tauri/src/error.rs` (4.0.50, MIT): the variants the usage code uses.
 
 use std::path::Path;
-use std::sync::PoisonError;
 
 use thiserror::Error;
 
@@ -17,14 +16,6 @@ pub enum AppError {
         #[source]
         source: std::io::Error,
     },
-    #[error("JSON 解析错误: {path}: {source}")]
-    Json {
-        path: String,
-        #[source]
-        source: serde_json::Error,
-    },
-    #[error("锁获取失败: {0}")]
-    Lock(String),
     #[error("{0}")]
     Message(String),
     #[error("{zh} ({en})")]
@@ -45,25 +36,12 @@ impl AppError {
         }
     }
 
-    pub fn json(path: impl AsRef<Path>, source: serde_json::Error) -> Self {
-        Self::Json {
-            path: path.as_ref().display().to_string(),
-            source,
-        }
-    }
-
     pub fn localized(key: &'static str, zh: impl Into<String>, en: impl Into<String>) -> Self {
         Self::Localized {
             key,
             zh: zh.into(),
             en: en.into(),
         }
-    }
-}
-
-impl<T> From<PoisonError<T>> for AppError {
-    fn from(err: PoisonError<T>) -> Self {
-        Self::Lock(err.to_string())
     }
 }
 
