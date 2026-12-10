@@ -1043,9 +1043,9 @@ struct ClaudeDeskRotation: View {
                     }
                     .opacity(dragging == handle ? 0.4 : 1)
                     .modifier(RowDrag(id: handle, enabled: movable, dragging: $dragging))
-                    .onDrop(of: [UTType.text], delegate: RotationDrop(target: handle, dragging: $dragging, move: { from, to in
+                    .onDrop(of: [UTType.text], delegate: RowDrop(target: handle, dragging: $dragging, move: { from, to in
                         withAnimation(.easeOut(duration: 0.18)) { place(from, at: to) }
-                    }, commit: commit))
+                    }, dropped: commit))
                 }
             }
         }
@@ -1071,25 +1071,6 @@ struct ClaudeDeskRotation: View {
             // A move the service did not take leaves its numbers; the list goes back to them, as the queues do.
             if service.accountError != nil { self.draft = nil }
         }
-    }
-}
-
-struct RotationDrop: DropDelegate {
-    let target: String
-    @Binding var dragging: String?
-    let move: (String, String) -> Void
-    let commit: (String) -> Void
-
-    func validateDrop(info: DropInfo) -> Bool { dragging != nil }
-    func dropEntered(info: DropInfo) {
-        guard let dragging, dragging != target else { return }
-        move(dragging, target)
-    }
-    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
-    func performDrop(info: DropInfo) -> Bool {
-        if let dragging { commit(dragging) }
-        dragging = nil
-        return true
     }
 }
 
