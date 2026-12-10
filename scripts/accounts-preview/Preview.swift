@@ -191,6 +191,7 @@ enum Fixture {
         strategy["config"] = config
         strategy["next_claude"] = variant == "inusenone" || variant == "inuserulesoff" || variant == "inuseone" ? NSNull()
             : (variant == "inusesame" || variant == "inuselow" ? "c-b2" : "c-a")
+        strategy["depleted_claude"] = variant == "inusenone"
         data["strategy"] = strategy
         switch variant {
         case "inusecode": UserDefaults.standard.set(ClaudeUse.code.rawValue, forKey: ClaudeUse.key)
@@ -985,6 +986,8 @@ enum Fixture {
                 + [["id": "synthetic-claude", "order": "switch_first", "participate": true, "below": 4],
                    ["id": "synthetic-claude-b", "order": "switch_first", "participate": true, "below": 4]]
             strategy["config"] = config
+            // The only other account in the queue is at its line.
+            strategy["depleted_claude"] = true
             data["strategy"] = strategy
         case "switchblock":
             // Saved logins a switch must not use yet: one needs a new login, one an unsaved renewal,
@@ -1843,6 +1846,12 @@ extension NSWindow {
         } else {
             check.expect(false, "找到见底线的「+」")
         }
+        print("  → 没有下一个号")
+        // No next account alone does not say the queue is used up: other clients may block the switch, or a reading be stale.
+        publish("connected") { $0["next_codex"] = NSNull() }
+        check.expect(!Driver.visible("队列里都见底了", wait: 0.6), "桌面连着、没有下一个号、服务没说队列见底：不写「队列里都见底了」")
+        publish("connected") { $0["next_codex"] = NSNull(); $0["depleted_codex"] = true }
+        check.visible("队列里都见底了", "服务说队列见底才写")
     }
     section(7, "Codex 桌面并进 Codex 页：页头胶囊写连接状态，连接详情里重开、端口和热切换；没接管时页面上方写明并给出接管") {
         Fixture.load("unmanaged", into: state)
@@ -2770,6 +2779,9 @@ extension NSWindow {
         state.calls.removeAll()
         if !Driver.press("换上", .exact) { check.expect(false, "找到推荐卡上的「换上」") }
         check.expect((check.lastCall("accounts.activate") ?? "").contains("\"c-lab\""), "推荐不参与但有余量的 lab，一键换上")
+        // An older service, or one whose other accounts have no fresh reading, gives no next account and does not say this.
+        publish("inusenone") { $0["depleted_claude"] = nil }
+        check.expect(!Driver.visible("队列里都见底了", wait: 0.6), "服务没说队列见底时，没有下一个号也不写「队列里都见底了」")
         print("  → 同号")
         Fixture.load("inusesame", into: state)
         select(.claude)
@@ -3894,6 +3906,18 @@ extension NSWindow {
         Driver.settle()
         check.expect(Driver.visible("74") && Driver.visible("5小时") && !Driver.visible("7 天剩 0%", wait: 0.3),
                      "周额度剩不到 1% 不算用完：在用卡照样显示 5 小时")
+        print("  → 没有下一个号")
+        @MainActor func publishRelay(_ edit: (inout [String: Any]) -> Void) {
+            publish("antigravity", "antigravity") { status in
+                var relay = status["relay"] as! [String: Any]
+                edit(&relay)
+                status["relay"] = relay
+            }
+        }
+        publishRelay { $0["next"] = NSNull() }
+        check.expect(!Driver.visible("队列里都见底了", wait: 0.6), "没有下一个号、服务没说队列见底：不写「队列里都见底了」")
+        publishRelay { $0["next"] = NSNull(); $0["depleted"] = true }
+        check.visible("队列里都见底了", "服务说队列见底才写")
     }
     section(67, "右键菜单（12-08）：在账号的行或卡片上右击，弹出它「…」里的那几项；Codex、Claude、Antigravity 都一样，选了就照做") {
         main.setContentSize(NSSize(width: 1020, height: 1300))

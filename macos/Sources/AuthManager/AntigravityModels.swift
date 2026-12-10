@@ -65,6 +65,8 @@ struct AntigravityStatus: Decodable, Equatable, Sendable {
         let queue: [String]
         // Where the rules would switch to now (ready, fresh, every group in use above its line).
         let next: String?
+        // A switch would have nowhere to go now: every other account in the queue is at its line.
+        var depleted: Bool? = nil
     }
 
     // The person's last action, kept until dismissed; a sign-in carries the page to open and, once done, the account.

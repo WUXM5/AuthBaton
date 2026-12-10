@@ -137,6 +137,13 @@ extension AccountDirectory {
         return provider == "claude" ? strategy?.nextClaude : strategy?.nextCodex
     }
 
+    // The service's word that a switch from this tool's account has nowhere to go because the rest of its queue is
+    // at the line. No next account alone does not say so: the switch may be blocked, or a reading not fresh.
+    func relayDepleted(_ provider: String) -> Bool {
+        if provider == "antigravity" { return antigravity?.relay.depleted == true }
+        return (provider == "claude" ? strategy?.depletedClaude : strategy?.depletedCodex) == true
+    }
+
     // The saved rules with one account's changed; every other rule keeps its place. An account with no rule
     // yet gets one at the end of the relay (only switching, 2%), unless the limit is reached.
     func relayConfig(_ id: String, change: (inout CodexStrategyConfig.Rule) -> Void) -> CodexStrategyConfig? {

@@ -306,6 +306,10 @@ struct CodexStrategyStatus: Decodable, Equatable, Sendable {
     // marks with ▶ 第 N 位 beside 在用.
     var nextClaude: String? = nil
     var nextCodex: String? = nil
+    // A switch from the tool's account would have nowhere to go now: every other account in its queue that could
+    // take over is at its line. Missing from an older service, which says nothing.
+    var depletedClaude: Bool? = nil
+    var depletedCodex: Bool? = nil
     // Each tool's queue as the relay goes through it now (12-01, auto order).
     var queue: Queues? = nil
     struct Queues: Decodable, Equatable, Sendable {

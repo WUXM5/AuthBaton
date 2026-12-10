@@ -84,8 +84,8 @@ struct ClaudeStage: View {
                        present: present, switchTo: switchTo, joined: joined)
     }
 
-    // The next account while the rules are on and Code's account takes part and switches; when none in the
-    // queue can take over, that, with the best account outside it.
+    // The next account while the rules are on and Code's account takes part and switches; when the service says
+    // none in the queue can take over, that, with the best account outside it.
     private var wing: RelayWingKind? {
         guard let code = entries.first(where: { $0.inCode })?.cli, let rule = directory.rule(for: code.id),
               directory.relayOn("claude"), rule.participate, rule.order.switches else { return nil }
@@ -97,7 +97,7 @@ struct ClaudeStage: View {
         if let id = directory.relayNext("claude"), let account = directory.accounts.first(where: { $0.id == id }) {
             return .next(account, rank: (order.firstIndex(of: id) ?? 0) + 1)
         }
-        return directory.claudeRules.contains(where: { $0.participate && $0.id != code.id }) ? .empty : nil
+        return directory.relayDepleted("claude") ? .empty : nil
     }
 
     @ViewBuilder private func wingView(_ wing: RelayWingKind) -> some View {

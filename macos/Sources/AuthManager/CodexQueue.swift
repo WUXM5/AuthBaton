@@ -34,13 +34,11 @@ struct CodexStage: View {
         }
     }
 
-    // The account the rules would switch to now. Where no switch can happen (Codex 桌面 not connected, only the CLI)
-    // the page's band says why; the card only says that the queue has nobody left. Only Codex switches through a
-    // desktop connection.
+    // The account the rules would switch to now, or the service's word that the queue has nobody left. With neither
+    // there is no wing: where no switch can happen (Codex 桌面 not connected, only the CLI) the page's band says why.
     private var wing: RelayWingKind? {
         guard let current = directory.current(provider), let rule = directory.rule(for: current.id),
               directory.relayOn(provider), rule.participate, rule.order.switches else { return nil }
-        let rules = directory.relayRules(provider)
         let order = directory.relayOrder(provider)
         // A switch back the queue waits to make (12-01): the wing turns to the account it goes back to.
         if let back = directory.switchBack(provider), let account = directory.accounts.first(where: { $0.id == back.target }) {
@@ -49,8 +47,7 @@ struct CodexStage: View {
         if let id = directory.relayNext(provider), let account = directory.accounts.first(where: { $0.id == id }) {
             return .next(account, rank: (order.firstIndex(of: id) ?? 0) + 1)
         }
-        let reachable = provider != "codex" || directory.desktop.map({ $0.enabled && $0.connected }) == true
-        return reachable && rules.contains(where: { $0.participate && $0.id != current.id }) ? .empty : nil
+        return directory.relayDepleted(provider) ? .empty : nil
     }
 
     @ViewBuilder private func wingView(_ wing: RelayWingKind) -> some View {
