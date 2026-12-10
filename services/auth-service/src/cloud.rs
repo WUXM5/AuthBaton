@@ -555,12 +555,12 @@ fn safe_error(code: &str) -> &'static str {
         "pair_limit" => "等待批准的配对请求太多，请先在认证中心的管理页处理，或 10 分钟后再试",
         "import_changed" => "交接途中本机登录变了，请点「放弃」后重新转到云端",
         "recovery_required" => "云端正在确认这个账号的续期结果，确认后才能移除，请稍后再试",
-        "verification_pending" => "云端续期后正在核对新凭据，请稍后再试",
+        "verification_pending" => "云端刚续期，正在核对新凭据，请稍后再试",
         "subscription_required" => "云端只接受用 ChatGPT 登录的 Codex 账号，不支持 API Key 登录",
         "inference_scope_required" => {
             "这个 Claude 登录没有模型使用授权，不能转到云端；请重新登录后再试"
         }
-        "role_forbidden" => "这台设备配对时只申请了领取 Access，不能做这个操作",
+        "role_forbidden" => "这台设备配对时的角色只能领取 Access，不能做这个操作",
         "source_device_required" => "云端这个账号的交接已被另一次导入取代，请点「放弃」",
         _ => "云端请求未完成，请检查网络、配置和账号状态",
     }

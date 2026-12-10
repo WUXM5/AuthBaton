@@ -968,7 +968,7 @@ impl Accounts {
         if let Some(previous) = previous
             && self.clear_staging(provider, &previous).is_err()
         {
-            self.notice = Some("上一次的临时授权未能清理；可在钥匙串中手动删除".into());
+            self.notice = Some("上一次的临时授权未能清理，不影响这次登录；可在钥匙串中手动删除".into());
         }
         Ok(())
     }
