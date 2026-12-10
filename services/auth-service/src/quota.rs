@@ -3,8 +3,6 @@
 use crate::codex_api::Response;
 use crate::codex_api::{Access, Request, Transport};
 use crate::platform::Result;
-// The name other modules read RFC 3339 times through.
-pub(crate) use crate::resets::parse_expiry as iso_time;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;

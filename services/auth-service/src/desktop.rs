@@ -470,7 +470,7 @@ pub fn startup_finished(home: &Path, pid: u32, age: u64) -> Option<u64> {
             return String::from_utf8_lossy(&text)
                 .lines()
                 .find(|line| line.contains(STARTUP_FINISHED))
-                .and_then(|line| crate::quota::iso_time(line.split(' ').next()?));
+                .and_then(|line| crate::resets::parse_expiry(line.split(' ').next()?));
         }
     }
     None
@@ -631,7 +631,9 @@ pub fn turn_event(line: &str) -> Option<TurnEvent> {
     let value: Value = serde_json::from_str(line).ok()?;
     match value["payload"]["type"].as_str()? {
         "task_started" => Some(TurnEvent::Started(
-            value["timestamp"].as_str().and_then(crate::quota::iso_time),
+            value["timestamp"]
+                .as_str()
+                .and_then(crate::resets::parse_expiry),
         )),
         "task_complete" | "turn_aborted" => Some(TurnEvent::Ended),
         _ => None,
@@ -726,7 +728,7 @@ mod tests {
         std::fs::write(&log, format!("{starting}2026-10-14T04:36:55.000Z info [startup] [1.040] Host startup critical-path phases completed startupElapsedMs=1175\n")).unwrap();
         assert_eq!(
             startup_finished(&home, 4242, 3),
-            crate::quota::iso_time("2026-10-14T04:36:55.000Z")
+            crate::resets::parse_expiry("2026-10-14T04:36:55.000Z")
         );
         // Another process's log, or one last written before this process started, does not count.
         assert_eq!(startup_finished(&home, 424, 3), None);

@@ -180,7 +180,7 @@ fn window(bucket: &Value) -> Option<Window> {
         remaining: (fraction * 10000.0).round() / 100.0,
         resets_at: bucket["resetTime"]
             .as_str()
-            .and_then(crate::quota::iso_time)
+            .and_then(crate::resets::parse_expiry)
             .filter(|_| started),
         disabled: bucket["disabled"].as_bool().unwrap_or(false),
     })
@@ -200,7 +200,7 @@ fn banked(reset: &Value) -> Option<Banked> {
         count,
         expires_at: reset["expireTime"]
             .as_str()
-            .and_then(crate::quota::iso_time),
+            .and_then(crate::resets::parse_expiry),
         claimable: reset["claimable"].as_bool().unwrap_or(false),
         ineligible: reset["ineligibleReason"].as_str().and_then(ineligible),
         buckets: reset["bucketIds"]
