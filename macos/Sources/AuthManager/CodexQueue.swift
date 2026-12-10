@@ -144,17 +144,9 @@ struct CodexRelayDeck: View {
         .opacity(dragging == account.id ? 0.4 : 1)
         .modifier(RowDrag(id: account.id, enabled: movable, dragging: $dragging))
         .onDrop(of: [UTType.text], delegate: RowDrop(target: account.id, dragging: $dragging, move: { from, to in
-            withAnimation(.easeOut(duration: 0.18)) { place(from, at: to) }
+            withAnimation(.easeOut(duration: 0.18)) { if let ids = moved(from, to: to, in: order) { draft = ids } }
         }, dropped: commit))
         .modifier(RelayReason(id: account.id, place: dragging == nil && openRow != account.id ? placed : nil))
-    }
-
-    private func place(_ id: String, at target: String) {
-        var ids = order
-        guard id != target, let from = ids.firstIndex(of: id), let to = ids.firstIndex(of: target) else { return }
-        ids.remove(at: from)
-        ids.insert(id, at: to)
-        draft = ids
     }
 
     // Let go: the order on screen takes effect at once and holds for 10 hours while auto order is on, with three seconds

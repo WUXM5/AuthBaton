@@ -2231,6 +2231,9 @@ extension NSWindow {
         check.expect(ids.filter { !$0.hasPrefix("c-") } == codex.reversed() && ids.filter { $0.hasPrefix("c-") } == claude,
                      "拖动后的顺序：Codex 规则换成新顺序，Claude 规则原样")
         check.expect(directory.relayConfig("codex", order: Array(codex.dropLast())) == nil, "少了一个号的顺序不发")
+        check.expect(moved("c", to: "a", in: ["a", "b", "c"]) == ["c", "a", "b"] && moved("a", to: "c", in: ["a", "b", "c"]) == ["b", "c", "a"]
+                     && moved("a", to: "a", in: ["a", "b"]) == nil && moved("x", to: "a", in: ["a", "b"]) == nil,
+                     "拖到哪一行就占哪一行的位置，其余顺移；拖回原位或不在列表里的不动")
         Fixture.load("connected", into: state)
         select(.claude)
         RelayUndo.shared.offer("nova 已移到第 1 位", provider: "codex", order: codex)

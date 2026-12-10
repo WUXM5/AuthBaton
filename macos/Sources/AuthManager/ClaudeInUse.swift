@@ -352,17 +352,9 @@ struct ClaudeRelayDeck: View {
         .opacity(dragging == id ? 0.4 : 1)
         .modifier(RowDrag(id: id, enabled: movable, dragging: $dragging))
         .onDrop(of: [UTType.text], delegate: RowDrop(target: id, dragging: $dragging, move: { from, to in
-            withAnimation(.easeOut(duration: 0.18)) { place(from, at: to) }
+            withAnimation(.easeOut(duration: 0.18)) { if let ids = moved(from, to: to, in: order) { draft = ids } }
         }, dropped: commit))
         .modifier(RelayReason(id: id, place: dragging == nil && openRow != id ? placed : nil))
-    }
-
-    private func place(_ id: String, at target: String) {
-        var ids = order
-        guard id != target, let from = ids.firstIndex(of: id), let to = ids.firstIndex(of: target) else { return }
-        ids.remove(at: from)
-        ids.insert(id, at: to)
-        draft = ids
     }
 
     // Let go: the order on screen takes effect at once and holds for 10 hours while auto order is on, with three seconds
@@ -379,6 +371,15 @@ struct ClaudeRelayDeck: View {
             if service.accountError != nil { self.draft = nil }
         }
     }
+}
+
+// A list with the dragged row in the place of the one it is over; nil when that moves nothing.
+func moved(_ id: String, to target: String, in ids: [String]) -> [String]? {
+    guard id != target, let from = ids.firstIndex(of: id), let to = ids.firstIndex(of: target) else { return nil }
+    var ids = ids
+    ids.remove(at: from)
+    ids.insert(id, at: to)
+    return ids
 }
 
 // Dragging over a row moves the dragged one into its place; the drop only ends the drag.
@@ -1012,7 +1013,7 @@ struct ClaudeDeskRotation: View {
                     .opacity(dragging == handle ? 0.4 : 1)
                     .modifier(RowDrag(id: handle, enabled: movable, dragging: $dragging))
                     .onDrop(of: [UTType.text], delegate: RowDrop(target: handle, dragging: $dragging, move: { from, to in
-                        withAnimation(.easeOut(duration: 0.18)) { place(from, at: to) }
+                        withAnimation(.easeOut(duration: 0.18)) { if let ids = moved(from, to: to, in: shown.compactMap { $0.desk?.handle }) { draft = ids } }
                     }, dropped: commit))
                 }
             }
@@ -1020,14 +1021,6 @@ struct ClaudeDeskRotation: View {
         .onChange(of: listed.map(\.id)) { _, _ in draft = nil }
         // Let go off the rows: the order on screen is kept, as a drop would keep it.
         .modifier(DragEnd(dragging: $dragging, ended: commit))
-    }
-
-    private func place(_ handle: String, at target: String) {
-        var handles = shown.compactMap { $0.desk?.handle }
-        guard handle != target, let from = handles.firstIndex(of: handle), let to = handles.firstIndex(of: target) else { return }
-        handles.remove(at: from)
-        handles.insert(handle, at: to)
-        draft = handles
     }
 
     // Dropped: the desktop's number of the place it landed on, kept by the service as 移到第几位 keeps it.
