@@ -283,16 +283,7 @@ impl Runtime {
             "sync" => self.run(&shared, "sync", None, None, |ctx, _| {
                 match api::sync_once(ctx) {
                     Ok(result) => done(
-                        if !result.errors.is_empty() {
-                            format!(
-                                "{} 处没写成；详情在 claude-desktop/engine.log",
-                                result.errors.len()
-                            )
-                        } else if result.applied > 0 {
-                            format!("改了 {} 处", result.applied)
-                        } else {
-                            "没有要改的".into()
-                        },
+                        synced(result.errors.len() as u64, result.applied as u64),
                         result.errors.is_empty(),
                     ),
                     Err(failure) => failed(&failure),
@@ -419,8 +410,7 @@ impl Runtime {
             .shared
             .as_ref()
             .ok_or("Claude 桌面的会话同步没有启动")?;
-        api::set_code_relay(&shared.ctx, on).map_err(|failure| failure_text(&failure))?;
-        Ok(())
+        api::set_code_relay(&shared.ctx, on).map_err(|failure| failure_text(&failure))
     }
 
     pub fn chrome_sync_enabled(&self) -> bool {
@@ -434,8 +424,7 @@ impl Runtime {
             .shared
             .as_ref()
             .ok_or("Claude 桌面的会话同步没有启动")?;
-        api::set_chrome_sync(&shared.ctx, on).map_err(|failure| failure_text(&failure))?;
-        Ok(())
+        api::set_chrome_sync(&shared.ctx, on).map_err(|failure| failure_text(&failure))
     }
 
     pub fn resolve_account_handle(&self, handle: &str) -> Option<String> {
@@ -502,17 +491,7 @@ impl Runtime {
             .lock()
             .unwrap()
             .as_ref()
-            .map(|overview| {
-                overview
-                    .accounts
-                    .iter()
-                    .map(|account| crate::desktop_quota::Candidate {
-                        id: account.account_id.clone(),
-                        known: account.in_list,
-                        login: account.login,
-                    })
-                    .collect()
-            })
+            .map(|overview| overview.accounts.iter().map(candidate).collect())
             .unwrap_or_default();
         self.quota.poll(&shared.ctx, &accounts, linked);
     }
@@ -557,13 +536,7 @@ impl Runtime {
             None
         };
         let mut last_sync = ov.sync.last_sync.as_ref().map(|l| {
-            let message = if l.errors > 0 {
-                format!("{} 处没写成；详情在 claude-desktop/engine.log", l.errors)
-            } else if l.applied > 0 {
-                format!("改了 {} 处", l.applied)
-            } else {
-                "没有要改的".into()
-            };
+            let message = synced(l.errors, l.applied);
             json!({"at":l.at,"ok":l.errors==0,"message":message})
         });
         if let Some(pass) = last_pass.filter(|p| !p.ok)
@@ -601,14 +574,10 @@ impl Runtime {
                     "known": a.in_list,
                     "bypass": a.bypass,
                 });
-                if let Some(field) = self.quota.account_field(
-                    &crate::desktop_quota::Candidate {
-                        id: a.account_id.clone(),
-                        known: a.in_list,
-                        login: a.login,
-                    },
-                    linked_account.is_some(),
-                ) {
+                if let Some(field) = self
+                    .quota
+                    .account_field(&candidate(a), linked_account.is_some())
+                {
                     row["token_quota"] = field;
                 }
                 row
@@ -744,6 +713,25 @@ fn finished(end: &SwitchProgress, target: &str) -> (&'static str, Option<String>
         _ => Some(true),
     };
     (step_of(end), Some(message), ok)
+}
+
+/// What a sync did, in a line.
+fn synced(errors: u64, applied: u64) -> String {
+    if errors > 0 {
+        format!("{errors} 处没写成；详情在 claude-desktop/engine.log")
+    } else if applied > 0 {
+        format!("改了 {applied} 处")
+    } else {
+        "没有要改的".into()
+    }
+}
+
+fn candidate(account: &AccountView) -> crate::desktop_quota::Candidate {
+    crate::desktop_quota::Candidate {
+        id: account.account_id.clone(),
+        known: account.in_list,
+        login: account.login,
+    }
 }
 
 fn done(message: String, ok: bool) -> (&'static str, Option<String>, Option<bool>) {
