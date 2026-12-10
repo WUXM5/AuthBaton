@@ -2091,14 +2091,6 @@ fn switch_only(ids: &[&str]) -> Vec<Rule> {
         .map(|id| rule(id, Order::SwitchOnly, 2))
         .collect()
 }
-fn signed_in(m: &Accounts, provider: &str) -> String {
-    m.db.accounts
-        .iter()
-        .find(|a| a.provider == provider && a.native)
-        .unwrap()
-        .id
-        .clone()
-}
 
 #[test]
 fn each_tool_turns_its_relay_on_and_off_alone() {

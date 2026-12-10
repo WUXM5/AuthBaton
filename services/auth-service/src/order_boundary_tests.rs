@@ -55,14 +55,6 @@ fn tick(m: &mut Accounts) {
     m.automation.placed_at = 0;
     m.automation_tick();
 }
-fn signed_in(m: &Accounts, provider: &str) -> String {
-    m.db.accounts
-        .iter()
-        .find(|a| a.provider == provider && a.native)
-        .unwrap()
-        .id
-        .clone()
-}
 fn queue(m: &Accounts, provider: &str) -> Value {
     m.strategy_snapshot()["queue"][provider].clone()
 }
