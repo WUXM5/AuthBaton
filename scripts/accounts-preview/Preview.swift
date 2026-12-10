@@ -2253,6 +2253,10 @@ extension NSWindow {
         check.expect(Driver.visible("执行记录") && Driver.visible("12345678"), "从账号打开的执行记录筛选到这个账号")
         check.expect(Driver.visible("已用 1 张重置卡"), "记录里写结果")
         check.expect(Driver.visible("旧记录"), "旧记录标明来源未知")
+        // A Mac set to the 12-hour clock would write 03:05:09 with no 下午 if the system formatted these.
+        let afternoon = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 15, minute: 5, second: 9))!.timeIntervalSince1970
+        check.expect(ResetHistoryEntry.time(afternoon) == "2026/12/09 15:05:09" && ResetHistoryEntry.time(afternoon + 2, day: false) == "15:05:11",
+                     "记录的时间固定写 24 小时制：\(ResetHistoryEntry.time(afternoon))")
         Driver.press("完成", .exact)
     }
     section(23, "Claude 用重置卡：确认后才用；有多类卡时可以选，默认官方下一张那一类，请求只带类别不带卡号") {

@@ -707,8 +707,12 @@ struct ResetHistoryEntry: Decodable, Identifiable, Sendable {
         default: "未提交"
         }
     }
-    static func time(_ value: Double) -> String {
-        Date(timeIntervalSince1970: value).formatted(.dateTime.year().month(.twoDigits).day(.twoDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits))
+    // "2026/12/09 15:05:09", or the time alone. Put together from the calendar, as When's clocks are: a Mac set to
+    // the 12-hour clock would format these digits without 上午 / 下午.
+    static func time(_ value: Double, day: Bool = true) -> String {
+        let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: Date(timeIntervalSince1970: value))
+        let clock = String(format: "%02d:%02d:%02d", parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
+        return day ? String(format: "%d/%02d/%02d ", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0) + clock : clock
     }
 }
 struct AccountResult: Decodable, Sendable {
