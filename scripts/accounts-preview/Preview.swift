@@ -4206,6 +4206,17 @@ extension NSWindow {
         let counted = [1.0, 2, 10].map { UsageChart.Scale(max: $0, whole: true).ticks }
         check.expect(counted == [[0, 1], [0, 1, 2], [0, 5, 10]], "请求最多 1、2、10 次时纵轴刻度都是整数、不重复（\(counted)）")
         check.expect(UsageChart.Scale(max: 1).ticks == [0, 0.25, 0.5, 0.75, 1], "花费的刻度照旧可以是小数")
+        // An import that ends while someone reads a later page of 请求明细 leaves them on that page.
+        usage.tab = .logs
+        usage.logPage = 2
+        Driver.settle(0.6)
+        PreviewUsageBackend.reset()
+        usage.requestSync()
+        for _ in 0..<15 where PreviewUsageBackend.last("dashboard") == nil { Driver.settle(0.2) }
+        Driver.settle(0.6)
+        check.expect(PreviewUsageBackend.last("dashboard") != nil && usage.logPage == 2 && usage.logs?.page == 2,
+                     "读进新记录后请求明细留在原来那一页（第 \(usage.logPage + 1) 页）")
+        usage.logPage = 0
         usage.tab = .accounts
     }
     main.orderOut(nil)
