@@ -1,5 +1,6 @@
 //! External account sources (contract 2026-11-27 §2.8). A synthetic center answers every request;
 //! no test reaches a real network, Keychain or center.
+use super::cloud_boundary_tests::{finish_desktop, row};
 use super::*;
 use crate::external::Fail;
 use std::cell::RefCell;
@@ -158,20 +159,6 @@ impl Center {
             .iter()
             .filter(|(op, body)| op == "lease" && body["purpose"] == purpose)
             .count()
-    }
-}
-fn row<'a>(m: &'a Accounts, id: &str) -> &'a Account {
-    m.db.accounts.iter().find(|a| a.id == id).unwrap()
-}
-fn finish_desktop(m: &mut Accounts) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while let Some(job) = m.desktop.job.as_ref() {
-        assert!(std::time::Instant::now() < deadline);
-        if job.is_finished() {
-            m.desktop_tick();
-        } else {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
     }
 }
 /// A full Codex login of this Mac.

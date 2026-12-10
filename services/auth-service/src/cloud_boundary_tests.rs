@@ -440,7 +440,7 @@ fn vault_items_with(f: &Fixture, needle: &str) -> Vec<String> {
     found.sort();
     found
 }
-fn row<'a>(m: &'a Accounts, id: &str) -> &'a Account {
+pub(super) fn row<'a>(m: &'a Accounts, id: &str) -> &'a Account {
     m.db.accounts.iter().find(|a| a.id == id).unwrap()
 }
 fn view(m: &Accounts, id: &str) -> Value {
@@ -1374,7 +1374,7 @@ fn transferred_accounts_are_fenced_from_all_local_refresh_entries_after_restart(
     assert_eq!(f.platform.vault_read("alice").unwrap(), a.encoded());
 }
 
-fn finish_desktop(m: &mut Accounts) {
+pub(super) fn finish_desktop(m: &mut Accounts) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while let Some(job) = m.desktop.job.as_ref() {
         assert!(std::time::Instant::now() < deadline);
