@@ -84,21 +84,7 @@ struct ClaudeStage: View {
                        present: present, switchTo: switchTo, joined: joined)
     }
 
-    // The next account while the rules are on and Code's account takes part and switches; when the service says
-    // none in the queue can take over, that, with the best account outside it.
-    private var wing: RelayWingKind? {
-        guard let code = entries.first(where: { $0.inCode })?.cli, let rule = directory.rule(for: code.id),
-              directory.relayOn("claude"), rule.participate, rule.order.switches else { return nil }
-        let order = directory.relayOrder("claude")
-        // A switch back the queue waits to make (12-01): the wing turns to the account it goes back to.
-        if let back = directory.switchBack("claude"), let account = directory.accounts.first(where: { $0.id == back.target }) {
-            return .next(account, rank: (order.firstIndex(of: back.target) ?? 0) + 1, back: back)
-        }
-        if let id = directory.relayNext("claude"), let account = directory.accounts.first(where: { $0.id == id }) {
-            return .next(account, rank: (order.firstIndex(of: id) ?? 0) + 1)
-        }
-        return directory.relayDepleted("claude") ? .empty : nil
-    }
+    private var wing: RelayWingKind? { directory.relayWing("claude", current: entries.first(where: { $0.inCode })?.cli) }
 
     @ViewBuilder private func wingView(_ wing: RelayWingKind) -> some View {
         switch wing {
@@ -113,14 +99,8 @@ struct ClaudeStage: View {
         }
     }
 
-    // Outside the relay, switchable, and with the most left of what it has least of.
     private var spare: ClaudeEntry? {
-        entries.filter { candidate in
-            guard let account = candidate.cli, !candidate.inCode, directory.rule(for: account.id)?.participate != true,
-                  directory.primaryAction(for: account) == .switchTo else { return false }
-            return (account.lowestPrimary ?? 0) > 0
-        }
-        .max { ($0.cli?.lowestPrimary ?? 0) < ($1.cli?.lowestPrimary ?? 0) }
+        directory.relaySpare(among: entries.compactMap(\.cli)).flatMap { spare in entries.first { $0.cli?.id == spare.id } }
     }
 }
 

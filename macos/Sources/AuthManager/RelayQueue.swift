@@ -611,6 +611,34 @@ enum RelayWingKind {
     case empty
 }
 
+extension AccountDirectory {
+    // What sits beside 在用 while a tool's rules are on and `current`, its account in use, takes part and switches:
+    // the account the rules would switch to now, or the service's word that the queue has nobody left. With neither
+    // there is no wing: where no switch can happen (Codex 桌面 not connected, only the CLI) the page's band says why.
+    func relayWing(_ provider: String, current: ManagedAccount?) -> RelayWingKind? {
+        guard let current, let rule = rule(for: current.id), relayOn(provider), rule.participate, rule.order.switches else { return nil }
+        let order = relayOrder(provider)
+        // A switch back the queue waits to make (12-01): the wing turns to the account it goes back to.
+        if let back = switchBack(provider), let account = accounts.first(where: { $0.id == back.target }) {
+            return .next(account, rank: (order.firstIndex(of: back.target) ?? 0) + 1, back: back)
+        }
+        if let id = relayNext(provider), let account = accounts.first(where: { $0.id == id }) {
+            return .next(account, rank: (order.firstIndex(of: id) ?? 0) + 1)
+        }
+        return relayDepleted(provider) ? .empty : nil
+    }
+
+    // For the wing with nobody left: of a tool's accounts, the one outside the relay that can be switched to and has
+    // the most left of what it has least of; the first of equals.
+    func relaySpare(among candidates: [ManagedAccount]) -> ManagedAccount? {
+        candidates.filter { account in
+            !account.native && rule(for: account.id)?.participate != true && primaryAction(for: account) == .switchTo
+                && (account.lowestPrimary ?? 0) > 0
+        }
+        .max { ($0.lowestPrimary ?? 0) < ($1.lowestPrimary ?? 0) }
+    }
+}
+
 // The wing that is open, so its queue row is outlined with it.
 @MainActor final class RelayWing: ObservableObject {
     static let shared = RelayWing()

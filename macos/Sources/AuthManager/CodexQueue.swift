@@ -34,21 +34,7 @@ struct CodexStage: View {
         }
     }
 
-    // The account the rules would switch to now, or the service's word that the queue has nobody left. With neither
-    // there is no wing: where no switch can happen (Codex 桌面 not connected, only the CLI) the page's band says why.
-    private var wing: RelayWingKind? {
-        guard let current = directory.current(provider), let rule = directory.rule(for: current.id),
-              directory.relayOn(provider), rule.participate, rule.order.switches else { return nil }
-        let order = directory.relayOrder(provider)
-        // A switch back the queue waits to make (12-01): the wing turns to the account it goes back to.
-        if let back = directory.switchBack(provider), let account = directory.accounts.first(where: { $0.id == back.target }) {
-            return .next(account, rank: (order.firstIndex(of: back.target) ?? 0) + 1, back: back)
-        }
-        if let id = directory.relayNext(provider), let account = directory.accounts.first(where: { $0.id == id }) {
-            return .next(account, rank: (order.firstIndex(of: id) ?? 0) + 1)
-        }
-        return directory.relayDepleted(provider) ? .empty : nil
-    }
+    private var wing: RelayWingKind? { directory.relayWing(provider, current: directory.current(provider)) }
 
     @ViewBuilder private func wingView(_ wing: RelayWingKind) -> some View {
         switch wing {
@@ -59,13 +45,7 @@ struct CodexStage: View {
         }
     }
 
-    private var spare: ManagedAccount? {
-        directory.accounts.filter { account in
-            account.provider == provider && !account.native && directory.rule(for: account.id)?.participate != true
-                && directory.primaryAction(for: account) == .switchTo && (account.lowestPrimary ?? 0) > 0
-        }
-        .max { ($0.lowestPrimary ?? 0) < ($1.lowestPrimary ?? 0) }
-    }
+    private var spare: ManagedAccount? { directory.relaySpare(among: directory.accounts.filter { $0.provider == provider }) }
 }
 
 // MARK: 自动接力队列
