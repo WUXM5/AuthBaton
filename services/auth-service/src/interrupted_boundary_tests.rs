@@ -489,15 +489,8 @@ fn a_renewal_blocked_by_proxy_settings_counts_as_unsent() {
     fixture.platform.vault_write("a", &a.encoded()).unwrap();
     fixture.platform.vault_write("b", &b.encoded()).unwrap();
     let out = Work {
-        renewed: Default::default(),
-        id: "a".into(),
-        bundle: a.clone(),
-        platform: fixture.platform.clone(),
         native: Some(native.clone()),
-        profile: fixture.root.join("unused"),
-        codex: None,
-        cancel: Arc::new(AtomicBool::new(false)),
-        transport: proxy_unusable,
+        ..work(&fixture, "a", a.clone(), proxy_unusable)
     }
     .run();
     assert_eq!(out.state, "retry");

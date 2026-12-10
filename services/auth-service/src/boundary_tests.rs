@@ -217,6 +217,27 @@ fn signed_in(m: &Accounts, provider: &str) -> String {
     m.signed_in(provider).unwrap().id.clone()
 }
 
+/// A check of `bundle`, saved as account `id` and not the default login, on a Mac without the
+/// Codex CLI.
+fn work(
+    fixture: &Fixture,
+    id: &str,
+    bundle: Bundle,
+    transport: crate::maintenance::Transport,
+) -> Work {
+    Work {
+        id: id.into(),
+        bundle,
+        platform: fixture.platform.clone(),
+        profile: fixture.root.join("check"),
+        codex: None,
+        native: None,
+        cancel: Arc::new(AtomicBool::new(false)),
+        renewed: Default::default(),
+        transport,
+    }
+}
+
 fn finish_account_job(manager: &mut Accounts) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while manager
@@ -981,15 +1002,8 @@ fn codex_save_failure_or_false_ack_never_marks_rotation_successful() {
         fixture.platform.vault_write("c", &old.encoded()).unwrap();
         fs::write(fixture.root.join(failure), b"synthetic").unwrap();
         let result = Work {
-            renewed: Default::default(),
-            transport: crate::maintenance::http,
-            id: "c".into(),
-            bundle: old.clone(),
-            platform: fixture.platform.clone(),
-            profile: fixture.root.join("check"),
             codex: Some(fixture.codex(false)),
-            native: None,
-            cancel: Arc::new(AtomicBool::new(false)),
+            ..work(&fixture, "c", old.clone(), crate::maintenance::http)
         }
         .run();
         assert_eq!(result.state, "unsaved");
@@ -1006,15 +1020,8 @@ fn codex_quota_success_cannot_hide_corrupt_persisted_credentials() {
     let old = codex_bundle();
     fixture.platform.vault_write("c", &old.encoded()).unwrap();
     let result = Work {
-        renewed: Default::default(),
-        transport: crate::maintenance::http,
-        id: "c".into(),
-        bundle: old,
-        platform: fixture.platform.clone(),
-        profile: fixture.root.join("check"),
         codex: Some(fixture.codex(true)),
-        native: None,
-        cancel: Arc::new(AtomicBool::new(false)),
+        ..work(&fixture, "c", old, crate::maintenance::http)
     }
     .run();
     assert!(!result.online && !result.refreshed);
@@ -1086,18 +1093,7 @@ fn claude_http_rotation_failed_save_is_retried_without_second_grant() {
     fixture.platform.vault_write("a", &old.encoded()).unwrap();
     fs::write(fixture.root.join("fail-write"), b"synthetic").unwrap();
     REFRESH_CALLS.store(0, Ordering::Relaxed);
-    let outcome = Work {
-        renewed: Default::default(),
-        id: "a".into(),
-        bundle: old.clone(),
-        platform: fixture.platform.clone(),
-        profile: fixture.root.join("unused"),
-        codex: None,
-        native: None,
-        cancel: Arc::new(AtomicBool::new(false)),
-        transport: grant_transport,
-    }
-    .run();
+    let outcome = work(&fixture, "a", old.clone(), grant_transport).run();
     assert_eq!(outcome.state, "unsaved");
     assert!(!outcome.refreshed);
     assert_eq!(REFRESH_CALLS.load(Ordering::Relaxed), 1);
@@ -1142,18 +1138,7 @@ fn claude_keeps_committed_refresh_when_later_profile_request_fails() {
     let fixture = Fixture::new();
     let old = claude("a", "SYNTHETIC_OLD_REFRESH");
     fixture.platform.vault_write("a", &old.encoded()).unwrap();
-    let outcome = Work {
-        renewed: Default::default(),
-        id: "a".into(),
-        bundle: old,
-        platform: fixture.platform.clone(),
-        profile: fixture.root.join("unused"),
-        codex: None,
-        native: None,
-        cancel: Arc::new(AtomicBool::new(false)),
-        transport: profile_outage_transport,
-    }
-    .run();
+    let outcome = work(&fixture, "a", old, profile_outage_transport).run();
     assert!(outcome.refreshed);
     assert!(!outcome.online);
     assert_eq!(outcome.state, "retry");
@@ -1196,14 +1181,7 @@ fn a_renewed_claude_login_is_announced_once_saved_before_the_check_goes_on() {
     RENEWED_BY_PROFILE.store(false, Ordering::Release);
     let outcome = Work {
         renewed: renewed.clone(),
-        id: "a".into(),
-        bundle: old,
-        platform: fixture.platform.clone(),
-        profile: fixture.root.join("unused"),
-        codex: None,
-        native: None,
-        cancel: Arc::new(AtomicBool::new(false)),
-        transport: renewed_transport,
+        ..work(&fixture, "a", old, renewed_transport)
     }
     .run();
     assert!(outcome.refreshed);
@@ -1241,15 +1219,8 @@ fn cancellation_prevents_initial_refresh_and_401_followup_refresh() {
         let cancel = Arc::new(AtomicBool::new(initially_cancelled));
         *CANCEL_ON_PROFILE.lock().unwrap() = Some(cancel.clone());
         let result = Work {
-            renewed: Default::default(),
-            id: "a".into(),
-            bundle,
-            platform: fixture.platform.clone(),
-            profile: fixture.root.join("unused"),
-            codex: None,
-            native: None,
             cancel,
-            transport: cancelling_transport,
+            ..work(&fixture, "a", bundle, cancelling_transport)
         }
         .run();
         assert!(!result.refreshed && !result.online);
@@ -1327,15 +1298,8 @@ fn codex_hidden_permanent_refresh_failure_is_not_treated_as_quota_outage() {
         fixture.platform.vault_write("c", &old.encoded()).unwrap();
         fs::write(fixture.root.join(failure), b"synthetic").unwrap();
         let result = Work {
-            renewed: Default::default(),
-            transport: crate::maintenance::http,
-            id: "c".into(),
-            bundle: old.clone(),
-            platform: fixture.platform.clone(),
-            profile: fixture.root.join("check"),
             codex: Some(fixture.codex(false)),
-            native: None,
-            cancel: Arc::new(AtomicBool::new(false)),
+            ..work(&fixture, "c", old.clone(), crate::maintenance::http)
         }
         .run();
         assert!(!result.online && !result.refreshed);
@@ -1376,17 +1340,10 @@ fn a_codex_check_that_never_reaches_the_cli_says_why_and_reads_nothing_back() {
             .unwrap();
             write_json(&profile.join("auth.json"), &earlier.credential).unwrap();
         }
+        // No Codex CLI on this Mac: the saved login is never handed to one.
         let result = Work {
-            renewed: Default::default(),
-            transport: crate::maintenance::http,
-            id: "c".into(),
-            bundle: current.clone(),
-            platform: fixture.platform.clone(),
             profile,
-            // No Codex CLI on this Mac: the saved login is never handed to one.
-            codex: None,
-            native: None,
-            cancel: Arc::new(AtomicBool::new(false)),
+            ..work(&fixture, "c", current.clone(), crate::maintenance::http)
         }
         .run();
         assert_eq!(result.state, "retry", "{leftover}");
