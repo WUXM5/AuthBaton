@@ -1384,9 +1384,9 @@ else:
         assert!(read_native_frame(&mut bad).is_err());
     }
 
-    #[test]
-    fn install_capture_switch_oauth_and_uninstall_closed_loop_with_zero_secret_leaks() {
-        let tmp = PathBuf::from(format!("/tmp/am-cs-{}", std::process::id()));
+    /// A runtime on a temporary root and home of its own, with the fixture credential store.
+    fn stage(name: &str) -> (PathBuf, PathBuf, PathBuf, Platform, Runtime) {
+        let tmp = PathBuf::from(format!("/tmp/{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         let root = tmp.join("root");
         let home = tmp.join("home");
@@ -1397,13 +1397,18 @@ else:
             .unwrap();
         fs::create_dir_all(&home).unwrap();
         let platform = make_fixture_platform(&tmp);
-
-        let mut rt = Runtime::start_with_paths(
+        let rt = Runtime::start_with_paths(
             &root,
             &home,
             PathBuf::from("/Applications/AuthManager.app/Contents/MacOS/auth-service"),
             platform.clone(),
         );
+        (tmp, root, home, platform, rt)
+    }
+
+    #[test]
+    fn install_capture_switch_oauth_and_uninstall_closed_loop_with_zero_secret_leaks() {
+        let (tmp, root, home, platform, mut rt) = stage("am-cs");
         assert!(rt.is_active());
 
         // 1. Install deploys extension dir, launcher, and NativeMessagingHosts manifest.
@@ -1567,24 +1572,7 @@ else:
 
     #[test]
     fn missing_session_clear_login_forget_and_oauth_failure_states() {
-        let tmp = PathBuf::from(format!("/tmp/am-cs-b-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        let root = tmp.join("root");
-        let home = tmp.join("home");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&root)
-            .unwrap();
-        fs::create_dir_all(&home).unwrap();
-        let platform = make_fixture_platform(&tmp);
-
-        let mut rt = Runtime::start_with_paths(
-            &root,
-            &home,
-            PathBuf::from("/Applications/AuthManager.app/Contents/MacOS/auth-service"),
-            platform.clone(),
-        );
+        let (tmp, root, _, platform, mut rt) = stage("am-cs-b");
         rt.install().unwrap();
 
         let mut client = UnixStream::connect(root.join("chrome-sync.sock")).unwrap();
@@ -1692,24 +1680,7 @@ else:
 
     #[test]
     fn one_cookie_change_at_a_time_and_only_its_own_result_ends_it() {
-        let tmp = PathBuf::from(format!("/tmp/am-cs-c-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        let root = tmp.join("root");
-        let home = tmp.join("home");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&root)
-            .unwrap();
-        fs::create_dir_all(&home).unwrap();
-        let platform = make_fixture_platform(&tmp);
-
-        let mut rt = Runtime::start_with_paths(
-            &root,
-            &home,
-            PathBuf::from("/Applications/AuthManager.app/Contents/MacOS/auth-service"),
-            platform.clone(),
-        );
+        let (tmp, root, _, _, mut rt) = stage("am-cs-c");
         rt.install().unwrap();
         let mut client = UnixStream::connect(root.join("chrome-sync.sock")).unwrap();
         client
