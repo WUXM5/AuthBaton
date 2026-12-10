@@ -376,4 +376,20 @@ mod tests {
             Outcome::Unknown
         );
     }
+    #[test]
+    fn normalizes_claude_reset_time_with_fraction_and_timezone() {
+        assert_eq!(parse_expiry("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            parse_expiry("2026-09-24T08:30:00+08:00"),
+            parse_expiry("2026-09-24T00:30:00.123456Z")
+        );
+        for bad in [
+            "2026-02-30T00:00:00Z",
+            "2026-09-24T00:00:00",
+            "2026-09-24T00:00:00.Z",
+            "2026-09-24T00:00:00+25:00",
+        ] {
+            assert_eq!(parse_expiry(bad), None);
+        }
+    }
 }
