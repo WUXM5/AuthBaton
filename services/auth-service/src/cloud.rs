@@ -995,18 +995,8 @@ pub fn fetch_lease(
         return Err("云端账号身份已变化，已停止领取");
     }
     if b.provider == "codex" {
-        let claims = crate::credentials::claims(v["access_token"].as_str().ok_or("缺少 Access")?)?;
-        let a = &claims["https://api.openai.com/auth"];
-        if owner
-            != format!(
-                "codex:{}:{}",
-                a["chatgpt_user_id"]
-                    .as_str()
-                    .or(a["user_id"].as_str())
-                    .unwrap_or(""),
-                a["chatgpt_account_id"].as_str().unwrap_or("")
-            )
-        {
+        let access = v["access_token"].as_str().ok_or("缺少 Access")?;
+        if owner != crate::credentials::access_owner(access)? {
             return Err("云端 Access 身份不匹配");
         }
     }

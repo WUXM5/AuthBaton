@@ -522,18 +522,7 @@ pub fn lease_of(v: &Value, entry: &Value) -> Result<Lease> {
         let token = bundle.credential["tokens"]["access_token"]
             .as_str()
             .ok_or("缺少 Access")?;
-        let claims = crate::credentials::claims(token)?;
-        let auth = &claims["https://api.openai.com/auth"];
-        if metadata.owner
-            != format!(
-                "codex:{}:{}",
-                auth["chatgpt_user_id"]
-                    .as_str()
-                    .or(auth["user_id"].as_str())
-                    .unwrap_or(""),
-                auth["chatgpt_account_id"].as_str().unwrap_or("")
-            )
-        {
+        if metadata.owner != crate::credentials::access_owner(token)? {
             return Err(IDENTITY_CHANGED);
         }
     }

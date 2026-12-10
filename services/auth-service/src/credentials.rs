@@ -35,6 +35,18 @@ pub fn claims(token: &str) -> Result<Value> {
         .map_err(|_| "账号 token 格式无效")?;
     serde_json::from_slice(&bytes).map_err(|_| "账号 token 字段无效")
 }
+/// The account a Codex access token names, written as `Metadata::owner` is. A claim the token
+/// lacks is left empty, so the result is no saved account's owner.
+pub fn access_owner(token: &str) -> Result<String> {
+    let claims = claims(token)?;
+    let auth = &claims["https://api.openai.com/auth"];
+    let user = auth["chatgpt_user_id"]
+        .as_str()
+        .or(auth["user_id"].as_str())
+        .unwrap_or("");
+    let workspace = auth["chatgpt_account_id"].as_str().unwrap_or("");
+    Ok(format!("codex:{user}:{workspace}"))
+}
 /// How builds before 0.32 stored the login email. A name still in this form is one nobody chose.
 pub(crate) fn masked(email: &str) -> String {
     match email.split_once('@') {

@@ -723,6 +723,12 @@ fn leases_become_access_only_bundles_and_anything_carrying_a_refresh_token_is_re
         lease_of(&other, &claude_entry("orbit")).err(),
         Some(crate::external::IDENTITY_CHANGED)
     );
+    let mut other = codex_lease("nova", 1);
+    other["credential"]["access_token"] = json!(token("orbit", 1));
+    assert_eq!(
+        lease_of(&other, &codex_entry("nova")).err(),
+        Some(crate::external::IDENTITY_CHANGED)
+    );
     assert!(lease_of(&codex_lease("nova", 1), &claude_entry("nova")).is_err());
     // Through the service: a refused lease is never kept, so the account is not read with it.
     let f = Fixture::new();
