@@ -162,6 +162,12 @@ impl Platform {
         if self.fixture_keychain {
             return self.fixture_read_key(service, account);
         }
+        self.find_password(service, account)?
+            .map(|bytes| decode_security_value(&bytes))
+            .transpose()
+    }
+    /// What `security` prints for an item's value, or None when there is no such item.
+    fn find_password(&self, service: &str, account: &str) -> Result<Option<Vec<u8>>> {
         self.require_unlocked_keychain()?;
         let (status, bytes) = self.run_native_status(
             Path::new("/usr/bin/security"),
@@ -169,7 +175,7 @@ impl Platform {
             &[],
         )?;
         match status {
-            Some(0) => decode_security_value(&bytes).map(Some),
+            Some(0) => Ok(Some(bytes)),
             Some(44) => Ok(None),
             _ => Err("无法读取原生钥匙串，请检查系统访问权限"),
         }
@@ -206,6 +212,13 @@ impl Platform {
         }
         self.require_unlocked_keychain()?;
         guard()?;
+        self.run_write_plan(plan, service, account)?;
+        if self.native_read_key(service, account)?.as_ref() != Some(value) {
+            return Err("原生钥匙串保存后校验失败");
+        }
+        Ok(())
+    }
+    fn run_write_plan(&self, plan: NativeWritePlan, service: &str, account: &str) -> Result<()> {
         match plan {
             NativeWritePlan::Interactive(command) => {
                 self.run_native(Path::new("/usr/bin/security"), &["-i"], command.as_bytes())?;
@@ -229,41 +242,19 @@ impl Platform {
                 )?;
             }
         }
-        if self.native_read_key(service, account)?.as_ref() != Some(value) {
-            return Err("原生钥匙串保存后校验失败");
-        }
         Ok(())
     }
     /// An official item whose value is not JSON (Antigravity's go-keyring text), byte for byte.
     pub fn native_read_raw(&self, service: &str, account: &str) -> Result<Option<Vec<u8>>> {
-        self.require_unlocked_keychain()?;
-        let (status, bytes) = self.run_native_status(
-            Path::new("/usr/bin/security"),
-            &["find-generic-password", "-s", service, "-a", account, "-w"],
-            &[],
-        )?;
-        match status {
-            Some(0) => security_bytes(&bytes).map(Some),
-            Some(44) => Ok(None),
-            _ => Err("无法读取原生钥匙串，请检查系统访问权限"),
-        }
+        self.find_password(service, account)?
+            .map(|bytes| security_bytes(&bytes))
+            .transpose()
     }
     /// Writes such an item in place through the same `security` path, then reads it back.
     pub fn native_write_raw(&self, service: &str, account: &str, value: &[u8]) -> Result<()> {
         let plan = native_write_plan_bytes(service, account, value)?;
         self.require_unlocked_keychain()?;
-        match plan {
-            NativeWritePlan::Interactive(command) => {
-                self.run_native(Path::new("/usr/bin/security"), &["-i"], command.as_bytes())?;
-            }
-            NativeWritePlan::Large(hex) => {
-                self.run_native(
-                    Path::new("/usr/bin/security"),
-                    &["add-generic-password", "-U", "-a", account, "-s", service, "-X", &hex],
-                    &[],
-                )?;
-            }
-        }
+        self.run_write_plan(plan, service, account)?;
         if self.native_read_raw(service, account)?.as_deref() != Some(value) {
             return Err("原生钥匙串保存后校验失败");
         }
@@ -408,17 +399,19 @@ fn security_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
     if bytes.is_empty() {
         return Err("原生钥匙串格式无效");
     }
-    if bytes.len().is_multiple_of(2) && bytes.iter().all(u8::is_ascii_hexdigit) {
-        return Ok(bytes
-            .chunks_exact(2)
+    Ok(unhex(bytes).unwrap_or_else(|| bytes.to_vec()))
+}
+/// The bytes that `hex` spells, or None when it is not hex.
+fn unhex(hex: &[u8]) -> Option<Vec<u8>> {
+    (hex.len().is_multiple_of(2) && hex.iter().all(u8::is_ascii_hexdigit)).then(|| {
+        hex.chunks_exact(2)
             .map(|pair| {
                 let high = (pair[0] as char).to_digit(16).unwrap() as u8;
                 let low = (pair[1] as char).to_digit(16).unwrap() as u8;
                 (high << 4) | low
             })
-            .collect());
-    }
-    Ok(bytes.to_vec())
+            .collect()
+    })
 }
 
 fn decode_security_value(bytes: &[u8]) -> Result<Value> {
@@ -429,20 +422,7 @@ fn decode_security_value(bytes: &[u8]) -> Result<Value> {
     let json = if bytes.first() == Some(&b'{') {
         bytes
     } else {
-        if bytes.is_empty()
-            || !bytes.len().is_multiple_of(2)
-            || !bytes.iter().all(u8::is_ascii_hexdigit)
-        {
-            return Err("原生钥匙串格式无效");
-        }
-        decoded = bytes
-            .chunks_exact(2)
-            .map(|pair| {
-                let high = (pair[0] as char).to_digit(16).unwrap() as u8;
-                let low = (pair[1] as char).to_digit(16).unwrap() as u8;
-                (high << 4) | low
-            })
-            .collect::<Vec<_>>();
+        decoded = unhex(bytes).ok_or("原生钥匙串格式无效")?;
         decoded.as_slice()
     };
     let value: Value = serde_json::from_slice(json).map_err(|_| "原生钥匙串格式无效")?;
@@ -508,19 +488,7 @@ pub fn pipe_command(
     input: &[u8],
     timeout: Duration,
 ) -> Result<Vec<u8>> {
-    let (status, bytes) = pipe_status(binary, args, input, timeout)?;
-    if status != Some(0) {
-        return Err("原生操作失败或超时");
-    }
-    Ok(bytes)
-}
-fn pipe_status(
-    binary: &Path,
-    args: &[&str],
-    input: &[u8],
-    timeout: Duration,
-) -> Result<(Option<i32>, Vec<u8>)> {
-    pipe_status_with_cancel(binary, args, input, timeout, None, &[])
+    pipe_command_with_environment(binary, args, input, timeout, &[])
 }
 pub fn pipe_command_with_environment(
     binary: &Path,
@@ -655,6 +623,14 @@ mod tests {
         ] {
             assert!(decode_security_value(broken).is_err());
         }
+    }
+    #[test]
+    fn raw_reader_keeps_printable_text_and_decodes_hex() {
+        assert_eq!(security_bytes(b"plain text\n").unwrap(), b"plain text");
+        // Even-length hex is what `security` prints for a value it cannot print as it is.
+        assert_eq!(security_bytes(b"e59088\n").unwrap(), "合".as_bytes());
+        assert_eq!(security_bytes(b"abc\n").unwrap(), b"abc");
+        assert!(security_bytes(b"\n").is_err());
     }
     #[test]
     fn native_write_rejects_oversize_input_before_any_io() {
