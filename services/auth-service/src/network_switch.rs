@@ -230,17 +230,23 @@ fn new_state(device: Option<String>) -> State {
     }
 }
 
+impl Shared {
+    fn new(root: Option<&Path>, state: State, monitored: bool) -> Arc<Shared> {
+        Arc::new(Shared {
+            root: root.map(Path::to_path_buf),
+            state: Mutex::new(state),
+            cancel: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            monitored: AtomicBool::new(monitored),
+        })
+    }
+}
+
 impl Runtime {
     /// No machine behind it: tests of the account service and builds without Wi-Fi.
     pub fn off() -> Runtime {
         Runtime {
-            shared: Arc::new(Shared {
-                root: None,
-                state: Mutex::new(new_state(None)),
-                cancel: AtomicBool::new(false),
-                stop: AtomicBool::new(false),
-                monitored: AtomicBool::new(false),
-            }),
+            shared: Shared::new(None, new_state(None), false),
             sys: None,
             helper: None,
             monitor: None,
@@ -258,13 +264,7 @@ impl Runtime {
         let mut state = new_state(device.clone());
         state.remembered = load_remembered(root);
         state.history = load_history(root);
-        let shared = Arc::new(Shared {
-            root: Some(root.to_path_buf()),
-            state: Mutex::new(state),
-            cancel: AtomicBool::new(false),
-            stop: AtomicBool::new(false),
-            monitored: AtomicBool::new(device.is_some()),
-        });
+        let shared = Shared::new(Some(root), state, device.is_some());
         let sys: Arc<dyn Sys> = Arc::new(RealSys {
             platform,
             helper: helper.clone(),
@@ -291,13 +291,7 @@ impl Runtime {
             state.history = load_history(root);
         }
         Runtime {
-            shared: Arc::new(Shared {
-                root: root.map(Path::to_path_buf),
-                state: Mutex::new(state),
-                cancel: AtomicBool::new(false),
-                stop: AtomicBool::new(false),
-                monitored: AtomicBool::new(false),
-            }),
+            shared: Shared::new(root, state, false),
             sys: Some(sys),
             helper: None,
             monitor: None,
