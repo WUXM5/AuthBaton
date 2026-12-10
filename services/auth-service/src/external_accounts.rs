@@ -376,11 +376,13 @@ impl Accounts {
             return true;
         }
         let tag = format!("refused:{key}");
-        if self
-            .external
-            .tried
-            .get(&tag)
-            .is_none_or(|at| *at + external::RETRY <= now())
+        // Access on its way names no version: the refusal is passed on once that is in.
+        if !self.external_refreshing(id)
+            && self
+                .external
+                .tried
+                .get(&tag)
+                .is_none_or(|at| *at + external::RETRY <= now())
             && self.refresh_from_external(id)
         {
             self.external.tried.insert(tag, now());

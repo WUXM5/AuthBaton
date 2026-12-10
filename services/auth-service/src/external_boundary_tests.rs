@@ -1441,6 +1441,32 @@ fn a_refused_quota_read_names_the_version_held_once_a_minute_and_never_a_lease_j
     assert!(!m.external_access_refused("not-an-external-row"));
 }
 
+/// Access already on its way was asked for naming no version: a 401 that meets it is passed on
+/// once that access is in, not counted as passed on already.
+#[test]
+fn a_refusal_that_meets_a_lease_on_its_way_names_the_version_afterwards() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let center = Center::new(vec![codex_entry("nova")]);
+    connect(&mut m);
+    let nova = ext(&m, "ref-nova");
+    let key = m.external_key(&nova).unwrap();
+    m.external.leased_at.insert(key, now() - 60);
+    let named = || {
+        let calls = center.calls.borrow();
+        let naming = |(op, body): &&(String, Value)| op == "lease" && body["rejected_version"] == 1;
+        calls.iter().filter(naming).count()
+    };
+    mode(&mut m, &nova, "switch");
+    assert!(m.external_use_gate(&nova).is_err(), "asks, and waits for it");
+    assert!(m.external_refreshing(&nova));
+    assert!(m.external_access_refused(&nova));
+    assert_eq!(named(), 0);
+    m.external_tick();
+    assert!(m.external_access_refused(&nova));
+    assert_eq!(named(), 1);
+}
+
 #[test]
 fn antigravity_accounts_get_no_rows_keep_a_mode_each_and_their_whole_login_is_handed_over() {
     let f = Fixture::new();
