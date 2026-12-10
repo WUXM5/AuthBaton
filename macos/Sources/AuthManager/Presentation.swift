@@ -179,21 +179,25 @@ extension ManagedAccount {
         return lapsing ?? claudeOffers.first { $0.kind == next } ?? claudeOffers.first
     }
 
+    // The reset cards it holds, each under the ID a dismissed reminder is remembered by: a Codex card's own, a
+    // Claude grant's account and expiry. The card's amber and the reminder go by the same IDs.
+    var resetCards: [(id: String, count: Int, date: Date?)] {
+        provider == "codex" ? codexCredits.map { ($0.id, 1, $0.expiryDate) }
+            : (usage?.claudeResets?.grants?.items ?? []).filter { $0.remaining > 0 }
+                .map { ("\(id):\($0.endsAt ?? "")", $0.remaining, QuotaResetCredit.date($0.endsAt)) }
+    }
+
     // The reset chances as one ticket: how many, and how many run out within a week.
     func chances(dismissed: Set<String>, now: Date = Date()) -> ResetChances? {
-        var dates: [(id: String, count: Int, date: Date?)] = []
+        let dates = resetCards
         let total: Int
         if provider == "codex" {
             guard let credits = usage?.resetCredits else { return nil }
-            let listed = codexCredits
-            dates = listed.map { ($0.id, 1, $0.expiryDate) }
             // The details request failed but the summary still counts them; unknown expiry is not zero.
-            total = listed.isEmpty ? credits.availableCount : listed.count
+            total = dates.isEmpty ? credits.availableCount : dates.count
         } else {
             guard let remaining = usage?.claudeResets?.grants?.remaining else { return nil }
             total = remaining
-            dates = (usage?.claudeResets?.grants?.items ?? []).filter { $0.remaining > 0 }
-                .map { ("\(id):\($0.endsAt ?? "")", $0.remaining, QuotaResetCredit.date($0.endsAt)) }
         }
         let soon = dates.filter { item in
             guard let date = item.date else { return false }
@@ -301,14 +305,7 @@ struct ExpiryReminder: Identifiable {
         var result: [ExpiryReminder] = []
         // An external row a person cannot spend cards on here has nothing to be reminded of.
         for account in accounts where account.external?.allowsReset != false {
-            var items: [(id: String, count: Int, date: Date)] = []
-            if account.provider == "codex" {
-                for credit in account.codexCredits { if let date = soon(credit.expiryDate) { items.append((credit.id, 1, date)) } }
-            } else {
-                for grant in account.usage?.claudeResets?.grants?.items ?? [] where grant.remaining > 0 {
-                    if let date = soon(QuotaResetCredit.date(grant.endsAt)) { items.append(("\(account.id):\(grant.endsAt ?? "")", grant.remaining, date)) }
-                }
-            }
+            let items = account.resetCards.compactMap { card in soon(card.date).map { (id: card.id, count: card.count, date: $0) } }
             guard let earliest = items.map(\.date).min(), items.contains(where: { !dismissed.contains($0.id) }) else { continue }
             result.append(.init(accountID: account.id, accountName: account.displayName, provider: account.provider,
                                 count: items.reduce(0) { $0 + $1.count }, earliest: earliest, itemIDs: items.map(\.id)))
