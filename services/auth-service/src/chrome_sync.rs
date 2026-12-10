@@ -17,6 +17,7 @@
 
 use crate::claude_desktop::{DesktopIdentity, handle_of};
 use crate::platform::{Platform, Result, private_dir};
+use crate::status::now;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -29,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 pub const EXTENSION_ID: &str = "hkegchjkdgmjdgeioonhbjgdfeaobdfj";
 pub const NATIVE_HOST_NAME: &str = "io.github.wuxm5.authbaton.chrome";
@@ -308,7 +309,7 @@ impl Runtime {
                 return Err(BUSY);
             }
             st.busy = true;
-            st.busy_since = Some(now_secs());
+            st.busy_since = Some(now());
             st.pending_request_id = Some(req_id.clone());
             st.last_error = None;
             st.last_notice = Some("正在清空 Chrome 本地 Cookie 以登录新账号…".into());
@@ -408,7 +409,7 @@ impl Runtime {
                 return Err(BUSY);
             }
             st.busy = true;
-            st.busy_since = Some(now_secs());
+            st.busy_since = Some(now());
             st.pending_request_id = Some(req_id.clone());
             st.pending_target_uuid = Some(account_uuid.to_string());
             st.pending_target_email = (!email.is_empty()).then_some(email);
@@ -479,7 +480,7 @@ impl Runtime {
         let Some(ctx) = &self.ctx else {
             return;
         };
-        let now = now_secs();
+        let now = now();
         let mut st = ctx.state.lock().unwrap();
         if st.busy
             && st
@@ -525,7 +526,7 @@ impl Runtime {
         };
 
         let st = ctx.state.lock().unwrap();
-        let now = now_secs();
+        let now = now();
         let desktop_uuid = desktop.map(|d| d.account_uuid.as_str());
         let desktop_matches = desktop_uuid.is_some()
             && st.chrome_signed_in
@@ -923,7 +924,7 @@ fn process_inbound(ctx: &Arc<Context>, msg: &Value) {
                 st.chrome_signed_in = true;
                 st.chrome_account_uuid = account_uuid.clone().or(target_uuid.clone());
                 st.chrome_email = email.clone().or(target_email.clone());
-                st.last_sync_at = Some(now_secs());
+                st.last_sync_at = Some(now());
                 st.last_error = None;
                 st.missing_session_uuid = None;
                 if st.claude_ext.installed && (ext_reset_ok || armed_until.is_some()) {
@@ -981,7 +982,7 @@ fn process_inbound(ctx: &Arc<Context>, msg: &Value) {
                 }
                 "completed" => {
                     st.clear_awaiting();
-                    st.last_sync_at = Some(now_secs());
+                    st.last_sync_at = Some(now());
                     st.last_error = None;
                     st.last_notice = Some("Chrome 的 Claude 插件已完成自动授权".into());
                 }
@@ -1020,7 +1021,7 @@ fn store_account_cookies(
             "cookies": cookies,
         }),
     )?;
-    let now = now_secs();
+    let now = now();
     let mut st = ctx.state.lock().unwrap();
     let saved_at = st
         .meta
@@ -1272,7 +1273,7 @@ fn parse_orgs(v: Option<&Value>) -> Vec<OrgMeta> {
 
 fn next_id(ctx: &Context) -> String {
     let n = ctx.next_req_id.fetch_add(1, Ordering::Relaxed);
-    format!("cs-{}-{n}", now_secs())
+    format!("cs-{}-{n}", now())
 }
 
 fn vault_id(account_uuid: &str) -> String {
@@ -1288,13 +1289,6 @@ fn valid_uuid_like(s: &str) -> bool {
 
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -1487,7 +1481,7 @@ else:
         assert_eq!(cmd["arm_oauth"], true);
 
         // 4. Extension reports switch_result (armed) -> state becomes awaiting_login.
-        let armed_until = now_secs() + 90;
+        let armed_until = now() + 90;
         let switch_res = json!({
             "type": "switch_result",
             "request_id": cmd["request_id"],
