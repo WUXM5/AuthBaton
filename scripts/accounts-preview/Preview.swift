@@ -47,30 +47,6 @@ import Vision
             accountErrorID = nil
         }
     }
-    func cloudAction(_ action: String, id: String? = nil, endpoint: String? = nil, label: String? = nil, confirm: Bool? = nil) async {
-        await accountOperation("accounts.cloud", params: LoginParams(id: id, label: label, confirm: confirm, cloud_action: action, endpoint: endpoint))
-    }
-    func external(_ action: String, id: String? = nil, mode: String? = nil, enrollment: String? = nil, confirm: Bool? = nil,
-                  switchBack: Bool? = nil) async {
-        await accountOperation("accounts.external", params: LoginParams(
-            id: id, confirm: confirm, external_action: action, enrollment: enrollment, mode: mode, switch_back: switchBack))
-    }
-    func claudeDesktop(_ action: String, account: String? = nil, label: String? = nil, enabled: Bool? = nil, number: Int? = nil,
-                       snapshot: String? = nil, confirm: Bool? = nil) async {
-        await accountOperation("accounts.claude_desktop", params: LoginParams(
-            label: label, confirm: confirm, enabled: enabled, desktop_action: action, account: account, number: number,
-            snapshot: snapshot))
-    }
-    func network(_ action: String, phone: String? = nil, ssid: String? = nil, password: String? = nil) async {
-        await accountOperation("accounts.network", params: LoginParams(network_action: action, phone: phone, ssid: ssid, password: password))
-    }
-    func antigravity(_ action: String, account: String? = nil, label: String? = nil, enabled: Bool? = nil, auto: Bool? = nil,
-                     hour: Int? = nil, ids: [String]? = nil, rule: AntigravityAccount.Rule? = nil, resetID: String? = nil,
-                     drag: Bool? = nil, confirm: Bool? = nil) async {
-        await accountOperation("accounts.antigravity", params: LoginParams(
-            label: label, confirm: confirm, enabled: enabled, reset_id: resetID, hour: hour, auto: auto, account: account, drag: drag,
-            antigravity_action: action, ids: ids, rule: rule))
-    }
     // Passive: keeps the service reading traffic. Not a request the checks count.
     func watchNetwork() async {}
     func clearAccountError() { accountError = nil; accountErrorID = nil }

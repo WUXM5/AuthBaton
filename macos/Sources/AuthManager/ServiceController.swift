@@ -285,28 +285,6 @@ final class ServiceController: ObservableObject {
         await checkQuota()
     }
 
-    // Claude desktop sessions and sign-ins; account is the handle the service published.
-    func claudeDesktop(_ action: String, account: String? = nil, label: String? = nil, enabled: Bool? = nil, number: Int? = nil,
-                       snapshot: String? = nil, confirm: Bool? = nil) async {
-        await accountOperation("accounts.claude_desktop", params: LoginParams(
-            label: label, confirm: confirm, enabled: enabled, desktop_action: action, account: account, number: number,
-            snapshot: snapshot))
-    }
-
-    // Antigravity 桌面 (v0.43): account is the service's ID for an Antigravity account.
-    func antigravity(_ action: String, account: String? = nil, label: String? = nil, enabled: Bool? = nil, auto: Bool? = nil,
-                     hour: Int? = nil, ids: [String]? = nil, rule: AntigravityAccount.Rule? = nil, resetID: String? = nil,
-                     drag: Bool? = nil, confirm: Bool? = nil) async {
-        await accountOperation("accounts.antigravity", params: LoginParams(
-            label: label, confirm: confirm, enabled: enabled, reset_id: resetID, hour: hour, auto: auto, account: account, drag: drag,
-            antigravity_action: action, ids: ids, rule: rule))
-    }
-
-    // Safe network switching. The password, when there is one, goes to the service once and never comes back.
-    func network(_ action: String, phone: String? = nil, ssid: String? = nil, password: String? = nil) async {
-        await accountOperation("accounts.network", params: LoginParams(network_action: action, phone: phone, ssid: ssid, password: password))
-    }
-
     // Reads who the CLIs' default sign-ins belong to, for 「导入」 to show and name the account after.
     func readClientSignIns() async { await passive("accounts.clients", LoginParams()) }
 
@@ -322,18 +300,6 @@ final class ServiceController: ObservableObject {
         }).value, !Task.isCancelled {
             if let next = result.directory { directory = next }
         }
-    }
-
-    // External account sources: pairing, syncing, letting go, and what this Mac may do with each row (contract 2.6).
-    func external(_ action: String, id: String? = nil, mode: String? = nil, enrollment: String? = nil, confirm: Bool? = nil,
-                  switchBack: Bool? = nil) async {
-        await accountOperation("accounts.external", params: LoginParams(
-            id: id, confirm: confirm, external_action: action, enrollment: enrollment, mode: mode, switch_back: switchBack))
-    }
-
-    // The authentication centre: pairing, and moving an account's renewal to it or back (id is the account's own).
-    func cloudAction(_ action: String, id: String? = nil, endpoint: String? = nil, label: String? = nil, confirm: Bool? = nil) async {
-        await accountOperation("accounts.cloud", params: LoginParams(id: id, label: label, confirm: confirm, cloud_action: action, endpoint: endpoint))
     }
 
     func checkQuota(id: String? = nil) async {
