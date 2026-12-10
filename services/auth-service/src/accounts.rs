@@ -1442,9 +1442,7 @@ impl Accounts {
         }
         let native = self.native(&target.provider)?;
         // Held from the read of the current login until the new one is written and read back.
-        let locks = (target.provider == "claude")
-            .then(|| crate::claude::SwitchLocks::acquire(&native))
-            .transpose()?;
+        let locks = native.switch_locks()?;
         let guard = || locks.as_ref().map_or(Ok(()), |l| l.check());
         let old = native.login_or_projection(&self.platform)?;
         let next = Bundle::decode(self.platform.vault_read(&target.id)?)?;
@@ -1643,9 +1641,7 @@ impl Accounts {
             cancel: Arc::new(AtomicBool::new(false)),
             handle: std::thread::spawn(move || {
                 JobResult::Switch((|| {
-                    let locks = (native.provider == "claude")
-                        .then(|| crate::claude::SwitchLocks::acquire(&native))
-                        .transpose()?;
+                    let locks = native.switch_locks()?;
                     let found = native.recover_switch(&platform, &candidates, &|bundle| {
                         crate::maintenance::claude_owner(transport, bundle)
                     })?;

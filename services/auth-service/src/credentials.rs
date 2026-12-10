@@ -279,6 +279,12 @@ impl NativeStore {
             settings: Some(directory_path.join("settings.json")),
         })
     }
+    /// The official locks a switch of this store holds: Claude's; a Codex store has none.
+    pub fn switch_locks(&self) -> Result<Option<crate::claude::SwitchLocks>> {
+        (self.provider == "claude")
+            .then(|| crate::claude::SwitchLocks::acquire(self))
+            .transpose()
+    }
     fn file(&self) -> PathBuf {
         self.directory.join(if self.provider == "codex" {
             "auth.json"
@@ -417,9 +423,7 @@ impl NativeStore {
         }
         crate::platform::private_dir(&self.directory)?;
         // The same official locks a Claude switch takes: refresh, storage and config.
-        let locks = (self.provider == "claude")
-            .then(|| crate::claude::SwitchLocks::acquire(self))
-            .transpose()?;
+        let locks = self.switch_locks()?;
         let guard = || locks.as_ref().map_or(Ok(()), |l| l.check());
         let _write = native_write();
         guard()?;
@@ -492,9 +496,7 @@ impl NativeStore {
             return Err("云端凭据类型或有效期无效");
         }
         // The same official locks a Claude switch takes: refresh, storage and config.
-        let locks = (self.provider == "claude")
-            .then(|| crate::claude::SwitchLocks::acquire(self))
-            .transpose()?;
+        let locks = self.switch_locks()?;
         let guard = || locks.as_ref().map_or(Ok(()), |l| l.check());
         let _write = native_write();
         guard()?;
