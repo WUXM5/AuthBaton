@@ -279,12 +279,6 @@ struct CodexStrategyConfig: Decodable, Equatable, Sendable {
         var participate: Bool
         var below: Int = 2
     }
-    func rank(of id: String) -> Int { accounts.firstIndex { $0.id == id }! + 1 }
-    mutating func move(id: String, by offset: Int) {
-        let index = rank(of: id) - 1
-        let destination = index + offset
-        if accounts.indices.contains(destination) { accounts.swapAt(index, destination) }
-    }
     var input: CodexStrategyInput {
         CodexStrategyInput(enabled: enabled,
             accounts: accounts.map { .init(id: $0.id, order: $0.order, participate: $0.participate, below: $0.below) })
