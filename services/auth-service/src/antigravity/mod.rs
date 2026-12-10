@@ -68,6 +68,7 @@ const WARM_POLL: Duration = if cfg!(test) {
 const WARM_PROMPT: &str = "Reply with the single word: ready";
 const AGY: &str = "agy 正在运行：它会把旧登录写回去。先退出 agy 再换号";
 const AGY_LEAVE: &str = "agy 正在运行：它会把旧登录写回去。先退出 agy，再让桌面离开这个账号";
+const AGY_SIGN_IN: &str = "agy 正在运行：它会把旧登录写回去。先退出 agy，再重新登录这个账号";
 const EXTERNAL_ONLY_RESET: &str = "这个外部账号只能用重置卡；要换上，先把它改成「可换上本机」";
 const RECORDS_SHOWN: usize = 20;
 
@@ -2080,6 +2081,23 @@ fn sign_in_new(shared: &Shared, now: u64) -> Result<(String, String)> {
         Some(email) => email,
         None => email_of(system, &at)?,
     };
+    // The desktop signed in with this account takes the new sign-in too: the copy it holds is kept
+    // into the account at the next switch or start, over this one. Never while agy runs.
+    let _signing = shared.signing.lock().unwrap();
+    let held = system
+        .read_login()?
+        .and_then(|raw| login::decode(&raw).ok())
+        .and_then(|held| login::email(&held))
+        .is_some_and(|held| held == email);
+    if held {
+        if system.agy_running() {
+            return Err(AGY_SIGN_IN);
+        }
+        system.write_login(login::encode(&saved)?.as_bytes())?;
+        if let Some(at) = system.desktop() {
+            let _ = system.call(&at, "HasAuthToken", &json!({}), SHORT);
+        }
+    }
     let (id, new) = upsert(shared, &email, &saved, now)?;
     let message = if new {
         format!("已添加 {email}")

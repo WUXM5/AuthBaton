@@ -82,6 +82,10 @@ fn work(shared: &Shared, link: &Link, now: u64) -> Work {
     let state = shared.state.lock().unwrap();
     let live = shared.live.lock().unwrap();
     let lent = |key: &str| link.entries.iter().find(|e| e.lent && e.key() == key);
+    let signed = match live.look.as_ref().map(|l| &l.signed) {
+        Some(super::Signed::Known(id)) => Some(id.as_str()),
+        _ => None,
+    };
     let mut work = Work::default();
     for account in &state.accounts {
         let Some(x) = &account.external else {
@@ -93,8 +97,7 @@ fn work(shared: &Shared, link: &Link, now: u64) -> Work {
                 if entry.mode != x.mode {
                     work.modes.push((account.id.clone(), entry.mode.clone()));
                 }
-                let held = matches!(live.look.as_ref().map(|l| &l.signed), Some(super::Signed::Known(id)) if *id == account.id);
-                if held && entry.mode != "switch" {
+                if signed == Some(account.id.as_str()) && entry.mode != "switch" {
                     work.off = Some(account.id.clone());
                 }
             }
@@ -109,11 +112,15 @@ fn work(shared: &Shared, link: &Link, now: u64) -> Work {
             continue;
         };
         let key = entry.key();
-        let held = state
+        let here = state
             .accounts
             .iter()
-            .find_map(|a| a.external.as_ref().filter(|x| x.key() == key));
-        if held.is_some_and(|x| x.version >= version) || merged(&state, entry) {
+            .find_map(|a| Some((a, a.external.as_ref().filter(|x| x.key() == key)?)));
+        // The desktop's copy of the account it holds is kept into the account at the next switch,
+        // over a newer sign-in: that one is taken once the desktop moved on, as the cloud's is.
+        if here.is_some_and(|(a, x)| x.version >= version || signed == Some(a.id.as_str()))
+            || merged(&state, entry)
+        {
             continue;
         }
         if live

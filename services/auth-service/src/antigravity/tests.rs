@@ -373,6 +373,11 @@ impl Lab {
     fn snapshot(&self, now: u64) -> Value {
         self.runtime.snapshot(now)
     }
+    /// The service starts again over the same files and the same Antigravity.
+    fn restart(&mut self) {
+        self.runtime.stop();
+        self.runtime = Runtime::with(&self.root, Box::new(FakeSystem(self.fake.clone())));
+    }
     fn id(&self, email: &str) -> String {
         self.snapshot(NOW)["accounts"]
             .as_array()
@@ -609,6 +614,64 @@ fn an_account_google_refuses_needs_signing_in_again_and_cannot_be_switched_to() 
         .unwrap()
         .clone();
     assert_eq!(row["needs_login"], false);
+}
+
+#[test]
+fn signing_in_again_as_the_desktop_s_account_gives_the_desktop_the_new_sign_in() {
+    let mut lab = Lab::new();
+    let (nova, orbit) = lab.two_accounts();
+    let in_keychain = |lab: &Lab| {
+        let raw = lab.fake.keychain.lock().unwrap().clone()?;
+        let held = login::decode(&raw).ok()?;
+        login::refresh_token(&held).map(str::to_string)
+    };
+    // The desktop is signed in with nova ("1//nova"); the person signs nova in again. While agy
+    // runs the desktop's copy cannot be replaced, so the new sign-in is not taken either.
+    *lab.fake.login_as.lock().unwrap() = Some(credential("nova@example.com", "1//nova-2"));
+    lab.fake.agy.store(true, Ordering::Release);
+    lab.command("login", None, false).unwrap();
+    lab.settle(NOW + 1);
+    let snapshot = lab.snapshot(NOW + 1);
+    assert_eq!(snapshot["operation"]["ok"], false);
+    assert_eq!(snapshot["operation"]["message"], AGY_SIGN_IN);
+    assert_eq!(refresh_in_vault(&lab, &nova).as_deref(), Some("1//nova"));
+    assert_eq!(in_keychain(&lab).as_deref(), Some("1//nova"));
+    lab.fake.agy.store(false, Ordering::Release);
+    let told = lab.fake.methods(Some(DESKTOP), "HasAuthToken").len();
+    lab.command("login", None, false).unwrap();
+    lab.settle(NOW + 2);
+    assert_eq!(lab.snapshot(NOW + 2)["operation"]["ok"], true);
+    assert_eq!(refresh_in_vault(&lab, &nova).as_deref(), Some("1//nova-2"));
+    assert_eq!(in_keychain(&lab).as_deref(), Some("1//nova-2"));
+    assert_eq!(
+        lab.fake.methods(Some(DESKTOP), "HasAuthToken").len(),
+        told + 1,
+        "the desktop is told"
+    );
+    // Nothing puts the old sign-in back: a start, 换上 the same account, a switch away.
+    lab.restart();
+    lab.settle(NOW + 3);
+    assert_eq!(refresh_in_vault(&lab, &nova).as_deref(), Some("1//nova-2"));
+    lab.command("switch", Some(&nova), true).unwrap();
+    lab.settle(NOW + 4);
+    assert_eq!(refresh_in_vault(&lab, &nova).as_deref(), Some("1//nova-2"));
+    lab.command("switch", Some(&orbit), true).unwrap();
+    lab.settle(NOW + 5);
+    assert_eq!(refresh_in_vault(&lab, &nova).as_deref(), Some("1//nova-2"));
+    assert_eq!(in_keychain(&lab).as_deref(), Some("1//orbit"));
+    // A sign-in for an account the desktop does not hold goes to the Vault alone, as does any
+    // while the desktop is signed out.
+    *lab.fake.login_as.lock().unwrap() = Some(credential("nova@example.com", "1//nova-3"));
+    lab.command("login", None, false).unwrap();
+    lab.settle(NOW + 6);
+    assert_eq!(refresh_in_vault(&lab, &nova).as_deref(), Some("1//nova-3"));
+    assert_eq!(in_keychain(&lab).as_deref(), Some("1//orbit"));
+    *lab.fake.keychain.lock().unwrap() = None;
+    *lab.fake.login_as.lock().unwrap() = Some(credential("orbit@example.com", "1//orbit-2"));
+    lab.command("login", None, false).unwrap();
+    lab.settle(NOW + 7);
+    assert_eq!(refresh_in_vault(&lab, &orbit).as_deref(), Some("1//orbit-2"));
+    assert_eq!(in_keychain(&lab), None);
 }
 
 #[test]
@@ -1598,6 +1661,51 @@ fn switching_down_to_cards_takes_the_desktop_off_and_out_of_the_relay() {
         Some("1//vega"),
         "kept for its cards"
     );
+}
+
+#[test]
+fn a_newer_sign_in_at_the_source_waits_while_the_desktop_holds_the_account() {
+    let mut lab = Lab::new();
+    let (_, orbit) = lab.two_accounts();
+    let shelf = source();
+    shelf.lock().unwrap().logins.insert(
+        "r1".into(),
+        ("vega@example.com".into(), 1, "1//vega".into()),
+    );
+    lab.set_quota(
+        "vega@example.com",
+        quota(0.5, Some("2026-12-07T16:00:00Z"), 0.5, json!([])),
+    );
+    lend(
+        &lab,
+        &shelf,
+        vec![entry("r1", "vega@example.com", "switch", 1)],
+    );
+    lab.settle(NOW);
+    let vega = lab.id("vega@example.com");
+    lab.command("switch", Some(&vega), true).unwrap();
+    lab.settle(NOW + 20);
+    assert_eq!(lab.fake.signed_in().as_deref(), Some("vega@example.com"));
+    // The source signs vega in again. The desktop holds the copy from before: taken now, the new
+    // one would be replaced by that copy at the next switch.
+    shelf.lock().unwrap().logins.insert(
+        "r1".into(),
+        ("vega@example.com".into(), 2, "1//vega-2".into()),
+    );
+    lend(
+        &lab,
+        &shelf,
+        vec![entry("r1", "vega@example.com", "switch", 2)],
+    );
+    lab.settle(NOW + 40);
+    assert_eq!(shelf.lock().unwrap().asked.len(), 1, "not asked for yet");
+    assert_eq!(refresh_in_vault(&lab, &vega).as_deref(), Some("1//vega"));
+    // Once the desktop moved on it is taken, and stays.
+    lab.command("switch", Some(&orbit), true).unwrap();
+    lab.settle(NOW + 60);
+    lab.settle(NOW + 80);
+    assert_eq!(shelf.lock().unwrap().asked.len(), 2);
+    assert_eq!(refresh_in_vault(&lab, &vega).as_deref(), Some("1//vega-2"));
 }
 
 #[test]
