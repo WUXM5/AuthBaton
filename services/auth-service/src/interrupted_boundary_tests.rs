@@ -279,6 +279,50 @@ fn a_login_that_never_starts_leaves_no_attempt_behind() {
     );
 }
 
+#[test]
+fn signing_in_again_clears_the_login_staged_before() {
+    let fixture = Fixture::new();
+    let mut manager = fixture.manager();
+    let a = claude("a", "SYNTHETIC_A_REFRESH");
+    fixture.platform.vault_write("a", &a.encoded()).unwrap();
+    let mut entry = account("a", &a, false);
+    entry.pending_profile = Some("relogin-a".into());
+    manager.db.accounts.push(entry);
+    // An earlier attempt left a complete login waiting to be saved.
+    let staged = manager.staging("claude", "relogin-a").unwrap();
+    let fresh = claude("a", "SYNTHETIC_A_FRESH_LOGIN");
+    write_json(
+        &staged.directory.join(".credentials.json"),
+        &json!({"claudeAiOauth":fresh.credential}),
+    )
+    .unwrap();
+    write_json(&staged.config, &json!({"oauthAccount":fresh.identity})).unwrap();
+    let mut login = LoginManager::new();
+    // An attempt that never starts leaves it to be saved still.
+    manager.sources.claude_bin = Some(fixture.root.clone());
+    assert!(
+        manager
+            .begin_login("claude", "", Some("a"), &mut login)
+            .is_err()
+    );
+    assert_eq!(
+        manager.db.accounts[0].pending_profile.as_deref(),
+        Some("relogin-a")
+    );
+    assert!(manager.staged_login("a").unwrap() == Some(fresh));
+    // One that starts replaces it, and nothing else would clear its staging.
+    let binary = fixture.root.join("fake-claude");
+    fs::write(&binary, b"#!/bin/sh\nsleep 30\n").unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    manager.sources.claude_bin = Some(binary);
+    manager
+        .begin_login("claude", "", Some("a"), &mut login)
+        .unwrap();
+    let current = manager.db.accounts[0].pending_profile.clone().unwrap();
+    assert!(fixture.root.join("profiles").join(current).exists());
+    assert!(!fixture.root.join("profiles/relogin-a").exists());
+}
+
 fn ended_login(manager: &mut Accounts, id: &str, phase: &str) -> LoginManager {
     manager.pending_login = Some(id.into());
     let mut login = LoginManager::new();

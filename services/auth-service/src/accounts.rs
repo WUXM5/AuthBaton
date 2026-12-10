@@ -945,7 +945,19 @@ impl Accounts {
             return Err(message);
         }
         self.pending_login = Some(id);
+        // The login staged before gives way to this one, and nothing else names its staging now.
+        if let Some(previous) = previous
+            && let Err(message) = self.clear_staging(provider, &previous)
+        {
+            self.notice = Some(message.into());
+        }
         Ok(())
+    }
+    /// Clears what a login attempt left in its staging: the credential, then the directory.
+    fn clear_staging(&self, provider: &str, profile: &str) -> Result<()> {
+        let staging = self.staging(provider, profile)?;
+        staging.remove_staging(&self.platform)?;
+        remove_owned_profile(&staging.directory)
     }
     /// Ends a login attempt that left nothing to save: its staging goes, and an account that
     /// never received an identity goes with it, so no account is left waiting on the attempt.
@@ -958,9 +970,7 @@ impl Accounts {
             .ok_or("账号不存在")?;
         let account = self.db.accounts[index].clone();
         if let Some(profile) = &account.pending_profile {
-            let staging = self.staging(&account.provider, profile)?;
-            staging.remove_staging(&self.platform)?;
-            remove_owned_profile(&staging.directory)?;
+            self.clear_staging(&account.provider, profile)?;
         }
         if account.metadata.is_none() {
             self.db.accounts.remove(index);
@@ -1266,9 +1276,7 @@ impl Accounts {
         // Keep the durable account ID until all owned secrets are gone. Missing Vault items
         // are already a successful delete, so a partial removal can be retried after restart.
         if let Some(profile) = &account.pending_profile {
-            let staging = self.staging(&account.provider, profile)?;
-            staging.remove_staging(&self.platform)?;
-            remove_owned_profile(&staging.directory)?;
+            self.clear_staging(&account.provider, profile)?;
         }
         if account.provider == "codex" {
             remove_owned_profile(&self.root.join("profiles").join(format!("check-{id}")))?;
