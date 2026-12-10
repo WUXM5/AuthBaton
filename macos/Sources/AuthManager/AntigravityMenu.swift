@@ -102,9 +102,7 @@ struct AgMenuSwitchList: View {
             : "桌面没开：登录先写好，下次打开桌面就用这个号。"
         return VStack(alignment: .leading, spacing: 7) {
             Text(text).font(.system(size: 11)).foregroundStyle(blocked ? Palette.attentionInk : Palette.ink2).fixedSize(horizontal: false, vertical: true)
-            if let error = service.accountError {
-                Text(error).font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)
-            }
+            ErrorNote(text: service.accountError)
             if let operation, let message = operation.running ? "正在换号…" : operation.message {
                 HStack(alignment: .top, spacing: 5) {
                     if operation.running { ProgressView().controlSize(.mini) }

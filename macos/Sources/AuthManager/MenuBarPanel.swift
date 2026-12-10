@@ -256,9 +256,7 @@ struct MenuBarPanel: View {
         let current = attempt(account, directory)
         return VStack(alignment: .leading, spacing: 7) {
             Text(text).font(.system(size: 11)).foregroundStyle(blocked ? Palette.attentionInk : Palette.ink2).fixedSize(horizontal: false, vertical: true)
-            if let error = service.accountError {
-                Text(error).font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)
-            }
+            ErrorNote(text: service.accountError)
             if let current {
                 HStack(alignment: .top, spacing: 5) {
                     if current.pending { ProgressView().controlSize(.mini) }

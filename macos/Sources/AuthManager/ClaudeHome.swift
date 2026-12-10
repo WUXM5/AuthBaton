@@ -1215,9 +1215,7 @@ struct TokenQuotaSheet: View {
                 CheckItem(kind: .info, text: "只查额度：不续期、不用重置卡、不发模型请求，也不改 Claude 的任何文件")
                 CheckItem(kind: .info, text: "已经补登过的账号照旧用自己的登录；随时可以在 Claude 页底部关掉")
             }
-            if let error = service.accountError {
-                Text(error).font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)
-            }
+            ErrorNote(text: service.accountError)
         } actions: {
             Button("取消", action: close).keyboardShortcut(.cancelAction).buttonStyle(.pill(.secondary, height: 27))
             Button(working ? "正在打开…" : "打开") {
@@ -1267,9 +1265,7 @@ struct CodeRelaySheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .loopPanel(radius: 12)
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.ring, lineWidth: 1))
-            if let error = service.accountError {
-                Text(error).font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)
-            }
+            ErrorNote(text: service.accountError)
             HStack(spacing: 9) {
                 Spacer(minLength: 0)
                 Button("暂不开启", action: close).keyboardShortcut(.cancelAction).buttonStyle(.pill(.secondary, height: 27))
@@ -1312,9 +1308,7 @@ struct CodeRelayUninstallSheet: View {
                 CheckItem(kind: .info, text: "managed-settings.json 里你自己的其他设置会原样保留；若没有其他设置，文件会被一并清理，Claude 桌面的托管配置提示也会消失")
                 CheckItem(kind: .info, text: "卸载后 Claude 桌面立即恢复默认直连，不影响已有的聊天记录和账号登录")
             }
-            if let error = service.accountError {
-                Text(error).font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)
-            }
+            ErrorNote(text: service.accountError)
         } actions: {
             Button("取消", action: close).keyboardShortcut(.cancelAction).buttonStyle(.pill(.secondary, height: 27))
             Button(working ? "正在卸载…" : "授权并卸载") {
@@ -1595,9 +1589,7 @@ struct ClaudeSwitchSheet: View {
                     Banner(glyph: .relay, text: "你已开启 Code 无感换号：若与桌面在同一 Team，只换 Claude Code 即可让桌面 Code 对话立即切换，无需重启桌面。")
                 }
             }
-            if let error = service.accountError {
-                Text(error).font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)
-            }
+            ErrorNote(text: service.accountError)
         } actions: {
             Button("取消", action: close).keyboardShortcut(.cancelAction).buttonStyle(.pill(.secondary, height: 27))
             Button(working ? "正在换…" : moves.desk ? "换上" : "立即换上") { go() }
