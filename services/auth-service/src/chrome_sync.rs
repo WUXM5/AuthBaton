@@ -39,6 +39,7 @@ const VERSION_FILE: &str = ".authbaton-version";
 const VAULT_SERVICE: &str = "io.github.wuxm5.authbaton.vault";
 const MAX_NATIVE_MESSAGE_BYTES: usize = 1024 * 1024;
 const SWITCH_TIMEOUT_SECS: u64 = 35;
+const BUSY: &str = "Chrome 扩展还在处理上一次操作，请稍后重试";
 
 const EMBED_MANIFEST_JSON: &str = include_str!("../../../integrations/chrome-sync/manifest.json");
 const EMBED_BACKGROUND_JS: &str = include_str!("../../../integrations/chrome-sync/background.js");
@@ -120,6 +121,16 @@ struct SharedState {
     last_error: Option<String>,
     last_notice: Option<String>,
     meta: MetaStore,
+}
+
+impl SharedState {
+    /// A result ends the request it answers. One that answers another, the popup's own or one that
+    /// timed out, says nothing about the request in flight.
+    fn awaits_another(&self, result: &Value) -> bool {
+        self.pending_request_id
+            .as_deref()
+            .is_some_and(|id| result["request_id"] != id)
+    }
 }
 
 struct Context {
@@ -288,6 +299,9 @@ impl Runtime {
         let req_id = next_id(ctx);
         {
             let mut st = ctx.state.lock().unwrap();
+            if st.busy {
+                return Err(BUSY);
+            }
             st.busy = true;
             st.busy_since = Some(now_secs());
             st.pending_request_id = Some(req_id.clone());
@@ -385,6 +399,10 @@ impl Runtime {
             let mut st = ctx.state.lock().unwrap();
             if !st.connected {
                 return Err("还没连上 Chrome 扩展；请先在 Chrome 加载并启用 AuthBaton Chrome Sync");
+            }
+            // The extension starts on each message as it comes: two would change cookies at once.
+            if st.busy {
+                return Err(BUSY);
             }
             st.busy = true;
             st.busy_since = Some(now_secs());
@@ -781,6 +799,7 @@ fn handle_connection(conn_id: u64, stream: UnixStream, ctx: Arc<Context>) {
         st.connected = false;
         st.busy = false;
         st.busy_since = None;
+        st.pending_request_id = None;
     }
 }
 
@@ -886,6 +905,9 @@ fn process_inbound(ctx: &Arc<Context>, msg: &Value) {
                 .map(str::to_string);
 
             let mut st = ctx.state.lock().unwrap();
+            if st.awaits_another(msg) {
+                return;
+            }
             st.busy = false;
             st.busy_since = None;
             st.pending_request_id = None;
@@ -927,6 +949,9 @@ fn process_inbound(ctx: &Arc<Context>, msg: &Value) {
                 .and_then(Value::as_str)
                 .map(str::to_string);
             let mut st = ctx.state.lock().unwrap();
+            if st.awaits_another(msg) {
+                return;
+            }
             st.busy = false;
             st.busy_since = None;
             st.pending_request_id = None;
@@ -1659,6 +1684,102 @@ else:
                 .len(),
             0
         );
+
+        rt.stop();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn one_cookie_change_at_a_time_and_only_its_own_result_ends_it() {
+        let tmp = PathBuf::from(format!("/tmp/am-cs-c-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let root = tmp.join("root");
+        let home = tmp.join("home");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let platform = make_fixture_platform(&tmp);
+
+        let mut rt = Runtime::start_with_paths(
+            &root,
+            &home,
+            PathBuf::from("/Applications/AuthManager.app/Contents/MacOS/auth-service"),
+            platform.clone(),
+        );
+        rt.install().unwrap();
+        let mut client = UnixStream::connect(root.join("chrome-sync.sock")).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        let until = |rt: &Runtime, done: &dyn Fn(&Value) -> bool| {
+            for _ in 0..80 {
+                if done(&rt.snapshot(true, None)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            panic!("never seen: {}", rt.snapshot(true, None));
+        };
+
+        let acct_a = "aaaaaaaa-1111-4111-8111-111111111111";
+        let acct_b = "bbbbbbbb-2222-4222-8222-222222222222";
+        for (uuid, email) in [(acct_a, "nova@example.test"), (acct_b, "orbit@example.test")] {
+            writeln!(
+                client,
+                "{}",
+                json!({"type": "save_snapshot", "account_uuid": uuid, "email": email, "orgs": [],
+                    "cookies": [{"name": "sessionKey", "value": "sk-ant-sid02-SYNTHETIC", "domain": ".claude.ai"}]})
+            )
+            .unwrap();
+        }
+        until(&rt, &|s| s["saved_accounts"].as_array().is_some_and(|a| a.len() == 2));
+
+        rt.sync_to_account(acct_b, None).unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let switch: Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(switch["type"], "switch_account");
+        // While the extension changes cookies nothing else is sent to it.
+        assert_eq!(rt.sync_to_account(acct_a, None), Err(BUSY));
+        assert_eq!(rt.clear_for_login(), Err(BUSY));
+        // What the popup did, and the answer to a request that timed out, do not end this one.
+        for stray in [
+            json!({"type": "clear_result", "request_id": "popup", "ok": true}),
+            json!({"type": "switch_result", "request_id": "cs-0-0", "ok": true, "account_uuid": acct_a}),
+            json!({"type": "oauth_event", "event": "clicked_authorize"}),
+        ] {
+            writeln!(client, "{stray}").unwrap();
+        }
+        until(&rt, &|s| s["message"].as_str().is_some_and(|m| m.contains("Authorize")));
+        let snap = rt.snapshot(true, None);
+        assert_eq!((&snap["state"], &snap["chrome_email"]), (&json!("syncing"), &json!(null)));
+        writeln!(
+            client,
+            "{}",
+            json!({"type": "switch_result", "request_id": switch["request_id"], "ok": true,
+                "account_uuid": acct_b, "email": "orbit@example.test"})
+        )
+        .unwrap();
+        until(&rt, &|s| s["busy"] == false);
+        assert_eq!(rt.snapshot(true, None)["chrome_email"], "orbit@example.test");
+        // A request is over when its connection is. With none waiting, a result is what Chrome
+        // did: the popup cleared it.
+        rt.sync_to_account(acct_a, None).unwrap();
+        drop((client, reader));
+        until(&rt, &|s| s["connected"] == false);
+        let mut client = UnixStream::connect(root.join("chrome-sync.sock")).unwrap();
+        until(&rt, &|s| s["connected"] == true);
+        writeln!(
+            client,
+            "{}",
+            json!({"type": "clear_result", "request_id": "popup", "ok": true})
+        )
+        .unwrap();
+        until(&rt, &|s| s["chrome_email"].is_null());
 
         rt.stop();
         let _ = fs::remove_dir_all(&tmp);
