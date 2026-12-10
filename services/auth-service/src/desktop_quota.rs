@@ -418,21 +418,12 @@ impl Quota {
 }
 
 impl Quota {
-    fn reap_job(&mut self) {
+    pub fn join_finished(&mut self) {
         if self.job.as_ref().is_some_and(JoinHandle::is_finished)
             && let Some(handle) = self.job.take()
         {
             let _ = handle.join();
         }
-    }
-}
-
-// The first reap is a no-op so snapshot can call it on &self. Finished work is joined from tick,
-// which has &mut. The worker writes its result before exiting, so a snapshot taken after tick
-// sees it. A snapshot taken while the worker is still in HTTP shows "checking".
-impl Quota {
-    pub fn join_finished(&mut self) {
-        self.reap_job();
     }
 
     #[cfg(test)]
