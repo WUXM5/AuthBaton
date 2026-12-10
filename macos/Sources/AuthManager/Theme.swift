@@ -79,16 +79,8 @@ enum Tone {
 extension View {
     // Hero cards are raised; everything else sits flat with a hairline.
     // The shadow belongs to the card's shape; on the whole view SwiftUI would give every child its own.
-    func loopCard(radius: CGFloat = 15, raised: Bool = false) -> some View {
-        self.background {
-            RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Palette.card)
-                .shadow(color: .black.opacity(raised ? 0.06 : 0), radius: raised ? 12 : 0, y: raised ? 9 : 0)
-        }
-        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Palette.ring, lineWidth: 1))
-    }
-
     // 在用 with a wing on its right: square on that side, and when joined its shadow is the pair's (joinedShadow).
-    func loopCard(radius: CGFloat, joined: Bool, raised: Bool) -> some View {
+    func loopCard(radius: CGFloat = 15, joined: Bool = false, raised: Bool = false) -> some View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: radius, bottomLeadingRadius: radius, bottomTrailingRadius: joined ? 0 : radius,
                                            topTrailingRadius: joined ? 0 : radius, style: .continuous)
         return self.background {
