@@ -314,6 +314,29 @@ enum Stub {
         logins.clearLogin()
         precondition(logins.login == nil && logins.loginTarget == nil)
 
+        // Reading the CLIs' sign-ins and keeping the network watch alive are not account operations: they go out
+        // while one runs, a failure of theirs reports nothing, and neither is sent before the service answers.
+        let passive = ServiceController()
+        IPCClient.fixture.configure()
+        await passive.readClientSignIns()
+        await passive.watchNetwork()
+        precondition(IPCClient.fixture.count("accounts.clients:all") == 0 && IPCClient.fixture.count("accounts.network:all") == 0,
+                     "asked a service that has not answered yet")
+        await passive.refresh()
+        IPCClient.fixture.configure(failures: ["accounts.clients:all", "accounts.network:all"], hold: true)
+        let operation = Task { await passive.accountOperation("accounts.update", params: LoginParams(id: first)) }
+        await waitForCall("accounts.update:\(first)")
+        let reading = Task { await passive.readClientSignIns() }
+        let watching = Task { await passive.watchNetwork() }
+        await waitForCall("accounts.clients:all")
+        await waitForCall("accounts.network:all")
+        IPCClient.fixture.release()
+        await operation.value
+        await reading.value
+        await watching.value
+        precondition(passive.accountError == nil && passive.directoryError == nil && passive.isConnected && passive.directory != nil,
+                     "a passive request reported its failure")
+
         // Chrome sync waiting for the person can last for days: it is not an operation in flight, and is polled
         // closely only while its sheet is open. One that is working is, as before.
         let polling = ServiceController()
