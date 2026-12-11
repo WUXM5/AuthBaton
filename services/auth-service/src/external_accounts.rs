@@ -1115,6 +1115,36 @@ impl Accounts {
             self.notice = Some(message.into());
         }
     }
+    /// The external row whose access a provider's native store holds, while its source lends it.
+    pub(super) fn external_native(&self, provider: &str) -> Option<String> {
+        self.external
+            .config
+            .selected
+            .get(provider)
+            .filter(|id| {
+                self.db.accounts.iter().any(|a| a.id == **id && a.native)
+                    && self.external_usable(id).is_ok()
+            })
+            .cloned()
+    }
+    /// Leases the access of the external row in use again and writes it over the one in the native
+    /// store. False when the row's source, or its entry there, is gone.
+    pub(super) fn start_external_native(&mut self, provider: &str, id: &str) -> bool {
+        let (Ok(native), Some((source, Some(entry)))) = (
+            self.native(provider),
+            self.external_entry(id)
+                .map(|(s, e)| (s.clone(), e.cloned())),
+        ) else {
+            return false;
+        };
+        let (platform, id) = (self.platform.clone(), id.to_string());
+        self.external.start(
+            &format!("native:{provider}"),
+            &source.id.clone(),
+            move || external::native_sync(&platform, &source, &entry, &native, &id),
+        );
+        true
+    }
     /// Background work for external sources: one routine request at a time, beside anything a
     /// person starts.
     pub(super) fn external_tick(&mut self) {
@@ -1196,17 +1226,7 @@ impl Accounts {
             self.external
                 .tried
                 .insert(format!("native:{provider}"), time);
-            if let (Ok(native), Some((source, Some(entry)))) = (
-                self.native(&provider),
-                self.external_entry(&id)
-                    .map(|(s, e)| (s.clone(), e.cloned())),
-            ) {
-                let platform = self.platform.clone();
-                self.external.start(
-                    &format!("native:{provider}"),
-                    &source.id.clone(),
-                    move || external::native_sync(&platform, &source, &entry, &native, &id),
-                );
+            if self.start_external_native(&provider, &id) {
                 return;
             }
         }

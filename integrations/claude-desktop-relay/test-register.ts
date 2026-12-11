@@ -119,3 +119,92 @@ test('nothing changes outside the Code tab', async () => {
   await hook!($, { url: 'https://api.anthropic.com/v1/messages', init: { method: 'POST', headers: { authorization: 'Bearer desk' }, body: '{}' } }, next)
   assert.deepEqual(seen, ['Bearer desk'])
 })
+
+// A terminal session: its own request goes out untouched, to an API that answers with `statuses`
+// in turn. AuthBaton's socket answers once `answer` is called.
+function terminal(entry: string | undefined, statuses: number[], reachable = true) {
+  let hook: Hook | undefined
+  register(((name: string, fn: Hook) => {
+    if (name === 'http.fetch') hook = fn
+  }) as never)
+  const order: string[] = []
+  const socket: { url: string; socketPath: string; body: unknown }[] = []
+  const api: { authorization: string; body: string }[] = []
+  const replies: unknown[] = []
+  let answer: () => void = () => {}
+  const env: Record<string, string | undefined> = { CLAUDE_CODE_ENTRYPOINT: entry, HOME: '/Users/someone' }
+  const $ = {
+    env: { get: async (key: string) => env[key] },
+    http: {
+      fetch: async (url: string, init: { socketPath: string; body: string }) => {
+        order.push('told')
+        socket.push({ url, socketPath: init.socketPath, body: JSON.parse(init.body) })
+        if (!reachable) throw new Error('connect ENOENT')
+        await new Promise<void>(resolve => { answer = resolve })
+        order.push('answered')
+        return { ok: true, status: 200, text: '{"settled":true}' }
+      },
+    },
+  }
+  const next = Object.assign(
+    async (e: { init: { headers: Record<string, string>; body: string } }) => {
+      order.push('sent')
+      api.push({ authorization: e.init.headers.authorization, body: e.init.body })
+      const reply = { value: { status: statuses.shift() ?? 200, headers: {} } }
+      replies.push(reply)
+      return reply
+    },
+    { origin: { plugin: 'engine' } },
+  )
+  const body = JSON.stringify({ model: 'claude-x', metadata: { user_id: UID(A) } })
+  const send = () =>
+    hook!($, { url: 'https://api.anthropic.com/v1/messages?beta=true', init: { method: 'POST', headers: { authorization: 'Bearer own' }, body } }, next)
+  return { send, order, socket, api, replies, body, answer: () => answer() }
+}
+const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+
+for (const entry of ['cli', 'sdk-cli']) {
+  test(`a 401 in a terminal session (${entry}) goes back only once AuthBaton has answered`, async () => {
+    const t = terminal(entry, [401])
+    let back: Awaited<ReturnType<Hook>> | undefined
+    const pending = t.send().then(res => { back = res })
+    await settle()
+    assert.deepEqual(t.order, ['sent', 'told'])
+    assert.equal(back, undefined, 'handed back before AuthBaton answered')
+    t.answer()
+    await pending
+    // The very response the API gave, and the request as Claude Code wrote it.
+    assert.equal(back, t.replies[0])
+    assert.equal(back?.value?.status, 401)
+    assert.deepEqual(t.api, [{ authorization: 'Bearer own', body: t.body }])
+    // AuthBaton is told which kind of session, and nothing of the request.
+    assert.deepEqual(t.socket, [{
+      url: 'http://authbaton/v1/refused',
+      socketPath: '/Users/someone/Library/Application Support/AuthManager/claude-desktop-relay.sock',
+      body: { entry },
+    }])
+  })
+}
+
+test('a terminal request that is served tells AuthBaton nothing', async () => {
+  const t = terminal('cli', [200])
+  const res = await t.send()
+  assert.equal(res.value?.status, 200)
+  assert.deepEqual(t.order, ['sent'])
+})
+
+test('with AuthBaton not running a terminal 401 goes back at once', async () => {
+  const t = terminal('cli', [401], false)
+  const res = await t.send()
+  assert.equal(res, t.replies[0])
+  assert.deepEqual(t.order, ['sent', 'told'])
+})
+
+test('a 401 in any other kind of session is not held', async () => {
+  for (const entry of ['sdk-ts', 'claude-vscode', undefined]) {
+    const t = terminal(entry, [401])
+    const res = await t.send()
+    assert.equal(res.value?.status, 401)
+    assert.deepEqual(t.order, ['sent'])
+  }
+})

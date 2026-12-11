@@ -12,6 +12,16 @@ const CLOUD_ROW: &str = "由个人云端续期；这台 Mac 只用领来的 Acce
 const TO_CLOUD_ROW: &str = "正在转到云端续期；本机续期已暂停";
 const BACK_HERE: &str = "已转回本机续期，由这台 Mac 续期";
 
+/// What a report of a refused terminal session set going.
+pub(super) enum Resync {
+    /// The access in the native store is being leased again and written over.
+    Started,
+    /// The default login is not a leased one, or its source is gone: nothing to bring up to date.
+    Nothing,
+    /// Other work holds the native store for now.
+    Busy,
+}
+
 impl Accounts {
     /// The binding of a row whose login the cloud renews; none for a row this Mac renews.
     pub(super) fn cloud_binding(&self, id: &str) -> Option<&Binding> {
@@ -632,10 +642,9 @@ impl Accounts {
         }
         Ok(json!({"state":"waiting","account_id":reply_id,"retry_after_ms":750}))
     }
-    pub(super) fn cloud_tick(&mut self) {
-        self.cloud.poll();
-        self.reconcile_cloud_rows();
-        if self.cloud.job.is_some()
+    /// Work that routine cloud reads, and a write of the access in use, wait for.
+    fn cloud_reads_wait(&self) -> bool {
+        self.cloud.job.is_some()
             || self.automation_busy()
             || self.job.is_some()
             || !self.check_queue.is_empty()
@@ -645,7 +654,64 @@ impl Accounts {
             || self.desktop.refresh.is_some()
             || self.db.switch.is_some()
             || self.storage_fault.get()
-        {
+    }
+    /// A Claude Code session in a terminal was refused (401) with the default login. When that
+    /// login is the access-only copy of one renewed elsewhere (a cloud row, an external row), a
+    /// renewal there refused the access before it at once, while the copy in the native store is
+    /// only replaced on its next round. This replaces it now: the session reads the store again
+    /// once it is told of the refusal, and sends its request once more.
+    ///
+    /// The lease is asked for as on any round, naming no version as refused. The report says only
+    /// that some session was refused, and it may have run on a login that is not this one (another
+    /// configuration directory, an API key); a version named makes the cloud renew, and each
+    /// renewal refuses the access every other device holds. An access the cloud still takes for
+    /// good is found refused by the quota read, which names its version.
+    pub(super) fn native_resync(&mut self) -> Resync {
+        const PROVIDER: &str = "claude";
+        if let Some(id) = self.cloud.config.selected.get(PROVIDER).cloned() {
+            if !self.cloud.config.paired {
+                return Resync::Nothing;
+            }
+            if self.cloud_reads_wait()
+                || self.cloud.config.pending_activation.is_some()
+                || !self.cloud.light.is_empty()
+            {
+                return Resync::Busy;
+            }
+            let Ok(native) = self.native(PROVIDER) else {
+                return Resync::Nothing;
+            };
+            let started =
+                self.cloud
+                    .start_light("sync:claude", self.platform.clone(), move |cfg, p| {
+                        cloud::native_sync(cfg, p, id, native)
+                    });
+            if started.is_err() {
+                return Resync::Nothing;
+            }
+            return Resync::Started;
+        }
+        if let Some(id) = self.external_native(PROVIDER) {
+            if self.storage_fault.get() || !self.external.light.is_empty() {
+                return Resync::Busy;
+            }
+            self.external.tried.insert("native:claude".into(), now());
+            return if self.start_external_native(PROVIDER, &id) {
+                Resync::Started
+            } else {
+                Resync::Nothing
+            };
+        }
+        Resync::Nothing
+    }
+    /// The write `native_resync` started has not come back yet.
+    pub(super) fn native_resync_running(&self) -> bool {
+        self.cloud.light_running("sync:claude") || self.external.running("native:claude")
+    }
+    pub(super) fn cloud_tick(&mut self) {
+        self.cloud.poll();
+        self.reconcile_cloud_rows();
+        if self.cloud_reads_wait() {
             return;
         }
         if self.cloud.config.pair.is_some() && self.cloud.next_poll <= now() {

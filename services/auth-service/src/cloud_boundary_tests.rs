@@ -1769,3 +1769,207 @@ fn a_cloud_lease_that_comes_in_after_a_newer_one_does_not_replace_it() {
     finish_cloud(&mut m);
     assert_eq!(m.cloud.lease("cloud-orbit").unwrap()["version"], 2);
 }
+
+type Calls = std::rc::Rc<std::cell::RefCell<Vec<(String, Value)>>>;
+/// The login the cloud holds for the row `orbit` at a version, each with an access of its own.
+fn orbit_login(version: u64) -> Bundle {
+    let mut b = bundle(
+        "orbit",
+        "SYNTHETIC-orbit-cloud-refresh",
+        now() + 3600 * version,
+    );
+    b.credential["accessToken"] = json!(format!("SYNTHETIC-orbit-access-{version}"));
+    b
+}
+/// A synthetic cloud that holds `orbit` at a version and renews it when a lease names that one.
+fn renewing_cloud(mut held: u64) -> Calls {
+    worker(move |action, body, _| match action {
+        "lease" => {
+            if body["rejected_version"] == held {
+                held += 1;
+            }
+            let mut lease = lease_of("cloud-orbit", &orbit_login(held));
+            lease["version"] = json!(held);
+            Ok(lease)
+        }
+        _ => panic!("unexpected synthetic cloud action {action}"),
+    })
+}
+fn named(calls: &Calls) -> Vec<u64> {
+    calls
+        .borrow()
+        .iter()
+        .filter_map(|(_, body)| body["rejected_version"].as_u64())
+        .collect()
+}
+/// A Claude cloud row in use as the default login, as a switch to it leaves it: the native store
+/// holds version 1 of its access.
+fn claude_cloud_in_use(f: &Fixture) -> (Accounts, NativeStore) {
+    let mut m = paired(f);
+    let native = f.native();
+    m.native_override = Some(native.clone());
+    let nova = bundle("nova", "SYNTHETIC-nova-refresh", now() + 3600);
+    native.initialize(&f.platform, &nova).unwrap();
+    f.platform.vault_write("nova", &nova.encoded()).unwrap();
+    m.db.accounts.push(account("nova", &nova, true));
+    add_cloud_row(&mut m, "orbit", "cloud-orbit", &orbit_login(1), "other");
+    m.activate("orbit", true).unwrap();
+    (m, native)
+}
+fn held_access(f: &Fixture, native: &NativeStore) -> String {
+    native.cloud_read(&f.platform).unwrap().credential["accessToken"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+fn resync(m: &mut Accounts) {
+    assert!(matches!(m.native_resync(), cloud_accounts::Resync::Started));
+    assert!(m.native_resync_running());
+    finish_cloud(m);
+    assert!(!m.native_resync_running());
+}
+
+/// 12-12: the cloud renewed a login while a Claude Code session in a terminal was at work on its
+/// access-only copy. The access before was refused at once; the copy in the native store was
+/// replaced 19 seconds later, on the sync's next round, and the session, which reads the store
+/// again after a 401 and gives up within two seconds, had ended its turn on "OAuth token revoked".
+#[test]
+fn a_terminal_session_refused_with_a_cloud_rows_access_has_the_native_store_brought_up_to_date_at_once()
+ {
+    let f = Fixture::new();
+    let (mut m, native) = claude_cloud_in_use(&f);
+    assert_eq!(held_access(&f, &native), "SYNTHETIC-orbit-access-1");
+    // The cloud renewed the login on its own a moment ago.
+    let calls = renewing_cloud(2);
+    resync(&mut m);
+    assert_eq!(held_access(&f, &native), "SYNTHETIC-orbit-access-2");
+    assert_eq!(m.cloud.lease("cloud-orbit").unwrap()["version"], 2);
+    // One lease, naming nothing refused: the cloud is not made to renew the login again.
+    assert_eq!(actions(&calls), ["lease"]);
+    assert!(named(&calls).is_empty());
+    let held = native.cloud_read(&f.platform).unwrap();
+    assert!(held.credential.get("refreshToken").is_none());
+    assert!(!fixture_contains(&f.root, b"SYNTHETIC-orbit-cloud-refresh"));
+}
+
+/// The report says only that some session was refused: it may have run on a login that is not the
+/// default one (another configuration directory, an API key). So the cloud is never named a
+/// version as refused here: that would make it renew, and each renewal refuses the access every
+/// other device holds.
+#[test]
+fn a_refused_terminal_session_never_has_the_cloud_renew_the_login() {
+    let f = Fixture::new();
+    let (mut m, native) = claude_cloud_in_use(&f);
+    let calls = renewing_cloud(1);
+    // However long the access has been held, and however often a session reports.
+    m.cloud.leased_at.insert("cloud-orbit".into(), now() - 600);
+    resync(&mut m);
+    resync(&mut m);
+    assert_eq!(actions(&calls), ["lease", "lease"]);
+    assert!(named(&calls).is_empty());
+    assert_eq!(held_access(&f, &native), "SYNTHETIC-orbit-access-1");
+    assert_eq!(m.cloud.lease("cloud-orbit").unwrap()["version"], 1);
+}
+
+#[test]
+fn a_refused_terminal_session_waits_for_work_on_the_native_store_and_a_local_login_asks_nothing() {
+    let f = Fixture::new();
+    let (mut m, native) = claude_cloud_in_use(&f);
+    let calls = renewing_cloud(2);
+    // Another write of the access in use is on its way: this one waits for it.
+    let release = m
+        .cloud
+        .start_light_held("sync:claude", f.platform.clone(), |cfg, p| {
+            crate::cloud::lease(cfg, p, "cloud-orbit".into(), None)
+        });
+    assert!(matches!(m.native_resync(), cloud_accounts::Resync::Busy));
+    release.send(()).unwrap();
+    finish_cloud(&mut m);
+    // So it does while the store is at fault, one of the things routine cloud reads wait for.
+    m.storage_fault.set(true);
+    assert!(matches!(m.native_resync(), cloud_accounts::Resync::Busy));
+    m.storage_fault.set(false);
+    assert_eq!(actions(&calls), ["lease"]);
+    assert_eq!(held_access(&f, &native), "SYNTHETIC-orbit-access-1");
+    // A default login this Mac renews: Claude Code holds its refresh token and renews it itself.
+    m.activate("nova", true).unwrap();
+    assert!(matches!(m.native_resync(), cloud_accounts::Resync::Nothing));
+    assert_eq!(actions(&calls), ["lease"]);
+}
+
+#[test]
+fn reports_of_refused_terminal_sessions_are_answered_when_the_round_they_started_is_over() {
+    let f = Fixture::new();
+    let (mut m, native) = claude_cloud_in_use(&f);
+    m.claude_desktop_relay = crate::claude_desktop_relay::Runtime::detached();
+    let calls = renewing_cloud(2);
+    // Nothing reported: nothing is asked of the cloud.
+    m.tick_native_refused();
+    assert!(actions(&calls).is_empty());
+    let first = m.claude_desktop_relay.report_refused();
+    m.tick_native_refused();
+    m.tick_native_refused();
+    assert_eq!(
+        m.claude_desktop_relay.refused_pending(),
+        Some(first),
+        "answered while the write was under way"
+    );
+    // A second session is refused while the round runs: that round does not answer it.
+    let second = m.claude_desktop_relay.report_refused();
+    finish_cloud(&mut m);
+    m.tick_native_refused();
+    assert_eq!(held_access(&f, &native), "SYNTHETIC-orbit-access-2");
+    assert_eq!(m.claude_desktop_relay.refused_pending(), Some(second));
+    // Within moments of the round it is answered without another.
+    m.tick_native_refused();
+    assert_eq!(m.claude_desktop_relay.refused_pending(), None);
+    assert_eq!(actions(&calls), ["lease"]);
+    // Later a report starts a round of its own.
+    let earlier = std::time::Instant::now() - std::time::Duration::from_secs(10);
+    m.native_resynced = Some(earlier);
+    m.claude_desktop_relay.report_refused();
+    m.tick_native_refused();
+    finish_cloud(&mut m);
+    m.tick_native_refused();
+    assert_eq!(actions(&calls), ["lease", "lease"]);
+    assert_eq!(m.claude_desktop_relay.refused_pending(), None);
+    // While other work holds the native store a report stays unanswered; the Mod's wait runs out.
+    m.native_resynced = Some(earlier);
+    m.storage_fault.set(true);
+    let held = m.claude_desktop_relay.report_refused();
+    m.tick_native_refused();
+    assert_eq!(m.claude_desktop_relay.refused_pending(), Some(held));
+    m.storage_fault.set(false);
+    // With a default login this Mac renews there is nothing to bring up to date: answered at once.
+    m.activate("nova", true).unwrap();
+    m.tick_native_refused();
+    assert_eq!(m.claude_desktop_relay.refused_pending(), None);
+    assert_eq!(actions(&calls), ["lease", "lease"]);
+}
+
+/// The whole way: the Mod's report on the socket, the lease and the write it starts, and the reply
+/// the Mod waits for, which comes only after the native store holds the access in force.
+#[test]
+fn the_mods_report_is_answered_only_after_the_native_store_was_written() {
+    let f = Fixture::new();
+    let (mut m, native) = claude_cloud_in_use(&f);
+    m.claude_desktop_relay = crate::claude_desktop_relay::Runtime::detached();
+    let calls = renewing_cloud(2);
+    let asker = m.claude_desktop_relay.ask_refused();
+    m.tick_native_refused();
+    assert_eq!(actions(&calls), ["lease"]);
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    assert!(
+        !asker.is_finished(),
+        "answered while the write was on its way"
+    );
+    finish_cloud(&mut m);
+    assert_eq!(held_access(&f, &native), "SYNTHETIC-orbit-access-2");
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    assert!(
+        !asker.is_finished(),
+        "answered before the round was seen to be over"
+    );
+    m.tick_native_refused();
+    assert_eq!(asker.join().unwrap(), json!({"settled": true}));
+}

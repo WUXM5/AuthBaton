@@ -21,6 +21,12 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.47.7", month: 12, day: 12, items: [
+            .init(title: "登录续期时，终端里的对话不再中断",
+                  detail: "由个人云端或外部来源续期的账号，那边刚续期后的一分钟内，终端里的 Claude Code 可能报「OAuth token revoked · Please run /login」，这一轮对话就停了（其实不用重新登录）。现在会马上把新登录同步到这台 Mac，这一轮照常继续。"),
+            .init(title: "这项修复靠无感换号插件",
+                  detail: "没开 Code 无感换号的不生效。开着的话，Claude 页会提醒你更新插件；更新要再输一次管理员密码，更新后才生效。"),
+        ]),
         ReleaseNote(version: "0.47.6", month: 12, day: 11, items: [
             .init(title: "在用旁的下一个号不再跳位",
                   detail: "以前每 5 分钟刷新额度的那一两秒里，在用旁显示的下一个号会变成队列里更靠后的号；赶上这时换号，也会跳过本该接手的号。现在会提前把额度查好。"),
