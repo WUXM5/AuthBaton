@@ -21,6 +21,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.47.6", month: 12, day: 11, items: [
+            .init(title: "在用旁的下一个号不再跳位",
+                  detail: "以前每 5 分钟刷新额度的那一两秒里，在用旁显示的下一个号会变成队列里更靠后的号；赶上这时换号，也会跳过本该接手的号。现在会提前把额度查好。"),
+            .init(title: "Chrome 登录同步一次只做一件事",
+                  detail: "两次切换赶在一起，或切换时在扩展弹窗里点了清空，以前可能留下两个号混在一起的登录。现在按顺序一件件做，连不上 claude.ai 时也会直接说明。新版扩展要重启 Chrome，或在 Chrome 的扩展程序页点「重新加载」后才用上。"),
+            .init(title: "无感换号插件有新版本",
+                  detail: "修了一处平时感觉不到的小问题。Claude 页会提醒你更新，更新时要输一次管理员密码。"),
+        ]),
         ReleaseNote(version: "0.47.5", month: 12, day: 11, items: [
             .init(title: "一轮见底不会多用一张重置卡",
                   detail: "「先重置」的账号用过卡还是见底，接着换号又没换成时，以前过一分钟可能再用一张。现在同一轮见底最多用一张。"),

@@ -4,6 +4,7 @@ const CLAUDE_EXT_CLIENT_ID = "dae2cad8-15c5-43d2-9046-fcaecc135fa4";
 const ARM_KEY = "authbaton_oauth_arm_v1";
 const STATUS_KEY = "authbaton_popup_status_v1";
 const KEEPALIVE_ALARM = "authbaton-native-keepalive";
+const PROBE_TIMEOUT_MS = 10000;
 const EXTENSION_VERSION = chrome.runtime.getManifest().version || "0.1.0";
 
 // Browser-level and Cloudflare cookies must stay untouched across switches.
@@ -127,6 +128,8 @@ async function probeBootstrap() {
       credentials: "include",
       cache: "no-store",
       redirect: "manual",
+      // A switch makes two of these and must answer within AuthBaton's 35 seconds.
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
     const cfMitigated = resp.headers.get("cf-mitigated");
     if (resp.status === 401 || resp.status === 403) {
@@ -242,6 +245,15 @@ async function getOAuthArmState() {
 
 async function disarmOAuth() {
   await chrome.storage.session.remove(ARM_KEY).catch(() => {});
+}
+
+// Whatever reads or changes claude.ai cookies runs one at a time, in the order it came: two
+// switches, a clear and a switch, or a capture during a switch would mix two accounts' cookies.
+let cookieWork = Promise.resolve();
+function oneAtATime(task) {
+  const run = cookieWork.then(task);
+  cookieWork = run.catch(() => {});
+  return run;
 }
 
 // Persistent Native Messaging connection to AuthBaton.
@@ -466,11 +478,13 @@ async function handleSwitchAccount(msg) {
       cf_mitigated: after.cfMitigated || null,
       error: matched
         ? null
-        : after.deviceBindingLost
-          ? "Chrome 里的网页会话已失去设备绑定，请在 Chrome 重新登录该账号一次"
-          : after.cfMitigated
-            ? "被 Cloudflare 验证拦截，请先在 Chrome 打开 claude.ai 通过验证"
-            : "该账号保存在 Chrome 的网页会话已过期，请在 Chrome 重新登录一次",
+        : after.signedIn === null
+          ? "没能连上 claude.ai 核对登录，请稍后再同步一次"
+          : after.deviceBindingLost
+            ? "Chrome 里的网页会话已失去设备绑定，请在 Chrome 重新登录该账号一次"
+            : after.cfMitigated
+              ? "被 Cloudflare 验证拦截，请先在 Chrome 打开 claude.ai 通过验证"
+              : "该账号保存在 Chrome 的网页会话已过期，请在 Chrome 重新登录一次",
     });
   } catch (err) {
     postNative({
@@ -553,9 +567,6 @@ async function handleClearForLogin(msg) {
 async function handleNativeMessage(msg) {
   if (!msg || typeof msg !== "object") return;
   switch (msg.type) {
-    case "ping":
-      postNative({ type: "pong", extension_version: EXTENSION_VERSION });
-      break;
     case "capture_current":
       await captureAndReportState({ includeCookies: true, requestId: msg.request_id || null, reason: "capture" });
       break;
@@ -564,9 +575,6 @@ async function handleNativeMessage(msg) {
       break;
     case "clear_for_login":
       await handleClearForLogin(msg);
-      break;
-    case "disarm_oauth":
-      await disarmOAuth();
       break;
     default:
       break;
@@ -582,7 +590,7 @@ function connectNative() {
     savePopupStatus({ connected: true, lastError: null });
 
     port.onMessage.addListener((msg) => {
-      handleNativeMessage(msg).catch(() => {});
+      oneAtATime(() => handleNativeMessage(msg)).catch(() => {});
     });
 
     port.onDisconnect.addListener(() => {
@@ -600,7 +608,7 @@ function connectNative() {
         extension_version: EXTENSION_VERSION,
         claude_ext: claudeExt,
       });
-      captureAndReportState({ includeCookies: true, reason: "state" }).catch(() => {});
+      oneAtATime(() => captureAndReportState({ includeCookies: true, reason: "state" })).catch(() => {});
     });
   } catch (err) {
     disconnectNative(String(err));
@@ -636,7 +644,7 @@ chrome.cookies.onChanged.addListener((changeInfo) => {
   cookieChangeTimer = setTimeout(() => {
     cookieChangeTimer = null;
     if (!nativePort) connectNative();
-    captureAndReportState({ includeCookies: true, reason: "state" }).catch(() => {});
+    oneAtATime(() => captureAndReportState({ includeCookies: true, reason: "state" })).catch(() => {});
   }, 1400);
 });
 
@@ -687,13 +695,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
       case "POPUP_CAPTURE_NOW": {
         if (!nativePort) connectNative();
-        const res = await captureAndReportState({ includeCookies: true, reason: "capture" });
+        const res = await oneAtATime(() => captureAndReportState({ includeCookies: true, reason: "capture" }));
         sendResponse({ ok: res.ok, connected: !!nativePort });
         break;
       }
       case "POPUP_CLEAR_FOR_LOGIN": {
         if (!nativePort) connectNative();
-        await handleClearForLogin({ request_id: "popup" });
+        await oneAtATime(() => handleClearForLogin({ request_id: "popup" }));
         sendResponse({ ok: true });
         break;
       }
