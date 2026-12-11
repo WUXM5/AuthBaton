@@ -9,6 +9,9 @@ use std::collections::HashMap;
 use std::thread::JoinHandle;
 
 pub const INTERVAL: u64 = 300;
+/// The wait after a reading: asked for again before it turns stale (`INTERVAL`, as the strategy
+/// reads it), since queries run one at a time and each takes a second or two.
+const REFRESH: u64 = INTERVAL - 15;
 const CACHE_TTL: u64 = 600;
 /// Shortest wait for an account nearing its strategy line. Going lower risks the usage
 /// endpoint's rate limit, which stops queries for 15 minutes.
@@ -774,7 +777,7 @@ impl Runtime {
         entry.state = outcome.state;
         entry.message = outcome.message;
         let delay = if entry.state == "ready" {
-            entry.pace(time)
+            entry.pace(time).min(REFRESH)
         } else {
             outcome.delay
         };
@@ -1223,16 +1226,16 @@ mod tests {
         // burns 17 %, so the plain interval mostly crosses the line unseen.
         let (waits, last) = burn(Some(5.0), 3.45);
         assert!(last > 0.0 && last <= 5.0, "{waits:?} ended at {last}");
-        assert_eq!(waits[..4], [INTERVAL; 4]);
+        assert_eq!(waits[..4], [REFRESH; 4]);
         assert!(
-            waits.iter().all(|w| (MIN_INTERVAL..=INTERVAL).contains(w)),
+            waits.iter().all(|w| (MIN_INTERVAL..=REFRESH).contains(w)),
             "{waits:?}"
         );
         assert!(waits.windows(2).all(|p| p[1] <= p[0]), "{waits:?}");
         assert!(waits.len() <= 10, "{waits:?}");
         // Without a line, or burning slowly, nothing changes.
-        assert!(burn(None, 3.45).0.iter().all(|w| *w == INTERVAL));
-        assert!(burn(Some(5.0), 0.05).0.iter().all(|w| *w == INTERVAL));
+        assert!(burn(None, 3.45).0.iter().all(|w| *w == REFRESH));
+        assert!(burn(Some(5.0), 0.05).0.iter().all(|w| *w == REFRESH));
     }
 
     #[test]
@@ -1241,7 +1244,7 @@ mod tests {
         runtime.entries.entry("a".into()).or_default().line = Some(5.0);
         let next = |runtime: &Runtime| runtime.entries["a"].next_update;
         runtime.complete("a", reading(70.0), 1000);
-        assert_eq!(next(&runtime), 1000 + INTERVAL);
+        assert_eq!(next(&runtime), 1000 + REFRESH);
         // A failure keeps its own wait and is not a reading.
         runtime.complete("a", Outcome::failure("retry", "offline"), 1100);
         assert_eq!(next(&runtime), 1100 + INTERVAL);
@@ -1256,19 +1259,35 @@ mod tests {
         assert_eq!(next(&runtime), 1450 + 56);
         // Quota rose (a reset or a new window): the earlier burn does not carry over.
         runtime.complete("a", reading(50.0), 1500);
-        assert_eq!(next(&runtime), 1500 + INTERVAL);
+        assert_eq!(next(&runtime), 1500 + REFRESH);
         // 5 % in 30 s, 40 % above the line: half of 240 s.
         runtime.complete("a", reading(55.0), 1530);
         assert_eq!(next(&runtime), 1530 + 120);
         // At or below the line the strategy acts; there is nothing left to predict.
         runtime.complete("a", reading(96.0), 1560);
-        assert_eq!(next(&runtime), 1560 + INTERVAL);
+        assert_eq!(next(&runtime), 1560 + REFRESH);
         // A reading older than the lookback does not shape the rate.
         let mut runtime = Runtime::default();
         runtime.entries.entry("a".into()).or_default().line = Some(5.0);
         runtime.complete("a", reading(10.0), 1000);
         runtime.complete("a", reading(70.0), 1000 + LOOKBACK + 1);
-        assert_eq!(next(&runtime), 1000 + LOOKBACK + 1 + INTERVAL);
+        assert_eq!(next(&runtime), 1000 + LOOKBACK + 1 + REFRESH);
+    }
+
+    #[test]
+    fn a_reading_is_asked_for_again_before_the_rules_stop_trusting_it() {
+        // Queries run one at a time and take a second or two. Asked for only once the reading had
+        // turned stale, the next account in a queue went missing for that long every 5 minutes.
+        let mut runtime = Runtime::default();
+        runtime.complete("a", reading(70.0), 1000);
+        let due = runtime.entries["a"].next_update;
+        assert!(runtime.due("a", due));
+        assert!(runtime.automation_observation("a", due + 14).is_some());
+        // Nearing a line it is asked for sooner still; the same holds.
+        runtime.entries.get_mut("a").unwrap().line = Some(5.0);
+        runtime.complete("a", reading(80.0), 1200);
+        let due = runtime.entries["a"].next_update;
+        assert!(runtime.automation_observation("a", due + 14).is_some());
     }
 
     #[test]
