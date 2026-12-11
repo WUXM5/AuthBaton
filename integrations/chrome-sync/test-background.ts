@@ -95,7 +95,7 @@ test('a switch that cannot reach claude.ai says so, not that the session expired
   c.send(switchTo('r1', 'key-x'))
   const [result] = await c.results('switch_result', 1)
   assert.equal(result.ok, false)
-  assert.equal(result.error, '没能连上 claude.ai 核对登录，请稍后重试')
+  assert.equal(result.error, '没能连上 claude.ai 核对登录，请稍后再同步一次')
 })
 
 test('every claude.ai check can time out, so the queue never waits on one forever', async () => {

@@ -479,7 +479,7 @@ async function handleSwitchAccount(msg) {
       error: matched
         ? null
         : after.signedIn === null
-          ? "没能连上 claude.ai 核对登录，请稍后重试"
+          ? "没能连上 claude.ai 核对登录，请稍后再同步一次"
           : after.deviceBindingLost
             ? "Chrome 里的网页会话已失去设备绑定，请在 Chrome 重新登录该账号一次"
             : after.cfMitigated
