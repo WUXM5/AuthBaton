@@ -151,11 +151,8 @@ function skipJsonValue(text: string, start: number): number | undefined {
   return pos > i ? pos : undefined
 }
 
-function findStringFieldInObject(
-  text: string,
-  start: number,
-  targetKey: string,
-): [number, number] | undefined {
+// Start of the value of `key` among the members of the JSON object at `start`.
+function findMemberValue(text: string, start: number, key: string): number | undefined {
   let i = skipWs(text, start)
   if (i >= text.length || text.charCodeAt(i) !== 123) {
     return undefined
@@ -169,9 +166,9 @@ function findStringFieldInObject(
     if (!keySpan) {
       return undefined
     }
-    let key: string
+    let name: string
     try {
-      key = JSON.parse(text.slice(keySpan[0], keySpan[1])) as string
+      name = JSON.parse(text.slice(keySpan[0], keySpan[1])) as string
     } catch {
       return undefined
     }
@@ -180,8 +177,8 @@ function findStringFieldInObject(
       return undefined
     }
     i = skipWs(text, i + 1)
-    if (key === targetKey) {
-      return scanJsonString(text, i)
+    if (name === key) {
+      return i
     }
     const nextPos = skipJsonValue(text, i)
     if (nextPos === undefined) {
@@ -197,47 +194,19 @@ function findStringFieldInObject(
   return undefined
 }
 
+function findStringFieldInObject(
+  text: string,
+  start: number,
+  targetKey: string,
+): [number, number] | undefined {
+  const at = findMemberValue(text, start, targetKey)
+  return at === undefined ? undefined : scanJsonString(text, at)
+}
+
 // Finds exact [start, end) span of top-level root["metadata"]["user_id"] JSON string literal.
 function findMetadataUserIdSpan(text: string): [number, number] | undefined {
-  let i = skipWs(text, 0)
-  if (i >= text.length || text.charCodeAt(i) !== 123) {
-    return undefined
-  }
-  i = skipWs(text, i + 1)
-  while (i < text.length) {
-    if (text.charCodeAt(i) === 125) {
-      return undefined
-    }
-    const keySpan = scanJsonString(text, i)
-    if (!keySpan) {
-      return undefined
-    }
-    let key: string
-    try {
-      key = JSON.parse(text.slice(keySpan[0], keySpan[1])) as string
-    } catch {
-      return undefined
-    }
-    i = skipWs(text, keySpan[1])
-    if (i >= text.length || text.charCodeAt(i) !== 58) {
-      return undefined
-    }
-    i = skipWs(text, i + 1)
-    if (key === 'metadata') {
-      return findStringFieldInObject(text, i, 'user_id')
-    }
-    const nextPos = skipJsonValue(text, i)
-    if (nextPos === undefined) {
-      return undefined
-    }
-    i = skipWs(text, nextPos)
-    if (i < text.length && text.charCodeAt(i) === 44) {
-      i = skipWs(text, i + 1)
-    } else {
-      return undefined
-    }
-  }
-  return undefined
+  const at = findMemberValue(text, 0, 'metadata')
+  return at === undefined ? undefined : findStringFieldInObject(text, at, 'user_id')
 }
 
 function extractModel(body: string | { readonly base64: string } | undefined): string | undefined {
