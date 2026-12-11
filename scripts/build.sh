@@ -49,8 +49,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleExecutable</key><string>AuthManager</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
-<key>CFBundleShortVersionString</key><string>0.47.6</string>
-<key>CFBundleVersion</key><string>139</string>
+<key>CFBundleShortVersionString</key><string>0.47.7</string>
+<key>CFBundleVersion</key><string>140</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleLocalizations</key><array><string>zh-Hans</string></array>
