@@ -33,7 +33,7 @@ use std::time::Duration;
 
 pub const EXTENSION_ID: &str = "hkegchjkdgmjdgeioonhbjgdfeaobdfj";
 pub const NATIVE_HOST_NAME: &str = "io.github.wuxm5.authbaton.chrome";
-const EXTENSION_VERSION: &str = "0.1.0";
+const EXTENSION_VERSION: &str = "0.2.0";
 const VERSION_FILE: &str = ".authbaton-version";
 const MAX_NATIVE_MESSAGE_BYTES: usize = 1024 * 1024;
 const SWITCH_TIMEOUT_SECS: u64 = 35;
