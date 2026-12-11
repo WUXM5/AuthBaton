@@ -515,7 +515,10 @@ export const register: Register = on => {
       }
 
       // Transparent in-request failover on 429 using Claude Code's native multi-send support.
+      // A 429 told to AuthBaton here is not told again below when no account is left to move to.
+      let reported = false
       if (status === 429 && lease.has_fallback && attempt + 1 < MAX_ATTEMPTS) {
+        reported = true
         await reportOutcome($, socketPath, {
           id: accountId,
           status: 429,
@@ -545,18 +548,20 @@ export const register: Register = on => {
           )
         }
       }
-      void reportOutcome($, socketPath, {
-        id: accountId,
-        status,
-        model,
-        ms: elapsedMs,
-        uid_rewritten: rewritten,
-        switched,
-        switched_from: switched ? firstLabel : undefined,
-        rl_status: rlStatus,
-        rl_5h: rl5h,
-        rl_7d: rl7d,
-      })
+      if (!reported) {
+        void reportOutcome($, socketPath, {
+          id: accountId,
+          status,
+          model,
+          ms: elapsedMs,
+          uid_rewritten: rewritten,
+          switched,
+          switched_from: switched ? firstLabel : undefined,
+          rl_status: rlStatus,
+          rl_5h: rl5h,
+          rl_7d: rl7d,
+        })
+      }
       return res
     }
 
