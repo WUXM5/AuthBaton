@@ -23,6 +23,14 @@
 //!   the next same-Team account, or answers inactive and the Desktop's own request goes out.
 //! - Fail-Open: whenever AuthBaton is stopped, disabled, or refuses cross-Team traffic, `/v1/lease`
 //!   returns `active: false` (or is unreachable) and the Mod immediately returns `next(e)`.
+//! - In a terminal session (`cli`, `sdk-cli`) the Mod changes nothing. Such a session follows the
+//!   default login, which may be the access-only copy of a login renewed elsewhere (a cloud row, an
+//!   external row): a renewal refuses the earlier access at once, and the copy in the native store
+//!   is replaced only later. Claude Code reads the store again after a 401 and sends the request
+//!   once more, within a second. So the Mod reports a 401 there on `POST /v1/refused` and hands it
+//!   back as it came once the reply is in; the reply waits, `WAIT_NATIVE` at most, until that copy
+//!   has been brought up to date. Neither a credential nor an account crosses the socket on this
+//!   route, in either direction.
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -62,6 +70,13 @@ const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
 /// first; with none the only other way is the Desktop's own login, so it waits out the second.
 const WAIT_WITH_BACKUP: Duration = Duration::from_secs(4);
 const WAIT_ALONE: Duration = Duration::from_secs(15);
+/// How long the report of a refused terminal request waits for the native store to be brought up
+/// to date: one lease from the cloud or the source and one write, a second or two. Past this the
+/// 401 goes back to Claude Code as it is.
+const WAIT_NATIVE: Duration = Duration::from_secs(15);
+/// Reports that may wait at once. Each holds one of the socket's connections, which the Code tab's
+/// leases need too; a report past this many goes back unanswered.
+const REFUSED_WAITERS: usize = 24;
 const OVERRIDE_ACTIVE_TTL: Duration = Duration::from_secs(60);
 const LOG_ROTATE_BYTES: u64 = 256 * 1024;
 
@@ -309,6 +324,12 @@ struct BrokerContext {
     active_conns: AtomicUsize,
     /// Leases waiting for the token that replaces a refused one.
     waiting: AtomicUsize,
+    /// Reports of a refused terminal request, counted as they come in; each waits for an answer.
+    refused_asked: AtomicU64,
+    /// The last of them answered: the native store was brought up to date after it came in.
+    refused_settled: AtomicU64,
+    /// Reports waiting for their answer now.
+    refused_waiting: AtomicUsize,
     log_path: PathBuf,
     log_lock: Mutex<()>,
 }
@@ -416,6 +437,9 @@ impl Runtime {
             relayed_count: AtomicU64::new(0),
             active_conns: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
+            refused_asked: AtomicU64::new(0),
+            refused_settled: AtomicU64::new(0),
+            refused_waiting: AtomicUsize::new(0),
             log_path: desktop_dir.join("relay.log"),
             log_lock: Mutex::new(()),
         });
@@ -458,6 +482,47 @@ impl Runtime {
         self.ctx
             .as_ref()
             .is_some_and(|ctx| ctx.waiting.load(Ordering::Relaxed) > 0)
+    }
+
+    /// A runtime with its shared state and no socket, for tests of what `Accounts` does with it.
+    #[cfg(test)]
+    pub fn detached() -> Self {
+        let ctx = BrokerContext {
+            state: RwLock::new(SharedState::default()),
+            events: Mutex::new(VecDeque::new()),
+            relayed_count: AtomicU64::new(0),
+            active_conns: AtomicUsize::new(0),
+            waiting: AtomicUsize::new(0),
+            refused_asked: AtomicU64::new(0),
+            refused_settled: AtomicU64::new(0),
+            refused_waiting: AtomicUsize::new(0),
+            log_path: std::env::temp_dir().join("authbaton-detached-relay.log"),
+            log_lock: Mutex::new(()),
+        };
+        let mut runtime = Self::off();
+        runtime.ctx = Some(Arc::new(ctx));
+        runtime
+    }
+
+    /// As the Mod's report of a refused terminal request comes in: the ticket it waits on.
+    #[cfg(test)]
+    pub fn report_refused(&self) -> u64 {
+        let ctx = self.ctx.as_ref().unwrap();
+        ctx.refused_asked.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// The latest report of a refused terminal request, while any is unanswered.
+    pub fn refused_pending(&self) -> Option<u64> {
+        let ctx = self.ctx.as_ref()?;
+        let asked = ctx.refused_asked.load(Ordering::Acquire);
+        (asked > ctx.refused_settled.load(Ordering::Acquire)).then_some(asked)
+    }
+
+    /// Answers every such report up to `ticket`.
+    pub fn settle_refused(&self, ticket: u64) {
+        if let Some(ctx) = &self.ctx {
+            ctx.refused_settled.fetch_max(ticket, Ordering::AcqRel);
+        }
     }
 
     pub fn refresh_install_state(&mut self) -> InstallState {
@@ -1157,6 +1222,7 @@ struct OutcomeRequest {
 enum Route {
     Lease,
     Outcome,
+    Refused,
 }
 
 fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<()> {
@@ -1222,9 +1288,46 @@ fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<
             }
             _ => ("400 Bad Request", json!({"error": "invalid outcome"})),
         },
+        Ok((Route::Refused, body)) => {
+            // Answered by `Accounts::tick_native_refused`, so the session that was refused reads
+            // the login again no sooner than the native store holds the one in force.
+            let entry = serde_json::from_slice::<Value>(&body)
+                .ok()
+                .and_then(|v| v["entry"].as_str().map(str::to_string))
+                .filter(|e| matches!(e.as_str(), "cli" | "sdk-cli"));
+            let started = Instant::now();
+            let waiter = Waiting::new(&ctx.refused_waiting);
+            let settled = ctx.refused_waiting.load(Ordering::Relaxed) <= REFUSED_WAITERS && {
+                let ticket = ctx.refused_asked.fetch_add(1, Ordering::AcqRel) + 1;
+                await_settled(ctx, ticket, WAIT_NATIVE)
+            };
+            drop(waiter);
+            ctx.write_diag_log(&json!({
+                "at": unix_secs(),
+                "path": "/v1/refused",
+                "entry": entry,
+                "ms": started.elapsed().as_millis() as u64,
+                "settled": settled,
+            }));
+            ("200 OK", json!({"settled": settled}))
+        }
         Err(code) => (code, json!({"error": code})),
     };
     write_json_reply(&mut stream, status, &payload)
+}
+
+/// Waits for the answer to the report of a refused terminal request; false when none came in time.
+fn await_settled(ctx: &BrokerContext, ticket: u64, patience: Duration) -> bool {
+    let started = Instant::now();
+    loop {
+        if ctx.refused_settled.load(Ordering::Acquire) >= ticket {
+            return true;
+        }
+        if started.elapsed() >= patience {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) {
@@ -1304,6 +1407,7 @@ fn read_request(stream: &mut UnixStream) -> Result<(Route, Vec<u8>), &'static st
     let route = match parts.next() {
         Some("/v1/lease") => Route::Lease,
         Some("/v1/outcome") => Route::Outcome,
+        Some("/v1/refused") => Route::Refused,
         _ => return Err("404 Not Found"),
     };
     let mut length: Option<usize> = None;
@@ -1586,6 +1690,9 @@ mod tests {
             relayed_count: AtomicU64::new(0),
             active_conns: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
+            refused_asked: AtomicU64::new(0),
+            refused_settled: AtomicU64::new(0),
+            refused_waiting: AtomicUsize::new(0),
             log_path: log_path.clone(),
             log_lock: Mutex::new(()),
         };
@@ -1694,6 +1801,9 @@ mod tests {
             relayed_count: AtomicU64::new(0),
             active_conns: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
+            refused_asked: AtomicU64::new(0),
+            refused_settled: AtomicU64::new(0),
+            refused_waiting: AtomicUsize::new(0),
             log_path: dir.join("relay.log"),
             log_lock: Mutex::new(()),
         })
@@ -1910,5 +2020,114 @@ mod tests {
         assert_eq!(runtime.leased_id(), None);
         drop(runtime);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // 12-12: the cloud renewed a login while a Claude Code session in a terminal was at work on its
+    // access-only copy. The access before was refused at once, the copy in the native store was
+    // replaced 19 seconds later, and the session, which reads the store again after a 401 and gives
+    // up within two seconds, ended its turn on "OAuth token revoked".
+    #[test]
+    fn a_report_of_a_refused_terminal_request_waits_for_its_answer_and_names_no_account() {
+        let dir = temp_dir("refused-waits");
+        let ctx = relay_ctx(&dir, vec![]);
+        let runtime = runtime_over(ctx.clone());
+        assert_eq!(runtime.refused_pending(), None);
+        let asking = ctx.clone();
+        let asker =
+            std::thread::spawn(move || exchange(&asking, "/v1/refused", &json!({"entry": "cli"})));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while runtime.refused_pending().is_none() {
+            assert!(Instant::now() < deadline, "the report never came in");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            !asker.is_finished(),
+            "answered before the store was up to date"
+        );
+        let ticket = runtime.refused_pending().unwrap();
+        runtime.settle_refused(ticket);
+        assert_eq!(asker.join().unwrap(), json!({"settled": true}));
+        assert_eq!(runtime.refused_pending(), None);
+        // Neither a credential nor an account is said on this route, and the log names none.
+        let log = fs::read_to_string(dir.join("relay.log")).unwrap();
+        assert!(log.contains(r#""path":"/v1/refused""#) && log.contains(r#""settled":true"#));
+        assert!(log.contains(r#""entry":"cli""#), "the kind of session is all it notes");
+        assert!(!log.contains("synthetic-secret") && !log.contains("acct-a"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_answer_serves_the_reports_before_it_and_a_wait_ends_when_its_patience_runs_out() {
+        let dir = temp_dir("refused-rounds");
+        let ctx = relay_ctx(&dir, vec![]);
+        let runtime = runtime_over(ctx.clone());
+        let first = ctx.refused_asked.fetch_add(1, Ordering::AcqRel) + 1;
+        let second = ctx.refused_asked.fetch_add(1, Ordering::AcqRel) + 1;
+        assert_eq!(runtime.refused_pending(), Some(second));
+        // The round was started for the first report only: the second still waits.
+        runtime.settle_refused(first);
+        assert!(await_settled(&ctx, first, Duration::ZERO));
+        assert!(!await_settled(&ctx, second, Duration::from_millis(60)));
+        assert_eq!(runtime.refused_pending(), Some(second));
+        runtime.settle_refused(second);
+        assert!(await_settled(&ctx, second, Duration::ZERO));
+        // An answer to an earlier report never takes a later one back.
+        runtime.settle_refused(first);
+        assert_eq!(runtime.refused_pending(), None);
+        // Without a runtime behind it there is nothing to wait for or to answer.
+        assert_eq!(Runtime::off().refused_pending(), None);
+        Runtime::off().settle_refused(1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // The socket's connections are shared with the Code tab's leases: many sessions refused at
+    // once must not take them all for as long as their reports wait.
+    #[test]
+    fn reports_past_the_number_that_may_wait_go_back_at_once_and_start_nothing() {
+        let dir = temp_dir("refused-many");
+        let ctx = relay_ctx(&dir, vec![]);
+        let runtime = runtime_over(ctx.clone());
+        ctx.refused_waiting
+            .store(REFUSED_WAITERS, Ordering::Relaxed);
+        let started = Instant::now();
+        assert_eq!(
+            exchange(&ctx, "/v1/refused", &json!({"entry": "sdk-cli"})),
+            json!({"settled": false})
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(runtime.refused_pending(), None);
+        assert_eq!(ctx.refused_waiting.load(Ordering::Relaxed), REFUSED_WAITERS);
+        // An entry it does not know is not written down.
+        ctx.refused_waiting.store(0, Ordering::Relaxed);
+        ctx.refused_settled.store(u64::MAX, Ordering::Release);
+        exchange(
+            &ctx,
+            "/v1/refused",
+            &json!({"entry": "acct-a synthetic-secret"}),
+        );
+        let log = fs::read_to_string(dir.join("relay.log")).unwrap();
+        assert!(log.contains(r#""entry":"sdk-cli""#) && log.contains(r#""entry":null"#));
+        assert!(!log.contains("synthetic-secret") && !log.contains("acct-a"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    impl Runtime {
+        /// The Mod's report of a refused terminal request, over the socket's own handler: the
+        /// reply it gets, once it gets one.
+        pub(crate) fn ask_refused(&self) -> std::thread::JoinHandle<Value> {
+            let ctx = self.ctx.clone().unwrap();
+            let asked = ctx.refused_asked.load(Ordering::Acquire);
+            let asker = std::thread::spawn({
+                let ctx = ctx.clone();
+                move || exchange(&ctx, "/v1/refused", &json!({"entry": "cli"}))
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while ctx.refused_asked.load(Ordering::Acquire) == asked {
+                assert!(Instant::now() < deadline, "the report never came in");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            asker
+        }
     }
 }

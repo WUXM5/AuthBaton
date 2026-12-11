@@ -1661,3 +1661,46 @@ fn a_row_the_directory_gives_no_ids_for_waits_for_its_lease_before_a_rule_acts_o
         crate::resets::Outcome::Reset
     );
 }
+
+/// A terminal session refused with an external row's access: the center renewed the login for
+/// someone else, and the directory that would say so is read once a minute.
+#[test]
+fn a_terminal_session_refused_with_an_external_rows_access_has_it_leased_again_at_once() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let native = f.native();
+    m.native_override = Some(native.clone());
+    let lab = claude("lab", "SYNTHETIC-lab-refresh");
+    native.initialize(&f.platform, &lab).unwrap();
+    f.platform.vault_write("lab", &lab.encoded()).unwrap();
+    m.db.accounts.push(account("lab", &lab, true));
+    m.save().unwrap();
+    let center = Center::new(vec![claude_entry("orbit")]);
+    connect(&mut m);
+    let orbit = ext(&m, "ref-orbit");
+    mode(&mut m, &orbit, "switch");
+    m.activate(&orbit, true).unwrap();
+    m.external_tick();
+    assert_eq!(m.external.written["claude"].1, 1);
+    center
+        .leases
+        .borrow_mut()
+        .insert("ref-orbit".into(), claude_lease("orbit", 2));
+    assert!(matches!(m.native_resync(), cloud_accounts::Resync::Started));
+    assert!(m.native_resync_running());
+    m.external_tick();
+    assert!(!m.native_resync_running());
+    assert_eq!(
+        native.cloud_read(&f.platform).unwrap().credential["accessToken"],
+        "SYNTHETIC-access-orbit-2"
+    );
+    assert_eq!(m.external.written["claude"].1, 2);
+    // It asked for the login as it is now, naming nothing refused.
+    assert!(
+        center
+            .calls
+            .borrow()
+            .iter()
+            .all(|(op, body)| op != "lease" || body["rejected_version"].is_null())
+    );
+}

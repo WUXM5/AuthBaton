@@ -8,6 +8,15 @@ import type { EngineInterface, Register } from 'claude-code'
 // A 401 on a leased token never reaches Claude Desktop (it would expire its own sign-in and end the
 // turn): the request goes out again on the token that replaced it, or on another same-Team account,
 // or unmodified.
+//
+// A terminal session follows the default login, which AuthBaton may keep as an access-only copy of
+// a login that is renewed elsewhere. A renewal refuses the earlier access at once, and Claude Code
+// reads the login again after a 401 and sends the request once more, within a second. So a 401 in
+// a terminal session is told to AuthBaton, which answers once the stored login is the one in
+// force; then the 401 goes back as it came. Nothing of the request or the response is changed
+// there, and no credential passes through this mod.
+const DESKTOP = 'claude-desktop'
+const TERMINALS = ['cli', 'sdk-cli']
 const SOCKET_SUFFIX = '/Library/Application Support/AuthManager/claude-desktop-relay.sock'
 const MAX_ATTEMPTS = 3
 const REDACTED = '[redacted]'
@@ -23,7 +32,7 @@ type LeaseReply = {
 }
 
 type SwapState = {
-  isDesktop: boolean | null
+  entry: string | undefined | null
   socketPath: string | null
   stripRedacted: boolean | null
   statusShown: boolean
@@ -306,12 +315,11 @@ function buildSwappedHeaders(
   return out
 }
 
-async function resolveDesktop(state: SwapState, $: EngineInterface): Promise<boolean> {
-  if (state.isDesktop === null) {
-    const entry = await $.env.get('CLAUDE_CODE_ENTRYPOINT')
-    state.isDesktop = entry === 'claude-desktop'
+async function resolveEntry(state: SwapState, $: EngineInterface): Promise<string | undefined> {
+  if (state.entry === null) {
+    state.entry = await $.env.get('CLAUDE_CODE_ENTRYPOINT')
   }
-  return state.isDesktop
+  return state.entry
 }
 
 async function resolveSocket(state: SwapState, $: EngineInterface): Promise<string | undefined> {
@@ -380,9 +388,31 @@ async function reportOutcome(
   }
 }
 
+// Tells AuthBaton that a terminal request was refused; it answers once the default login in the
+// native store has been brought up to date, a second or two, and in 15 seconds whatever happens.
+async function reportRefused(
+  $: EngineInterface,
+  socketPath: string | undefined,
+  entry: string,
+): Promise<void> {
+  if (!socketPath) {
+    return
+  }
+  try {
+    await $.http.fetch('http://authbaton/v1/refused', {
+      method: 'POST',
+      socketPath,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ entry }),
+    })
+  } catch {
+    // AuthBaton is not running: the 401 goes back at once.
+  }
+}
+
 export const register: Register = on => {
   const state: SwapState = {
-    isDesktop: null,
+    entry: null,
     socketPath: null,
     stripRedacted: null,
     statusShown: false,
@@ -398,8 +428,14 @@ export const register: Register = on => {
     if (!isMessagesUrl(e.url)) {
       return next(e)
     }
-    if (!(await resolveDesktop(state, $))) {
-      return next(e)
+    const entry = await resolveEntry(state, $)
+    if (entry !== DESKTOP) {
+      const res = await next(e)
+      const refused = 'value' in res && res.value?.status === 401
+      if (refused && entry !== undefined && TERMINALS.includes(entry)) {
+        await reportRefused($, await resolveSocket(state, $), entry)
+      }
+      return res
     }
     const socketPath = await resolveSocket(state, $)
     if (!socketPath) {

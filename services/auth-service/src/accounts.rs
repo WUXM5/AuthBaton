@@ -145,6 +145,10 @@ pub struct Accounts {
     relay_renewed: Arc<AtomicBool>,
     /// When the relay's tokens were last re-read for a lease that waits for a renewed one.
     relay_wait_sync: Option<std::time::Instant>,
+    /// The report of a refused terminal session that the write under way will answer.
+    native_refusal: Option<u64>,
+    /// When the access in the native store was last brought up to date for such a report.
+    native_resynced: Option<std::time::Instant>,
     network: crate::network_switch::Runtime,
     netwatch: crate::network_watch::Runtime,
     usage: crate::usage::Runtime,
@@ -340,6 +344,8 @@ impl Accounts {
             relay_pending_switch: None,
             relay_renewed: Arc::new(AtomicBool::new(false)),
             relay_wait_sync: None,
+            native_refusal: None,
+            native_resynced: None,
             network: crate::network_switch::Runtime::off(),
             netwatch: crate::network_watch::Runtime::off(),
             usage: crate::usage::Runtime::off(),
@@ -1733,6 +1739,7 @@ impl Accounts {
         self.antigravity_cloud();
         self.antigravity_external();
         self.external_tick();
+        self.tick_native_refused();
         if self
             .reset_job
             .as_ref()
@@ -2092,6 +2099,34 @@ impl Accounts {
             self.relay_wait_sync = Some(std::time::Instant::now());
         }
         self.sync_claude_desktop_relay(reread);
+    }
+    /// Terminal sessions refused with the default Claude login wait on the relay's `/v1/refused`
+    /// until the access in the native store is the one in force (`native_resync`). One round
+    /// answers every report that came in before it started. A report within moments of a round is
+    /// answered at once: whoever is refused then holds what that round left, or another would
+    /// bring nothing newer.
+    fn tick_native_refused(&mut self) {
+        const APART: std::time::Duration = std::time::Duration::from_secs(3);
+        if let Some(ticket) = self.native_refusal {
+            if !self.native_resync_running() {
+                self.native_refusal = None;
+                self.native_resynced = Some(std::time::Instant::now());
+                self.claude_desktop_relay.settle_refused(ticket);
+            }
+            return;
+        }
+        let Some(ticket) = self.claude_desktop_relay.refused_pending() else {
+            return;
+        };
+        if self.native_resynced.is_some_and(|at| at.elapsed() < APART) {
+            self.claude_desktop_relay.settle_refused(ticket);
+            return;
+        }
+        match self.native_resync() {
+            cloud_accounts::Resync::Started => self.native_refusal = Some(ticket),
+            cloud_accounts::Resync::Nothing => self.claude_desktop_relay.settle_refused(ticket),
+            cloud_accounts::Resync::Busy => {}
+        }
     }
     /// The default login follows the account the Code relay moved to. An external row goes in
     /// with access leased for this use: asked for first when missing, and the switch follows it.
