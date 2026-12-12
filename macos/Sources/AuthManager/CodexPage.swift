@@ -219,7 +219,7 @@ struct CodexPage: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .help(state.help(port: desktop.port))
+        .help(state.help)
         .accessibilityLabel("Codex 桌面连接：\(state.short)")
     }
 
@@ -229,14 +229,16 @@ struct CodexPage: View {
         if let desktop = directory.desktop, desktop.enabled {
             let current = directory.current("codex")
             if !desktop.connected {
-                Banner(glyph: .desktop, text: directory.relayOn("codex") && directory.resets("codex")
-                       ? "Codex 桌面没连上，现在换不了号，见底时只会重置。" : "Codex 桌面没连上，现在换不了号。") {
+                let resets = directory.relayOn("codex") && directory.resets("codex")
+                Banner(glyph: .desktop, text: desktop.failureText(resets: resets)) {
                     Button("连接详情") { sheet = .desktopConnection }.buttonStyle(.pill(.link))
-                    Button(desktop.busy ? "正在重开…" : "以调试模式重新打开") {
-                        Task { await service.accountOperation("accounts.desktop_launch") }
+                    if desktop.canRelaunch {
+                        Button(desktop.busy ? "正在重开…" : "以调试模式重新打开") {
+                            Task { await service.accountOperation("accounts.desktop_launch") }
+                        }
+                        .buttonStyle(.pill(.onAttention, height: 22))
+                        .disabled(service.accountBusy || directory.busy || directory.recoveryNeeded || desktop.busy)
                     }
-                    .buttonStyle(.pill(.onAttention, height: 22))
-                    .disabled(service.accountBusy || directory.busy || directory.recoveryNeeded || desktop.busy)
                 }
             } else if let current, desktop.selected != current.id {
                 Banner(glyph: .desktop, text: "Codex 桌面已连上，但还在用自己的登录；接管后才能热切换（当前账号不变）。") {
@@ -258,20 +260,30 @@ struct DesktopWiring {
 
     init(_ desktop: DesktopConnection, current: ManagedAccount?) {
         self.desktop = desktop
-        ownLogin = desktop.enabled && desktop.connected && current.map { desktop.selected != $0.id } == true
+        ownLogin = desktop.enabled && desktop.connected && !desktop.managed && current != nil
     }
 
     var plain: Bool { !desktop.enabled }
     var lost: Bool { desktop.enabled && !desktop.connected }
     var attention: Bool { lost || ownLogin }
     var dot: Color? { plain ? nil : attention ? Palette.attentionDot : Palette.brand }
-    var short: String { plain ? "普通切换" : lost ? "没连上" : ownLogin ? "未接管" : "热切换" }
+    var short: String {
+        if plain { return "普通切换" }
+        if !lost { return desktop.managed ? "热切换" : ownLogin ? "未接管" : "已连接" }
+        switch desktop.issue {
+        case "incompatible": return "接口不兼容"
+        case "service": return "服务异常"
+        case "port": return "端口未监听"
+        case "reopen": return "需重新打开"
+        default: return "没连上"
+        }
+    }
 
-    func help(port: UInt16) -> String {
+    var help: String {
         plain ? "热切换关着：换号前要先退出 Codex 桌面，点开可以重新打开"
-            : lost ? "Codex 桌面没连上调试端口 \(port)，现在换不了号"
-            : ownLogin ? "Codex 桌面已连上，但还在用自己的登录"
-            : "Codex 桌面已连上并已接管（端口 \(port)）"
+            : lost ? (desktop.message.isEmpty ? "Codex 桌面没连上，点开查看连接详情" : desktop.message)
+            : !desktop.managed ? desktop.message
+            : "Codex 桌面已连上并已接管（端口 \(desktop.port)）"
     }
 }
 

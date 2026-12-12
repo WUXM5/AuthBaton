@@ -200,12 +200,16 @@ struct SwitchSheet: View {
     private var blocked: some View {
         let desktop = directory?.desktop
         let restarting = working || attempt?.pending == true
+        let canRelaunch = desktop?.canRelaunch == true
         return SheetScaffold(title: "现在还换不到「\(account.displayName)」",
-                             lead: "热切换需要连上 Codex 桌面；现在没连上，选一种方式继续。") {
+                             lead: canRelaunch ? "热切换需要连上 Codex 桌面；现在没连上，选一种方式继续。"
+                                : "热切换暂时不可用。可等连接恢复，或退出桌面和 CLI 后改用普通切换。") {
             Handoff(from: from, to: account, blocked: attempt?.message ?? desktop?.message ?? "桌面没连上")
             VStack(alignment: .leading, spacing: 9) {
-                choice(!plainChoice, title: "以调试模式重启桌面并换上", recommended: true,
-                       detail: "桌面没有任务运行时，自动重启并以调试模式连上后直接换号；有任务在跑不会强退。") { plainChoice = false }
+                if canRelaunch {
+                    choice(!plainChoice, title: "以调试模式重启桌面并换上", recommended: true,
+                           detail: "桌面没有任务运行时，自动重启并以调试模式连上后直接换号；有任务在跑不会强退。") { plainChoice = false }
+                }
                 if let attempt, attempt.pending {
                     HStack(spacing: 5) {
                         ProgressView().controlSize(.mini)
@@ -225,8 +229,8 @@ struct SwitchSheet: View {
                     Task { await service.accountOperation("accounts.desktop", params: LoginParams(enabled: false)) }
                 }
                 .buttonStyle(.pill(.primary, height: 27)).keyboardShortcut(.defaultAction)
-                .disabled(service.accountBusy || desktop?.busy == true)
-            } else {
+                .disabled(restarting || service.accountBusy || desktop?.busy == true)
+            } else if canRelaunch {
                 Button(restarting ? "正在重启…" : attempt?.state == "failed" ? "重试" : "重启桌面并换上") {
                     working = true
                     let started = Date().timeIntervalSince1970.rounded(.down) - 1

@@ -462,10 +462,12 @@ struct DesktopConnection: Decodable, Equatable, Sendable {
     let port: UInt16
     let selected: String?
     let connected: Bool
-    // AuthManager supplies the desktop's login. Connected alone only means its debug port answers.
+    // Connected means that the desktop answered the identity probe, including signed out.
     let managed: Bool
     let busy: Bool
     let message: String
+    let issue: String?
+    var canRelaunch: Bool { enabled && !connected && (issue == "port" || issue == "reopen") }
     let action: Action?
     struct Action: Decodable, Sendable, Equatable {
         let id: String

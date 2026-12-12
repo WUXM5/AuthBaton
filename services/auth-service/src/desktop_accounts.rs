@@ -1,5 +1,5 @@
 use super::*;
-use crate::desktop::{self, Completion, Refresh};
+use crate::desktop::{self, Completion, ConnectionIssue, Refresh};
 
 impl Accounts {
     pub fn configure_desktop(&mut self, enabled: Option<bool>, port: Option<u16>) -> Result<()> {
@@ -46,6 +46,9 @@ impl Accounts {
         if self.desktop.connected {
             return Err("Codex 桌面已经连上，不用重新打开");
         }
+        if self.desktop.issue == Some(ConnectionIssue::Incompatible) {
+            return Err(desktop::INCOMPATIBLE);
+        }
         let running = (self.desktop.running)()?;
         if running && (self.desktop.turns_running)(&self.sources.codex_home)? {
             return Err("Codex 里还有任务在运行，桌面不会被重启；等任务结束后再点");
@@ -58,6 +61,7 @@ impl Accounts {
         {
             return Err("Codex 桌面还在启动，等它启动完再点");
         }
+        let root = self.root.clone();
         let (relaunch, port) = (self.desktop.relaunch, self.db.desktop.port);
         self.desktop.message = if running {
             "正在以调试模式重启 Codex 桌面；没有任务在运行"
@@ -67,7 +71,7 @@ impl Accounts {
         .into();
         self.desktop_log("restart", None, "用户点了以调试模式重新打开");
         self.desktop.job = Some(std::thread::spawn(move || {
-            Completion::Restart(relaunch(port))
+            Completion::Restart(relaunch(&root, port))
         }));
         Ok(())
     }
@@ -79,10 +83,10 @@ impl Accounts {
             && self.db.desktop.enabled
             && self.db.desktop.selected.as_deref() == Some(id)
             && self.desktop_managed()
-            && !(self.desktop.other_clients)()
+            && !self.desktop.has_other_clients()
     }
     // AuthManager supplies the desktop's login: the desktop is connected in external mode and
-    // bound to the selected account. Connected alone only means its debug port answers.
+    // bound to the selected account. A successful probe alone also includes signed out.
     pub(super) fn desktop_managed(&self) -> bool {
         let Some(index) = self
             .db
@@ -94,6 +98,7 @@ impl Accounts {
             return false;
         };
         self.desktop.connected
+            && self.desktop.channel_ready()
             && self.desktop.bound
             && self.desktop.mode.as_deref() == Some("chatgptAuthTokens")
             && self.db.accounts[index]
@@ -168,6 +173,7 @@ impl Accounts {
         // Already logged in to this account by AuthManager: only the default file and the record
         // are left, so there is no login and running tasks do not matter.
         if self.desktop.connected
+            && self.desktop.channel_ready()
             && self.desktop.mode.as_deref() == Some("chatgptAuthTokens")
             && owner.is_some()
             && self.desktop.owner == owner
@@ -191,6 +197,9 @@ impl Accounts {
         if !self.db.desktop.enabled {
             return Err("请先开启热切换");
         }
+        if self.desktop.issue == Some(ConnectionIssue::Incompatible) {
+            return Err(desktop::INCOMPATIBLE);
+        }
         if self.automation.job.is_some() || self.db.automation.run.is_some() {
             return Err("请等待自动额度流程完成");
         }
@@ -207,13 +216,14 @@ impl Accounts {
         if (self.desktop.turns_running)(&self.sources.codex_home)? {
             return Err("Codex 里还有任务在运行，桌面不会被重启；等任务结束后再切换");
         }
+        let root = self.root.clone();
         let (relaunch, port, id) = (self.desktop.relaunch, self.db.desktop.port, id.to_string());
         self.desktop.message = "正在以调试模式重启 Codex 桌面；没有任务在运行".into();
         self.desktop.action_feedback(&id, "relaunching");
         self.desktop_log("relaunch", Some(&id), "以调试模式重启桌面，连上后切换");
         self.desktop.job = Some(std::thread::spawn(move || Completion::Relaunch {
             id,
-            result: relaunch(port),
+            result: relaunch(&root, port),
         }));
         Ok(())
     }
@@ -224,7 +234,7 @@ impl Accounts {
         if self.storage_fault.get() {
             return Err("账号数据库不可写，已停止切换");
         }
-        if (self.desktop.other_clients)() {
+        if self.desktop.has_other_clients() {
             return Err(
                 "VS Code 的 Codex 插件或独立 Codex CLI 正在运行；请停用插件（或退出 VS Code）并退出 CLI 后再切换",
             );
@@ -243,7 +253,7 @@ impl Accounts {
     // A cloud row's access-only login reaches the default file on completion, under the cloud's
     // own journal; the access-only login of a cloud row switched away from is never saved.
     pub(super) fn commit_desktop(&mut self, id: &str, observed: Value) -> Result<()> {
-        if (self.desktop.other_clients)() {
+        if self.desktop.has_other_clients() {
             return Err("检测到 VS Code 的 Codex 插件或独立 Codex CLI，切换未开始");
         }
         // A cloud or external row: its leased access reaches the default file on completion.
@@ -338,12 +348,30 @@ impl Accounts {
         } else {
             self.desktop_log("apply", Some(&id), "把这个账号登录到桌面并写入默认文件");
         }
+        let applying = desktop::Target::default();
+        self.desktop.applying = Some((id.clone(), applying.clone()));
         self.desktop.job = Some(std::thread::spawn(move || {
             #[cfg(not(test))]
             let renewal = renew();
             let (renewed, fresh) = renewal;
             let result = (|| {
-                let target = fresh?.unwrap_or(target);
+                let fresh = fresh?;
+                // A just-renewed cloud lease is merged at completion. Until then
+                // the lease in the directory is the one we already rejected.
+                if fresh.is_none() {
+                    let login_hash = if logged_in {
+                        observed["hash"].as_str().map(str::to_owned)
+                    } else {
+                        desktop::access_hash(&target)
+                    }
+                    .ok_or("无法确认桌面登录凭据")?;
+                    *applying.lock().unwrap() = Some(desktop::Applying {
+                        owner: metadata.owner.clone(),
+                        login_hash,
+                        replacement: None,
+                    });
+                }
+                let target = fresh.unwrap_or(target);
                 let auth = desktop::external_auth(&target)?;
                 let mut value = if logged_in {
                     client.call("bind", json!({"owner":metadata.owner}))?
@@ -354,6 +382,15 @@ impl Accounts {
                     )?
                 };
                 validate_applied(&value, &metadata.owner)?;
+                let replacement = applying.lock().unwrap().take().and_then(|t| t.replacement);
+                let target = if let Some(replacement) = replacement {
+                    if desktop::access_hash(&replacement).as_deref() != value["hash"].as_str() {
+                        return Err("桌面尚未采用续期后的凭据，稍后重新核对");
+                    }
+                    replacement
+                } else {
+                    target
+                };
                 // Re-read after the desktop relinquishes managed auth, preserving its latest generation.
                 let latest = native
                     .login_or_projection(&platform)?
@@ -367,12 +404,9 @@ impl Accounts {
                         if to_cloud {
                             // The default file follows on completion.
                         } else if previous_bundle.same_owner(&target)? {
-                            // A→A adoption must never roll back a generation refreshed by the desktop
-                            // during its preflight reads. External mode has now relinquished that writer.
-                            if latest != target {
-                                value=client.call("update",json!({"owner":metadata.owner,"previousOwner":metadata.owner,"auth":desktop::external_auth(&latest)?}))?;
-                                validate_applied(&value, &metadata.owner)?;
-                            }
+                            // The desktop can rotate the default login while we
+                            // adopt it. Preserve that generation and supply it
+                            // on demand. A second login would reload the window.
                             committed = latest;
                         } else {
                             native.apply(&platform, &latest, &target)?;
@@ -417,14 +451,34 @@ impl Accounts {
                 },
             );
         }
+        // A 401 blocks account/read, including one in bind or apply. Always service
+        // the socket before waiting on any desktop operation or automation batch.
+        if self.db.desktop.enabled
+            && self.desktop.refresh.is_none()
+            && let Some(request) = self.desktop.link.as_ref().and_then(|l| l.take_request())
+        {
+            self.accept_refresh(request);
+        }
+        if self.desktop.refresh.is_some() {
+            self.advance_refresh();
+            return;
+        }
         if self.desktop.job.as_ref().is_some_and(|j| j.is_finished()) {
             // Retry delay starts at completion, so slow/unavailable bridges cannot
             // keep configuration controls perpetually occupied.
             self.desktop.last_poll = now();
             let completion = self.desktop.job.take().unwrap().join();
+            self.desktop.applying = None;
             match completion {
                 Ok(Completion::Preflight { id, result }) => {
                     // A refusal for busy threads logs which ones, so a block can be traced later.
+                    if let Ok(value) = &result
+                        && value["ok"] != true
+                        && !desktop::declined_for_tasks(value)
+                    {
+                        self.desktop.issue =
+                            Some(ConnectionIssue::from_code(value["code"].as_str()));
+                    }
                     let (failure, busy) = match result {
                         Err(message) => (Some(message.to_string()), None),
                         Ok(value) if value["ok"] != true => (
@@ -532,6 +586,26 @@ impl Accounts {
                     }
                 },
                 Ok(Completion::Observe(result)) => match result {
+                    Ok(value) if value["ok"] != true => {
+                        let code = value["code"].as_str();
+                        let issue = ConnectionIssue::from_code(code);
+                        let message = desktop::error_message(code);
+                        // A failed poll used to leave no trace. Record a transition once,
+                        // using only our fixed messages, never the renderer's reply.
+                        if code != Some("bridge_not_ready") && self.desktop.issue != Some(issue) {
+                            self.desktop_log("connection_failed", None, message);
+                        }
+                        self.desktop.connected = false;
+                        self.desktop.target = None;
+                        self.desktop.issue = Some(issue);
+                        self.desktop.message = message.into();
+                        if issue == ConnectionIssue::Incompatible
+                            && let Some((id, _)) = self.desktop.pending_switch.take()
+                        {
+                            self.desktop.message = format!("{message}；切换未开始");
+                            self.desktop.action_feedback(&id, "failed");
+                        }
+                    }
                     Ok(value) => {
                         self.observe_strategy_usage(&value);
                         if let Err(message) = self.desktop.observed(&value) {
@@ -576,36 +650,20 @@ impl Accounts {
                                 let client = self.desktop.client(&self.db.desktop);
                                 let owner = self.desktop.owner.clone().unwrap();
                                 self.desktop.job = Some(std::thread::spawn(move || {
-                                    Completion::Update(client.call("bind", json!({"owner":owner})))
+                                    Completion::Bind(client.call("bind", json!({"owner":owner})))
                                 }));
-                                self.desktop.message = "正在恢复桌面续期回调".into();
-                                self.desktop_log("bind", Some(&id), "恢复桌面续期回调");
+                                self.desktop.message = "正在恢复桌面账号绑定".into();
+                                self.desktop_log("bind", Some(&id), "恢复桌面账号绑定");
                                 return;
                             }
                             self.desktop.message = "桌面与全局默认一致，已由 AuthBaton 接管".into();
-                            if self.desktop.refresh.is_none()
-                                && self.db.switch.is_none()
-                                && let Some(request) =
-                                    value["requests"].as_array().and_then(|r| r.first())
-                            {
-                                self.desktop_log("refresh_requested", Some(&id), "桌面请求续期");
-                                self.desktop.refresh = Some(Refresh {
-                                    id: request["id"].clone(),
-                                    epoch: request["epoch"].clone(),
-                                    instance: value["instance"].as_str().unwrap_or("").into(),
-                                    account_id: id,
-                                    deadline: now() + 7
-                                        - (request["ageMs"].as_u64().unwrap_or(7000) / 1000).min(7),
-                                    hash: value["hash"].as_str().unwrap_or("").into(),
-                                    attempted: false,
-                                });
-                            }
                         }
                     }
                     Err(e) => {
                         self.desktop.connected = false;
                         self.desktop.message = e.into();
                         self.desktop.target = None;
+                        self.desktop.issue = Some(ConnectionIssue::Other);
                     }
                 },
                 Ok(Completion::Relaunch { id, result }) => match result {
@@ -614,6 +672,7 @@ impl Accounts {
                         // the switch waits until the new one has been polled.
                         self.desktop.target = None;
                         self.desktop.connected = false;
+                        self.desktop.issue = None;
                         self.desktop.pending_switch = Some((id.clone(), now() + 60));
                         self.desktop.last_poll = 0;
                         self.desktop.message = "桌面已以调试模式重启，正在连接并切换".into();
@@ -627,6 +686,7 @@ impl Accounts {
                 Ok(Completion::Restart(result)) => match result {
                     Ok(()) => {
                         self.desktop.target = None;
+                        self.desktop.issue = None;
                         self.desktop.last_poll = 0;
                         self.desktop.message = "Codex 桌面已以调试模式重启".into();
                     }
@@ -638,19 +698,14 @@ impl Accounts {
                             format!("Codex 桌面未能以调试模式重启：{message}");
                     }
                 },
-                Ok(Completion::Reply(result)) => {
-                    if let Err(e) = result {
-                        self.desktop.message = e.into();
-                    }
-                }
-                Ok(Completion::Update(result)) => match result {
+                Ok(Completion::Bind(result)) => match result {
                     Ok(value) if value["confirmed"] == true => {
                         let _ = self.desktop.observed(&value);
                     }
                     _ => {
-                        self.desktop_log("update_unconfirmed", None, "桌面更新尚未确认");
+                        self.desktop_log("bind_unconfirmed", None, "桌面账号绑定尚未确认");
                         self.desktop.connected = false;
-                        self.desktop.message = "新凭据已保存，桌面更新尚未确认".into();
+                        self.desktop.message = "桌面账号绑定尚未确认，稍后重新核对".into();
                     }
                 },
                 Err(_) => {
@@ -664,7 +719,7 @@ impl Accounts {
             }
         }
         // A relay run waiting on the switch, or stopped for the person to check, still needs the poll:
-        // it finishes a login whose reply was lost and answers the desktop's renewal requests.
+        // it finishes a login whose reply was lost.
         if !self.db.desktop.enabled
             || self.storage_fault.get()
             || self.desktop.job.is_some()
@@ -676,88 +731,6 @@ impl Accounts {
                 )
             })
         {
-            return;
-        }
-        if let Some(refresh) = self.desktop.refresh.clone() {
-            // Never send a generation from a different binding, even when work finished later.
-            let bound = self.db.desktop.selected.as_deref() == Some(&refresh.account_id)
-                && self.desktop.instance.as_deref() == Some(&refresh.instance)
-                && self.db.switch.is_none();
-            if !bound || now() >= refresh.deadline {
-                self.reply_refresh(None);
-                return;
-            }
-            // A cloud row's newest login is its lease in memory; without one, a lease is asked for below.
-            let cloud_id = self
-                .cloud_lease_id(&refresh.account_id)
-                .map(str::to_string);
-            let external = self.is_external(&refresh.account_id);
-            let bundle = match self
-                .index(&refresh.account_id)
-                .and_then(|index| self.bundle(&self.db.accounts[index]))
-            {
-                Ok(bundle) => Some(bundle),
-                Err(_) if cloud_id.is_some() || external => None,
-                Err(_) => {
-                    self.reply_refresh(None);
-                    return;
-                }
-            };
-            use sha2::{Digest, Sha256};
-            // A renewal is never pushed to the desktop: logging it in again rebuilds its windows.
-            // Codex asks only after a 401 and then retries once, so it gets the newer token here,
-            // at once and offline, even while another account's check holds the job slot.
-            if let Some(bundle) = &bundle
-                && format!(
-                    "{:x}",
-                    Sha256::digest(
-                        bundle.credential["tokens"]["access_token"]
-                            .as_str()
-                            .unwrap_or("")
-                            .as_bytes()
-                    )
-                ) != refresh.hash
-                && self.desktop_owns(&refresh.account_id)
-            {
-                self.reply_refresh(desktop::external_auth(bundle).ok());
-                return;
-            }
-            if let Some(cloud_id) = cloud_id {
-                self.refresh_from_cloud(&refresh, cloud_id);
-                return;
-            }
-            if external {
-                if self.external_refreshing(&refresh.account_id) {
-                    return;
-                }
-                if refresh.attempted {
-                    self.reply_refresh(None);
-                    return;
-                }
-                if let Some(r) = self.desktop.refresh.as_mut() {
-                    r.attempted = true;
-                }
-                if self.refresh_from_external(&refresh.account_id) {
-                    self.desktop_log(
-                        "refresh_start",
-                        Some(&refresh.account_id),
-                        "向外部来源要新的 Access 给桌面",
-                    );
-                } else {
-                    self.reply_refresh(None);
-                }
-                return;
-            }
-            if self.job.is_none() {
-                if refresh.attempted {
-                    self.reply_refresh(None);
-                    return;
-                }
-                if let Some(r) = self.desktop.refresh.as_mut() {
-                    r.attempted = true;
-                }
-                self.start_desktop_refresh(&refresh.account_id);
-            }
             return;
         }
         if let Some((id, deadline)) = self.desktop.pending_switch.clone() {
@@ -791,9 +764,10 @@ impl Accounts {
             return;
         }
         self.desktop.last_poll = now();
+        self.desktop.connect(&self.root, self.db.desktop.port);
         let client = self.desktop.client(&self.db.desktop);
         self.desktop.job = Some(std::thread::spawn(move || {
-            Completion::Observe(client.call("poll", Value::Null))
+            Completion::Observe(client.raw("poll", Value::Null))
         }));
     }
     // Codex itself never logs in with external tokens; only AuthManager does. So a desktop on such
@@ -911,6 +885,7 @@ impl Accounts {
         {
             return false;
         }
+        let root = self.root.clone();
         let (relaunch, port) = (self.desktop.relaunch, self.db.desktop.port);
         self.desktop_log(
             "restart",
@@ -919,9 +894,135 @@ impl Accounts {
         );
         self.desktop.message = "Codex 桌面没有开启热切换，正在以调试模式重启".into();
         self.desktop.job = Some(std::thread::spawn(move || {
-            Completion::Restart(relaunch(port))
+            Completion::Restart(relaunch(&root, port))
         }));
         true
+    }
+    pub(super) fn accept_refresh(&mut self, request: crate::desktop_link::Request) {
+        let Some((id, owner, hash)) = self.refresh_binding() else {
+            return;
+        };
+        if request.deadline <= std::time::Instant::now()
+            || !owner
+                .rsplit_once(':')
+                .is_some_and(|(_, w)| w == request.workspace)
+        {
+            return;
+        }
+        self.desktop_log("refresh_requested", Some(&id), "桌面请求续期");
+        self.desktop.refresh = Some(Refresh {
+            reply: request.reply,
+            owner,
+            account_id: id,
+            hash,
+            switching: self.desktop.applying.is_some(),
+            deadline: request.deadline,
+            attempted: false,
+        });
+    }
+
+    // Bind only to the confirmed login or the one target that passed preflight.
+    // Never look up an account by the workspace supplied in a server request.
+    fn refresh_binding(&self) -> Option<(String, String, String)> {
+        if let Some((id, ctx)) = &self.desktop.applying {
+            let target = ctx.lock().ok()?;
+            let target = target.as_ref()?;
+            return Some((id.clone(), target.owner.clone(), target.login_hash.clone()));
+        }
+        let id = self.db.desktop.selected.as_ref()?;
+        let owner = self.desktop.owner.as_ref()?;
+        let account = &self.db.accounts[self.index(id).ok()?];
+        if !self.desktop.connected
+            || !account.native
+            || self.desktop.mode.as_deref() != Some("chatgptAuthTokens")
+            || &account.metadata.as_ref()?.owner != owner
+        {
+            return None;
+        }
+        Some((id.clone(), owner.clone(), self.desktop.hash.clone()?))
+    }
+
+    fn advance_refresh(&mut self) {
+        let refresh = self.desktop.refresh.clone().unwrap();
+        if std::time::Instant::now() >= refresh.deadline
+            || self.storage_fault.get()
+            || self.db.switch.is_some()
+            || !self.db.desktop.enabled
+            || self.desktop.applying.is_some() != refresh.switching
+            || !self.desktop.channel_ready()
+            || !self.refresh_binding().is_some_and(|(id, owner, hash)| {
+                id == refresh.account_id && owner == refresh.owner && hash == refresh.hash
+            })
+        {
+            self.reply_refresh(None);
+            return;
+        }
+        // A cloud row's newest login is its lease in memory; without one, a lease is asked for below.
+        let cloud_id = self.cloud_lease_id(&refresh.account_id).map(str::to_string);
+        let external = self.is_external(&refresh.account_id);
+        let bundle = match self
+            .index(&refresh.account_id)
+            .and_then(|index| self.bundle(&self.db.accounts[index]))
+        {
+            Ok(bundle) => Some(bundle),
+            Err(_) if cloud_id.is_some() || external => None,
+            Err(_) => {
+                self.reply_refresh(None);
+                return;
+            }
+        };
+        // A newly issued generation goes straight back over the original
+        // socket, without waiting for a second UI round trip.
+        if let Some(bundle) = bundle
+            && desktop::access_hash(&bundle).is_some_and(|current| current != refresh.hash)
+        {
+            if self.desktop.has_other_clients()
+                || !bundle
+                    .access_metadata()
+                    .is_ok_and(|m| m.owner == refresh.owner)
+            {
+                self.reply_refresh(None);
+                return;
+            }
+            self.reply_refresh(Some(bundle));
+            return;
+        }
+        if let Some(cloud_id) = cloud_id {
+            self.refresh_from_cloud(&refresh, cloud_id);
+            return;
+        }
+        if external {
+            if self.external_refreshing(&refresh.account_id) {
+                return;
+            }
+            if refresh.attempted {
+                self.reply_refresh(None);
+                return;
+            }
+            if let Some(r) = self.desktop.refresh.as_mut() {
+                r.attempted = true;
+            }
+            if self.refresh_from_external(&refresh.account_id) {
+                self.desktop_log(
+                    "refresh_start",
+                    Some(&refresh.account_id),
+                    "向外部来源要新的 Access 给桌面",
+                );
+            } else {
+                self.reply_refresh(None);
+            }
+            return;
+        }
+        if self.job.is_none() {
+            if refresh.attempted {
+                self.reply_refresh(None);
+                return;
+            }
+            if let Some(r) = self.desktop.refresh.as_mut() {
+                r.attempted = true;
+            }
+            self.start_desktop_refresh(&refresh.account_id);
+        }
     }
     /// The desktop was refused with the cloud row's newest access: the cloud renews it when asked
     /// for a lease naming the refused version. Its answer is merged on the next tick, and the
@@ -969,7 +1070,7 @@ impl Accounts {
             if self.is_external(id) {
                 return Err("这个账号由外部来源续期；新的 Access 到了再给桌面");
             }
-            if !self.desktop_owns(id) {
+            if self.desktop.has_other_clients() {
                 return Err("当前登录被其他 Codex 客户端占用，桌面续期已延后");
             }
             let index = self.index(id)?;
@@ -990,7 +1091,10 @@ impl Accounts {
                 platform: self.platform.clone(),
                 profile: self.root.join("profiles").join(format!("check-{id}")),
                 codex: self.codex.clone(),
-                native: Some(self.native("codex")?),
+                native: self.db.accounts[index]
+                    .native
+                    .then(|| self.native("codex"))
+                    .transpose()?,
             };
             self.db.accounts[index].state = "checking".into();
             self.db.accounts[index].message = "正在为 Codex 桌面续期".into();
@@ -1013,26 +1117,37 @@ impl Accounts {
             }
         }
     }
-    fn reply_refresh(&mut self, auth: Option<Value>) {
+    fn reply_refresh(&mut self, bundle: Option<Bundle>) {
         let Some(r) = self.desktop.refresh.take() else {
             return;
         };
+        let auth = bundle.as_ref().and_then(|b| desktop::external_auth(b).ok());
+        // A queued reply is not an acknowledgement. The next verified status
+        // is the only writer of the observed hash. During a switch keep the
+        // replacement until the apply worker can compare it to that status.
+        let mut guard = self
+            .desktop
+            .applying
+            .as_ref()
+            .map(|(_, target)| target.lock().unwrap());
+        let success = auth.is_some();
+        let sent = r.reply.try_send(auth).is_ok();
+        if sent
+            && success
+            && let Some(t) = guard.as_deref_mut().and_then(Option::as_mut)
+        {
+            t.replacement = bundle;
+        }
+        drop(guard);
         self.desktop_log(
             "refresh_reply",
             Some(&r.account_id),
-            if auth.is_some() {
+            if sent && success {
                 "回复新令牌"
             } else {
                 "没有回复令牌（超时、账号已变或续期失败）"
             },
         );
-        let client = self.desktop.client(&self.db.desktop);
-        self.desktop.job = Some(std::thread::spawn(move || {
-            Completion::Reply(client.call(
-                "reply",
-                json!({"id":r.id,"epoch":r.epoch,"instance":r.instance,"auth":auth}),
-            ))
-        }));
     }
     fn merge_renewed(&mut self, id: &str, renewed: Option<crate::cloud::Patch>) {
         if let Some(patch) = renewed {

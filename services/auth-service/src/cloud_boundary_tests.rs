@@ -1391,20 +1391,8 @@ fn a_desktop_refused_with_a_cloud_rows_access_gets_the_cloud_to_renew_it() {
     finish_desktop(&mut m);
     assert_eq!(m.db.desktop.selected.as_deref(), Some("orbit"));
     let digest = |token: &str| format!("{:x}", Sha256::digest(token.as_bytes()));
-    let replied = || fs::read_to_string(f.root.join("reply-hash")).unwrap();
-    // The desktop's next poll: still holding `held`, asking for a token after a 401.
     let ask = |m: &mut Accounts, held: &Bundle| {
-        let owner = "codex:orbit:workspace-orbit";
-        fs::write(
-            f.root.join("poll.json"),
-            json!({"ok":true,"owner":owner,"boundOwner":owner,"mode":"chatgptAuthTokens","target":"synthetic-target",
-                "instance":"synthetic-instance","hash":digest(&access_of(held)),"requests":[{"id":7,"epoch":1,"ageMs":100}]})
-            .to_string(),
-        )
-        .unwrap();
-        m.desktop.last_poll = 0;
-        m.desktop_tick();
-        finish_desktop(m);
+        super::desktop_boundary_tests::ask_refresh(m, "workspace-orbit", digest(&access_of(held)))
     };
     let renewed = codex("orbit", "SYNTHETIC-orbit-cloud-renewed", 2);
     let mut next = lease_of("cloud-orbit", &renewed);
@@ -1418,31 +1406,36 @@ fn a_desktop_refused_with_a_cloud_rows_access_gets_the_cloud_to_renew_it() {
         _ => panic!("unexpected synthetic cloud action {action}"),
     });
     // Refused with the newest access there is: the cloud renews it, and the desktop gets that.
-    ask(&mut m, &first);
+    let reply = ask(&mut m, &first);
     assert_eq!(actions(&calls), ["lease"]);
     assert!(m.desktop.refresh.is_some(), "waits for the cloud's answer");
     m.cloud_tick();
     m.desktop_tick();
     finish_desktop(&mut m);
     assert!(m.desktop.refresh.is_none());
-    assert_eq!(replied(), digest(&access_of(&renewed)));
+    assert_eq!(
+        reply.try_recv().unwrap().unwrap()["accessToken"],
+        access_of(&renewed)
+    );
     // Holding an older access than the lease here: the newest goes back at once, without the cloud.
-    fs::remove_file(f.root.join("reply-hash")).unwrap();
-    ask(&mut m, &first);
+    let reply = ask(&mut m, &first);
     assert_eq!(actions(&calls), ["lease"]);
-    assert_eq!(replied(), digest(&access_of(&renewed)));
+    assert_eq!(
+        reply.try_recv().unwrap().unwrap()["accessToken"],
+        access_of(&renewed)
+    );
     // The cloud cannot renew it: the desktop gets the usual empty reply instead of waiting on.
     let failed = worker(|action, _, _| match action {
         "lease" => Err("synthetic outage"),
         _ => panic!("unexpected synthetic cloud action {action}"),
     });
-    ask(&mut m, &renewed);
+    let reply = ask(&mut m, &renewed);
     assert_eq!(actions(&failed), ["lease"]);
     m.cloud_tick();
     m.desktop_tick();
     finish_desktop(&mut m);
     assert!(m.desktop.refresh.is_none());
-    assert_eq!(replied(), digest(""));
+    assert!(reply.try_recv().unwrap().is_none());
     assert_eq!(actions(&failed), ["lease"], "asked once, not again");
 }
 

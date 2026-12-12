@@ -228,7 +228,7 @@ impl Accounts {
         if account.metadata.as_ref().map(|m| &m.owner) != self.desktop.owner.as_ref() {
             return Some("桌面与默认账号尚未确认一致，暂不换号");
         }
-        if (self.desktop.other_clients)() {
+        if self.desktop.has_other_clients() {
             return Some("检测到 VS Code 的 Codex 插件或独立 Codex CLI，桌面暂不换号");
         }
         None

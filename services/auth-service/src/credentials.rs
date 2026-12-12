@@ -1014,7 +1014,7 @@ pub fn external_client_running(provider: &str) -> bool {
 // sessions it starts (`claude.app/Contents/MacOS/claude`) are app bundles that use the desktop's own
 // token; only bare `claude` executables share the default login. Codex desktop's bundled CLI shares
 // `~/.codex/auth.json`, so it still counts.
-fn official_client(provider: &str, comm: &str) -> bool {
+pub(crate) fn official_client(provider: &str, comm: &str) -> bool {
     let name = Path::new(comm)
         .file_name()
         .and_then(|p| p.to_str())

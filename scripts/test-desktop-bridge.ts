@@ -5,30 +5,28 @@ import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
 const source=readFileSync(new URL('../macos/Sources/DesktopBridge/bridge.js',import.meta.url),'utf8');
-const preflightSource=readFileSync(new URL('../macos/Sources/DesktopBridge/preflight.js',import.meta.url),'utf8');
+const automatic=readFileSync(new URL('../macos/Sources/DesktopBridge/automatic.js',import.meta.url),'utf8');
 function jwt(user:string,generation=1):string {
     return `header.${Buffer.from(JSON.stringify({exp:2000000000,generation,'https://api.openai.com/auth':{chatgpt_user_id:user,chatgpt_account_id:`workspace-${user}`}})).toString('base64url')}.synthetic`;
 }
-// oldAdapter: phase of a page adapter left in the page by a release before 0.18.
-// oldBridge: a bridge an earlier release left in the page.
-function fixture(oldAdapter?:string,oldBridge?:any) {
-    let token=jwt('a'),mode:string|null='chatgpt',active=false,success=true,readFails=false,readMessage='synthetic-private-error',clockOffset=0,completionDelay=0,landed=true;
+function fixture(readyState='complete') {
+    let token=jwt('a'),mode:string|null='chatgpt',active=false,success=true,readFails=false,readMessage='synthetic-private-error',completionDelay=0,landed=true;
     // Latest turn status of a thread in systemError; null when the thread is not in that state.
     let errored:string|null=null;
     // How the thread was started: a background generation is ephemeral with its own source.
     let origin:{ephemeral?:boolean,threadSource?:string|null}={};
-    let reloads=0,disposed=0;
-    const listeners:((e:{data:any})=>void)[]=[], replies:any[]=[];
+    let reloads=0;
+    const listeners:((e:{data:any})=>void)[]=[];
     let injections=0;
     const emit=(data:any)=>listeners.forEach(l=>l({data}));
-    const notify=(method:string,params:any)=>emit({type:'mcp-notification',hostId:'local',method,params});
-    const send=async(message:any):Promise<void>=>{
-        if(message.type==='mcp-response') {
-            replies.push(message.response);
-            if(message.response.result)token=message.response.result.accessToken;
-            return;
-        }
+    const subscriptions=new Set<(m:any)=>void>();
+    const notify=(method:string,params:any)=>subscriptions.forEach(fn=>fn({method,params}));
+    const calls:string[]=[];
+    const request=async(message:any):Promise<any>=>{
+        assert.equal(message.hostId,'local');
+        assert.equal(message.type,undefined);
         const {id,method,params}=message.request;
+        calls.push(method);
         let result:any;
         switch(method) {
             // Signed out, Codex reports no method and no token.
@@ -49,23 +47,114 @@ function fixture(oldAdapter?:string,oldBridge?:any) {
             }
         });
     };
-    class Clock extends Date {static now():number{return Date.now()+clockOffset;}}
-    const context=vm.createContext({window:{electronBridge:{sendMessageFromView:send},addEventListener:(_:string,l:(e:any)=>void)=>listeners.push(l),removeEventListener:(_:string,l:(e:any)=>void)=>{const i=listeners.indexOf(l);if(i>=0)listeners.splice(i,1)}},location:{reload:()=>{reloads++}},crypto:webcrypto,TextEncoder,TextDecoder,Uint8Array,atob,Date:Clock,setTimeout,clearTimeout});
-    if(oldAdapter)context.__authManagerSelectiveUIV1={revision:6,state:()=>({phase:oldAdapter}),dispose:()=>{disposed++}};
-    if(oldBridge)context.__authManagerDesktopV1=oldBridge;
-    const ready=vm.runInContext(source,context);
-    const call=(operation:string,params:any={}):Promise<any>=>operation==='preflight'?vm.runInContext(preflightSource,context):context.__authManagerDesktopV1.call({operation,params});
+    const server={request};
+    const manager={async subscribe(options:any){
+        assert.equal(options.type,'notification');
+        assert.equal(options.key.hostId,'local');
+        const handler=(m:any)=>{ if(options.methods.includes(m.method)) options.listener(m); };
+        subscriptions.add(handler);
+        return {[Symbol.dispose](){subscriptions.delete(handler);}};
+    }};
+    let changeManager:(active:boolean)=>void=()=>{};
+    const appServerManagers={async subscribe(host:string,listener:(s:any)=>void){
+        assert.equal(host,'local');
+        changeManager=active=>listener(active?{status:'ready',manager}:{status:'unavailable'});
+        changeManager(true);
+        return {[Symbol.dispose](){changeManager=()=>{};}};
+    }};
+    const registry={appHost:{},appServices:{appServer:server,appServerManagers}};
+    const cache={synthetic:{exports:registry},other:{exports:{}}};
+    const document={readyState,querySelectorAll:()=>[
+        {src:'app://-/assets/entry.fixture.js'},{src:'app://-/assets/dependency.js'},{src:'https://example.invalid/entry.js'}
+    ]};
+    const load=async (url:string)=>{
+        assert.ok(url.startsWith('app://-/assets/'));
+        return url.endsWith('entry.fixture.js')?{__webpack_require__:{c:cache}}:{};
+    };
+    const context=vm.createContext({window:{electronBridge:{sendMessageFromView:()=>{throw Error('not implemented in Electron')}},
+        addEventListener:(_:string,l:(e:any)=>void)=>listeners.push(l)},document,location:{reload:()=>{reloads++}},crypto:webcrypto,TextEncoder,TextDecoder,Uint8Array,atob,Date,setTimeout,clearTimeout});
+    vm.runInContext(automatic,context);
+    const install=()=>vm.runInContext(source,context)(load);
+    const ready=install();
+    const call=async(operation:string,params:any={}):Promise<any>=>{
+        assert.equal(await ready,true);
+        return context.__authManagerDesktopV1.call({operation,params});
+    };
     const auth=(user:string,generation=1)=>({accessToken:jwt(user,generation),chatgptAccountId:`workspace-${user}`,chatgptPlanType:'pro'});
     const apply=(user:string)=>call('apply',{previousOwner:'codex:a:workspace-a',owner:`codex:${user}:workspace-${user}`,auth:auth(user)});
-    const refresh=(id:number,workspace='workspace-b')=>emit({type:'mcp-request',hostId:'local',request:{id,method:'account/chatgptAuthTokens/refresh',params:{reason:'unauthorized',previousAccountId:workspace}}});
-    return {ready,call,auth,apply,refresh,notify,replies,bridge:()=>context.__authManagerDesktopV1,listenerCount:()=>listeners.length,state:()=>({token,mode,injections,reloads,disposed,adapter:context.__authManagerSelectiveUIV1}),setActive:(v:boolean)=>{active=v},setOrigin:(v:{ephemeral?:boolean,threadSource?:string|null})=>{origin=v},setErrored:(v:string|null)=>{errored=v},setSuccess:(v:boolean)=>{success=v},setReadFails:(v:boolean,message?:string)=>{readFails=v;if(message)readMessage=message},advance:(ms:number)=>{clockOffset+=ms},setCompletionDelay:(ms:number)=>{completionDelay=ms},setLanded:(v:boolean)=>{landed=v},setSignedOut:()=>{mode=null}};
+    return {ready,call,auth,apply,notify,server,cache,document,install,calls,subscriptions,changeManager:(active:boolean)=>changeManager(active),
+        bridge:()=>context.__authManagerDesktopV1,listenerCount:()=>listeners.length,state:()=>({token,mode,injections,reloads}),setActive:(v:boolean)=>{active=v},setOrigin:(v:{ephemeral?:boolean,threadSource?:string|null})=>{origin=v},setErrored:(v:string|null)=>{errored=v},setSuccess:(v:boolean)=>{success=v},setReadFails:(v:boolean,message?:string)=>{readFails=v;if(message)readMessage=message},setCompletionDelay:(ms:number)=>{completionDelay=ms},setLanded:(v:boolean)=>{landed=v},setSignedOut:()=>{mode=null}};
 }
 // A reload is scheduled 200 ms after the bridge answers.
 const settled=()=>new Promise(resolve=>setTimeout(resolve,250));
 let passed=0;
 async function test(name:string,run:()=>Promise<void>):Promise<void>{await run();passed++;console.log(`PASS ${name}`);}
+await test('only a unique, complete app-server service is accepted, with a separate startup state',async()=>{
+    const missing=fixture();
+    Reflect.deleteProperty(missing.server,'request');
+    assert.equal(await missing.ready,'bridge_incompatible');
+    assert.equal(missing.listenerCount(),0);
+    const ambiguous=fixture();
+    ambiguous.cache.other.exports=ambiguous.cache.synthetic.exports;
+    assert.equal(await ambiguous.ready,'bridge_incompatible');
+    const loading=fixture('loading');
+    const registry=loading.cache.synthetic.exports;
+    assert.equal(await loading.ready,'bridge_not_ready');
+    loading.document.readyState='complete';
+    const services=registry.appServices;
+    registry.appServices=undefined as any;
+    assert.equal(await loading.install(),'bridge_not_ready');
+    registry.appServices=services;
+    assert.equal(await loading.install(),true);
+    assert.equal(await loading.install(),true);
+    assert.equal(loading.listenerCount(),1);
+});
+await test('direct replies and asynchronous events both finish the matching local request',async()=>{
+    const f=fixture();
+    f.server.request=async({request:{id}}:any)=>({type:'mcp-response', hostId:'local',message:{id,result:{authMethod:null,requiresOpenaiAuth:true}}});
+    assert.equal((await f.call('poll')).signedOut,true);
+    f.server.request=async({request:{id}}:any)=>({type:'mcp-response',hostId:'local',message:{id,error:{message:'synthetic-private-error'}}});
+    const error=await f.call('probe');
+    assert.equal(error.code,'rpc_failed');
+    assert.ok(!JSON.stringify(error).includes('synthetic-private-error'));
+    f.server.request=async()=>{throw Error('synthetic transport rejection')};
+    assert.equal((await f.call('poll')).code,'rpc_delivery_failed');
+    assert.equal(f.state().injections,0);
+});
+await test('automatic batch and preflight use the same installed app-server connection',async()=>{
+    const f=fixture();
+    const {owner,instance}=await f.call('preflight');
+    const p={owner,instance,batchId:'synthetic-batch',targetOwner:'codex:b:workspace-b'};
+    const prepared=await f.call('auto_prepare',p);
+    assert.equal(prepared.ok,true);
+    assert.equal(prepared.tasks.length,0);
+    assert.equal((await f.call('auto_verify',p)).ok,true);
+    assert.equal((await f.call('auto_cancel',p)).cancelled,true);
+    assert.equal(f.calls.filter(m=>m==='thread/loaded/list').length,3);
+    assert.equal(f.state().injections,0);
+});
+await test('the local manager owns one account subscription until replacement or release',async()=>{
+    const f=fixture();
+    await f.call('poll');
+    const retired=[...f.subscriptions][0];
+    f.changeManager(false);
+    assert.equal(f.subscriptions.size,0);
+    f.changeManager(true);
+    await f.call('poll');
+    assert.equal(f.subscriptions.size,1);
+    const usage={rateLimits:{primary:{usedPercent:20,resetsAt:Math.floor(Date.now()/1000)+600}}};
+    retired({method:'account/rateLimits/updated',params:usage});
+    assert.equal((await f.call('poll')).usageObservation,null);
+    f.notify('account/rateLimits/updated',usage);
+    assert.equal((await f.call('poll')).usageObservation.remaining,80);
+    await f.call('release');
+    assert.equal(f.subscriptions.size,0);
+    await f.call('poll');
+    assert.equal(f.subscriptions.size,1);
+});
 await test('preflight reads identity and idle status without injecting credentials',async()=>{
     const f=fixture();
+    await f.ready;
     const bridge=f.bridge(), listeners=f.listenerCount();
     assert.equal((await f.call('preflight')).mode,'chatgpt');
     assert.equal(f.bridge(),bridge);
@@ -102,29 +191,32 @@ await test('same process switch and account confirmation; Codex rebuilds its own
     assert.ok(!JSON.stringify(result).includes('accessToken'));
     await settled();assert.equal(f.state().reloads,0);
 });
-await test('same-account adoption and token refresh never reload the page',async()=>{
+await test('same-account adoption and rebinding do not issue a second login',async()=>{
     const f=fixture();assert.equal((await f.apply('a')).confirmed,true);
-    assert.equal((await f.call('update',{previousOwner:'codex:a:workspace-a',owner:'codex:a:workspace-a',auth:f.auth('a',2)})).confirmed,true);
+    assert.equal((await f.call('bind',{owner:'codex:a:workspace-a'})).confirmed,true);
+    assert.equal(f.state().injections,1);
     await settled();assert.equal(f.state().reloads,0);
 });
 await test('active task blocks injection, including empty active flags',async()=>{
     const f=fixture();f.setActive(true);assert.equal((await f.apply('b')).code,'tasks_active');assert.equal(f.state().injections,0);
 });
-// The background sources each script skips, read from the shipped JavaScript.
-const backgroundSources=(file:string):string[]=>{
-    const text=readFileSync(new URL(`../macos/Sources/DesktopBridge/${file}`,import.meta.url),'utf8');
-    return text.match(/const background = thread =>[^[]*\[([^\]]*)\]\.includes/)?.[1].match(/'[a-z_]+'/g)?.map(s=>s.slice(1,-1)) ?? [];
+// Use the sources from the shared production predicate.
+const backgroundSources=():string[]=>{
+    return automatic.match(/const background = thread =>[^[]*\[([^\]]*)\]\.includes/)?.[1].match(/'[a-z_]+'/g)?.map(s=>s.slice(1,-1)) ?? [];
 };
 await test('preflight, apply and the automatic carry-over skip the same background sources',async()=>{
-    const list=backgroundSources('preflight.js');
+    const list=backgroundSources();
     assert.equal(list.length,15);
-    assert.deepEqual(backgroundSources('bridge.js'),list);
-    assert.deepEqual(backgroundSources('automatic.js'),list);
+    const f=fixture();f.setActive(true);f.setOrigin({ephemeral:true,threadSource:list[0]});
+    const {owner,instance}=await f.call('preflight');
+    const p={owner,instance,batchId:'synthetic-batch',targetOwner:'codex:b:workspace-b'};
+    assert.equal((await f.call('auto_prepare',p)).tasks.length,0);
+    assert.equal((await f.call('auto_cancel',p)).cancelled,true);
 });
 await test("the desktop's own background generations never block a switch; a side chat still does",async()=>{
     // 2026-10-15: an ambient-suggestions thread refused two switches while the person had nothing running.
     // The next-message prediction (composer_predictions) runs after every turn: 108 times in 3.2 days.
-    for(const origin of [...backgroundSources('preflight.js').map(threadSource=>({ephemeral:true,threadSource})),{ephemeral:true,threadSource:null},{ephemeral:true}]) {
+    for(const origin of [...backgroundSources().map(threadSource=>({ephemeral:true,threadSource})),{ephemeral:true,threadSource:null},{ephemeral:true}]) {
         const f=fixture();f.setActive(true);f.setOrigin(origin);
         assert.equal((await f.call('preflight')).mode,'chatgpt',JSON.stringify(origin));
         assert.equal((await f.apply('b')).confirmed,true,JSON.stringify(origin));
@@ -181,8 +273,6 @@ await test('bind reports whether Codex can read the account, and binds either wa
     f.setReadFails(true,'workspace routing discovery unauthorized (401)');
     const refused=await f.call('bind',{owner:'codex:b:workspace-b'});
     assert.equal(refused.confirmed,true);assert.equal(refused.account,'unauthorized');assert.equal(refused.boundOwner,'codex:b:workspace-b');
-    // Bound, so the new tokens Codex asks for after the refusal reach AuthBaton.
-    f.refresh(300);assert.equal((await f.call('poll')).requests.length,1);
     f.setReadFails(true,'synthetic-private-error');
     assert.equal((await f.call('bind',{owner:'codex:b:workspace-b'})).account,'unknown');
 });
@@ -193,64 +283,28 @@ await test('a signed-out desktop is reported, not refused, and can be logged in'
     assert.equal(seen.ok,true);assert.equal(seen.signedOut,true);assert.equal(seen.owner,null);assert.equal(seen.mode,null);
     assert.equal((await f.call('preflight')).signedOut,true);
     assert.equal((await f.call('bind',{owner:'codex:b:workspace-b'})).code,'identity_changed');
-    assert.equal((await f.call('update',{previousOwner:'codex:b:workspace-b',owner:'codex:b:workspace-b',auth:f.auth('b')})).code,'identity_changed');
     assert.equal(f.state().injections,0);
     const r=await f.apply('b');
     assert.equal(r.confirmed,true);assert.equal(r.owner,'codex:b:workspace-b');assert.equal(r.mode,'chatgptAuthTokens');
     await settled();assert.equal(f.state().reloads,0);
 });
-await test('a revision 11 bridge that refused a signed-out desktop is replaced; a busy one is not',async()=>{
-    let released=0;
-    const old=(poll:any)=>({revision:11,call:async(input:any)=>{if(input.operation==='release')released++;return input.operation==='poll'?poll:{ok:true};}});
-    const f=fixture(undefined,old({ok:false,code:'unsupported_auth'}));
-    assert.equal(await f.ready,true);assert.equal(released,1);assert.equal(f.bridge().revision,13);
-    const busy=fixture(undefined,old({ok:true,requests:[{id:1}]}));
-    await assert.rejects(busy.ready,/bridge_upgrade_busy/);assert.equal(busy.bridge().revision,11);
-});
 await test('unrelated identity never injected, and the page is left alone',async()=>{
     const f=fixture();const r=await f.call('apply',{previousOwner:'other',owner:'codex:b:workspace-b',auth:f.auth('b')});assert.equal(r.code,'identity_changed');assert.equal(f.state().injections,0);
     await settled();assert.equal(f.state().reloads,0);
 });
-await test('a page adapter from an older release is removed; one still holding the page is reloaded',async()=>{
-    const idle=fixture('idle');
-    assert.equal(idle.state().disposed,1);assert.equal(idle.state().adapter,undefined);
-    assert.equal((await idle.apply('b')).confirmed,true);
-    await settled();assert.equal(idle.state().reloads,0);
-    for(const phase of ['failed','switching']) {
-        const held=fixture(phase);
-        assert.equal(held.state().disposed,0);assert.equal(held.state().adapter,undefined);
-        await settled();assert.equal(held.state().reloads,1,phase);
-    }
-});
-await test('refresh pins epoch, instance, identity; switch blocked until reply commits',async()=>{
-    const f=fixture();await f.apply('b');f.refresh(100);let p=await f.call('poll');const request=p.requests[0];
-    assert.equal((await f.call('apply',{previousOwner:'codex:b:workspace-b',owner:'codex:a:workspace-a',auth:f.auth('a')})).code,'refresh_pending');
-    assert.equal((await f.call('reply',{...request,instance:'retired',auth:f.auth('b',2)})).code,'stale_refresh');
-    assert.equal((await f.call('reply',{...request,instance:p.instance,auth:f.auth('a')})).code,'identity_changed');
-    assert.equal(f.replies.length,0);
-    assert.equal((await f.call('reply',{...request,instance:p.instance,auth:f.auth('b',2)})).ok,true);
-    assert.equal(f.replies.length,1);assert.equal((await f.call('poll')).requests.length,0);
-});
-await test('expired or mismatched workspace request gets no new token',async()=>{
-    const f=fixture();await f.apply('b');f.refresh(100,'workspace-a');await Promise.resolve();assert.equal(f.replies[0].result,undefined);
-    f.refresh(101);const p=await f.call('poll');f.advance(9000);
-    assert.equal((await f.call('reply',{...p.requests[0],instance:p.instance,auth:f.auth('b',2)})).code,'stale_refresh');
-    await f.call('poll');assert.equal(f.replies.at(-1).result,undefined);
-});
-await test('same account token update works during an active task; identity change rejected',async()=>{
+await test('an active task permits binding but never a second login to push a new generation',async()=>{
     const f=fixture();await f.apply('b');f.setActive(true);
-    assert.equal((await f.call('update',{previousOwner:'codex:b:workspace-b',owner:'codex:b:workspace-b',auth:f.auth('b',2)})).confirmed,true);
-    assert.equal((await f.call('update',{previousOwner:'codex:b:workspace-b',owner:'codex:a:workspace-a',auth:f.auth('a')})).code,'identity_changed');
+    assert.equal((await f.call('bind',{owner:'codex:b:workspace-b'})).confirmed,true);
+    assert.equal((await f.call('update',{previousOwner:'codex:b:workspace-b',owner:'codex:b:workspace-b',auth:f.auth('b',2)})).ok,false);
+    assert.equal((await f.call('apply',{previousOwner:'codex:b:workspace-b',owner:'codex:b:workspace-b',auth:f.auth('b',2)})).code,'tasks_active');
+    assert.equal(f.state().injections,1);
 });
-await test('release rejects pending refresh and ends ownership',async()=>{
-    const f=fixture();await f.apply('b');f.refresh(100);await f.call('release');assert.equal(f.replies[0].result,undefined);f.refresh(101);assert.equal((await f.call('poll')).requests.length,0);
-});
-await test('reopening manager explicitly rebinds external auth callbacks',async()=>{
+await test('reopening manager explicitly reconfirms the desktop login',async()=>{
     const f=fixture();await f.apply('b');await f.call('release');
     assert.equal((await f.call('poll')).boundOwner,null);
     assert.equal((await f.call('bind',{owner:'codex:a:workspace-a'})).ok,false);
     assert.equal((await f.call('bind',{owner:'codex:b:workspace-b'})).confirmed,true);
-    f.refresh(200);const p=await f.call('poll');assert.equal(p.requests.length,1);assert.equal(p.boundOwner,'codex:b:workspace-b');
+    const p=await f.call('poll');assert.equal(p.boundOwner,'codex:b:workspace-b');
 });
 await test('quota notifications use core windows and are discarded when identity changes',async()=>{
     const f=fixture();await f.call('poll');

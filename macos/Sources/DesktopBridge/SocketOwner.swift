@@ -8,7 +8,7 @@ enum ConnectionFailure: String, Error {
 }
 
 // lsof lists inherited descriptors once per process, not once per listening socket.
-func desktopSocketOwner(listing: String, processes: String, port: Int) throws -> String {
+func desktopSocketOwner(listing: String, processes: String, port: Int, desktopPid: Int) throws -> String {
     struct Listener {
         let pid: Int
         let device: String
@@ -47,14 +47,14 @@ func desktopSocketOwner(listing: String, processes: String, port: Int) throws ->
         guard parts.count == 3, let pid = Int(parts[0]), let parent = Int(parts[1]), rows[pid] == nil else { throw ConnectionFailure.ownerMismatch }
         rows[pid] = (parent, String(parts[2]))
     }
-    let apps = ["/Applications/ChatGPT.app/Contents/MacOS/ChatGPT": "/Applications/ChatGPT.app",
-                "/Applications/Codex.app/Contents/MacOS/Codex": "/Applications/Codex.app"]
+    let app = "/Applications/ChatGPT.app"
     let holders = Set(listeners.map(\.pid))
-    let roots = holders.filter { rows[$0].flatMap { apps[$0.executable] } != nil }
-    guard roots.count == 1, let root = roots.first, let executable = rows[root]?.executable, let app = apps[executable] else { throw ConnectionFailure.ownerMismatch }
+    guard holders.contains(desktopPid), rows[desktopPid]?.executable == app + "/Contents/MacOS/ChatGPT" else {
+        throw ConnectionFailure.ownerMismatch
+    }
     for holder in holders {
         var current = holder, seen = Set<Int>()
-        while current != root {
+        while current != desktopPid {
             guard seen.insert(current).inserted, let parent = rows[current]?.parent, parent > 1 else { throw ConnectionFailure.ownerMismatch }
             current = parent
         }

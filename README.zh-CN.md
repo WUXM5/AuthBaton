@@ -16,7 +16,7 @@ macOS 菜单栏应用，集中管理多个 Codex（ChatGPT）、Claude Code 和 
 - **认证维护**：本地检查、联网认证检查、按账号自动续期。Claude 当前账号按官方锁协议与 CLI 协同续期；续期回应丢失时自动对账，不重发旧凭据。
 - **额度**：每 5 分钟只读查询 5 小时 / 每周窗口、模型窗口、剩余重置次数和到期时间；快见底时加快查询。
 - **自动接力**：在 Codex 和 Claude 页上，参与的账号按你拖好的顺序排队；每个账号一条见底线和一种处理顺序（先重置、先换号、只重置、只换号）。在用的号到了见底线时自动处理，有执行记录；▶ 标出接下来会换到的号，也可以提前换。Codex 和 Claude 各有一个开关，默认关闭。Claude 的队列默认自动排序（Codex 也可以打开）：周额度用不完就要重置的号排在前面；开着自动接力时，在用的号还没见底，AuthBaton 也可能换回这样的号。拖动队列或手动换号后，保持你的顺序 10 小时。
-- **Codex 桌面（实验）**：经本机调试端口连接官方桌面，不退出就能换号，可暂停并在换号后接续运行中的会话。
+- **Codex 桌面（实验）** 使用当前版 ChatGPT 桌面和随附的 Codex app-server。如果已有窗口没有连接专用服务，等任务结束后，在 AuthBaton 里点一次「以调试模式重新打开」。连上后换号不用退出桌面，自动接力可暂停并接续运行中的会话。
 - **Claude**：不退出客户端换号（运行中的会话约 30 秒内生效）；5 小时窗口预热：用官方 CLI 发一条 Haiku 消息，让账号的 5 小时窗口在你开工前就开始计时。每个 Claude 账号默认打开：AuthBaton 按这台 Mac 上平时几点开始用来定时间，按接力顺序错开各个号；每个账号都可以改成固定整点或关掉。
 - **Claude 桌面**：Claude 桌面版每个账号、每个组织的本地 Code 会话列表保持一致，换号后侧栏不再是空的（对话原文本来就在 `~/.claude/projects` 共用）。不退出登录切换桌面账号（macOS）：Claude 退出，现在的登录原样存好、换上另一个，再打开 Claude。快照和留 30 天的回收站让每次改动都能撤回。移植自 [cc-same](https://github.com/songkeys/cc-same)（MIT）。后台同步默认关闭。桌面版 Code 标签要求重新登录时，Claude 页会提醒。Claude Code 和桌面版共用一个「Claude」页：额度和重置卡跟着账号走（经它在 AuthBaton 里的登录查），换号可以只换 Claude Code、只换桌面或一起换；只用一边时页面只放那一边。
 - **Claude 桌面 Code 无感换号（macOS，可选）**：面向同一 Team 组织里的账号。在 AuthBaton 切 Claude Code 账号后，Claude 桌面版 Code 标签在对话中途立即跟着切换，无需重启桌面。配套的系统插件仅通过本机 `0600` Unix socket 向 AuthBaton 借用当前同 Team 账号的短期 access token（不触碰 refresh token，不写盘，不改环境变量），在内存中就地替换请求头与 `metadata.user_id`，仍由 Claude 桌面内置引擎原生直连 Anthropic。遇到限流（429）时在同一次对话内自动切到同 Team 下一个账号立即重试。借来的 access token 被拒（401：登录一续期，之前的 token 立刻作废）时，错误同样不交给 Claude 桌面：等 AuthBaton 拿到续期后的新 token 再发，等不到就换同 Team 下一个账号，都没有才按桌面自己的登录发出。首次开启需输入一次管理员密码安装插件；Claude 首次引导里默认勾上，但你继续之前不会安装。装着的插件比 App 带的旧时，Claude 页、侧栏和菜单栏会提醒你更新（再输一次密码）。随时可在 Claude 页一键关闭或完整卸载。
@@ -34,6 +34,7 @@ macOS 菜单栏应用，集中管理多个 Codex（ChatGPT）、Claude Code 和 
 
 - 凭据只出现在 AuthBaton 的 Keychain Vault、官方客户端需要的存储位置和进程间私有管道里，不写入 SQLite、界面 IPC 或日志。
 - 命令行参数只有一个例外：写入 Claude 或 Codex 官方 Keychain 条目时，如果内容超出 `security -i` 的 4096 字节单行上限，会改作 `/usr/bin/security` 的命令行参数传入。写入的那一刻，同一 macOS 用户下的进程能在进程列表里看到它。
+- 调试模式下，官方桌面和 AuthBaton 通过私有 Unix 套接字连接同一个 app-server。服务地址只传给这次启动的桌面，原有调试端口仍在本机回环地址监听。AuthBaton 核对桌面、服务进程和套接字归属后才接管。外部登录请求续期时，只向专用服务提供绑定账号的访问凭据，桌面桥不传刷新令牌。重启 AuthBaton 不会中断该服务，退出桌面后服务随之结束。
 - 开启 Codex 桌面热切换后，AuthBaton 运行期间会在登录会话环境里设置 `CODEX_ELECTRON_DISABLE_QUIT_CONFIRMATION=1`（`launchctl setenv`），关闭热切换或退出 AuthBaton 时清除。这样从 Dock 打开或更新后重启的桌面被自动以调试模式重启时，不会停在退出确认上；AuthBaton 自己打开的桌面传入 `=0`，退出时照常确认。重启前会在 Codex 桌面自己的日志（`~/Library/Logs/com.openai.codex/`）里查找该进程「启动完成」的那一行，启动完成前不会让它退出；只读这一行，不保存日志内容。
 - Claude Code 可能在会话的登录换到另一个账号后停下这个会话，问「This session belongs to another account」（2.1.333 起，由 Anthropic 决定开不开），正在跑的那一轮就此中止。换号正是这种情况，所以 AuthBaton 在把 Claude Code 的默认登录换到另一个账号之前，以及启动时有两个及以上 Claude 账号时，会在 Claude Code 的用户设置（`~/.claude/settings.json`，设了 `CLAUDE_CONFIG_DIR` 时是那里的 `settings.json`）的 `env` 里加上 `"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1"`。只写这一个键，只在文件里还没有这个键时写（已有的值不管是什么都保留），文件其余字节原样不动；文件读不成 JSON 时什么都不写，换号照常进行。
 - Claude 桌面：换号时把桌面版整套登录（`Cookies`、`Local Storage`、`Session Storage`、`IndexedDB`、`WebStorage` 和 `config.json` 里的三个键）在 Claude 退出后移进 `~/Library/Application Support/AuthManager/claude-desktop/logins/<账号>`，再把另一个移回来，同一块盘上改名完成。这些文件由 Claude 用它自己的 Keychain 密钥加密，AuthBaton 不解密、不读、不续期、不外传，只有一个由你自己打开的例外：对只在桌面登录过、没有 AuthBaton 登录的账号，可以让 AuthBaton 经桌面的登录查额度。这时 macOS 会在 AuthBaton 每次启动后问一次能否使用「Claude Safe Storage」密钥，密钥只放在内存里；AuthBaton 只解密 Claude `config.json` 里的 OAuth 令牌缓存（不解密 Cookies），只用未过期的 access 发额度请求（`GET /api/oauth/usage`），不续期、不用它领重置卡、不发模型请求、不写 Claude 的文件。默认关闭，可以在 Claude 页底部关掉。会话列表只复制、不做链接（Claude 遇到软链文件夹会存不住会话）。Claude 桌面版按账号记着能不能用 Bypass 权限模式（`claude_desktop_config.json` 的 `preferences.bypassPermissionsGateByAccount`）。从开着它的账号换到没开的账号时，AuthBaton 会替换上的账号打开，并在确认框和结果里写明；只开不关，这个文件里别的内容不动。不这样做的话，在新账号下启动的会话会退出 Bypass 模式，收不到子会话发来的消息。AuthBaton 用空环境启动 Claude。为了知道 Code 标签要不要重新登录，Claude 开着时 AuthBaton 会读 Claude 自己的 `main*.log`（`~/Library/Logs/Claude/`），只找 `session_stale_relogin` 和清除它的那几行，别的内容不保存。
@@ -72,6 +73,8 @@ flowchart TD
     S -->|curl| API[官方续期与额度接口]
     S -->|私有管道：access token| B[desktop-bridge]
     B -->|本机 CDP| D[Codex 桌面]
+    D <-->|私有 Unix 套接字| AS[桌面自带的 Codex app-server]
+    S <-->|身份核对与续期| AS
     P[pi 扩展] -->|pi.sock| S
     M[Claude Code 插件] -->|claude-mod.sock| S
     CR[Claude 桌面 Code 插件] -->|claude-desktop-relay.sock| S
@@ -135,6 +138,8 @@ node --test cloud/test/*.test.ts
 (cd integrations/pi && node --experimental-strip-types --test test-*.ts)   # 需要全局安装 pi
 bash scripts/accounts-preview/render.sh interact        # 编译生产界面接合成服务，用 OCR 驱动交互检查
 ```
+
+运行 `bash scripts/test-desktop-vm.sh dist/AuthManager.app` 可验证 Codex 桌面热切换。脚本复制一台干净的 Tart 虚拟机，默认镜像为 `ui-base`，也可用第二个参数指定。虚拟机里运行构建包的账号服务、桌面桥和本机安装的 ChatGPT 桌面，使用合成账号、本地模拟接口和模拟续期命令，检查启动、401 恢复、换号、进程归属、重连和退出，完成后删除复制机。
 
 需要真实环境的测试默认跳过：`cargo test --locked --offline native_ -- --ignored --test-threads=1` 先要构建好 App，会读写系统 Keychain（只用合成账号）；`scripts/claude-protocol/live-hot-switch.py` 用隔离的 `CLAUDE_CONFIG_DIR` 驱动真实 Claude CLI。
 

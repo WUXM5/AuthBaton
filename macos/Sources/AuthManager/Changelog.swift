@@ -21,6 +21,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.47.8", month: 12, day: 12, items: [
+            .init(title: "Codex 桌面又能热切换了",
+                  detail: "修复了新版 Codex 桌面以调试模式重新打开后，AuthBaton 仍然连不上的问题。"),
+            .init(title: "登录续期时保留当前窗口",
+                  detail: "Codex 桌面请求续期时，AuthBaton 直接更新登录状态，不再为此刷新窗口。"),
+            .init(title: "升级后怎么连接",
+                  detail: "如果看到「需重新打开」，等手头的任务结束后，到 Codex 页点一次「以调试模式重新打开」。"),
+        ]),
         ReleaseNote(version: "0.47.7", month: 12, day: 12, items: [
             .init(title: "登录续期时，终端里的对话不再中断",
                   detail: "由个人云端或外部来源续期的账号，那边刚续期后的一分钟内，终端里的 Claude Code 可能报「OAuth token revoked · Please run /login」，这一轮对话就停了（其实不用重新登录）。现在会马上把新登录同步到这台 Mac，这一轮照常继续。"),

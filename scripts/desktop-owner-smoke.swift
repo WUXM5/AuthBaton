@@ -7,9 +7,9 @@ import Foundation
             "p\(pid)\nf61\ntIPv4\nd\(device)\nn\(address)\n"
         }
         var passed = 0
-        func check(_ listing: String, allowed: Bool, processList: String = processes) throws {
+        func check(_ listing: String, allowed: Bool, processList: String = processes, desktopPid: Int = 100) throws {
             do {
-                let app = try desktopSocketOwner(listing: listing, processes: processList, port: 9522)
+                let app = try desktopSocketOwner(listing: listing, processes: processList, port: 9522, desktopPid: desktopPid)
                 precondition(allowed && app == "/Applications/ChatGPT.app")
             } catch {
                 precondition(!allowed)
@@ -17,6 +17,7 @@ import Foundation
             passed += 1
         }
         try check(listener(100), allowed: true)
+        try check(listener(100), allowed: false, desktopPid: 101)
         try check(listener(100) + listener(101) + listener(102), allowed: true)
         try check(listener(100) + listener(100), allowed: true)
         try check(listener(100) + listener(200), allowed: false)

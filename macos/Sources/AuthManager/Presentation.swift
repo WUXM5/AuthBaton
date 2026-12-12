@@ -357,6 +357,13 @@ extension AccountDirectory {
     }
 }
 
+extension DesktopConnection {
+    func failureText(resets: Bool) -> String {
+        let reason = issue == "port" || message.isEmpty ? "Codex 桌面没连上，现在换不了号。" : message
+        return reason + (resets ? " 见底时只会重置。" : "")
+    }
+}
+
 enum SwitchRoute: Equatable {
     case plain                 // native files; Codex clients must be closed, running Claude clients switch in place
     case desktop               // hot switch through the connected desktop
@@ -479,7 +486,12 @@ extension AccountDirectory {
         }
         // Without a Codex account there is nothing the desktop would switch.
         if desktopBlocked, accounts.contains(where: { $0.provider == "codex" }) {
-            result.append(Issue(id: "desktop", summary: "桌面没连上", account: nil))
+            let summary = switch desktop?.issue {
+            case "incompatible": "桌面接口不兼容"
+            case "service": "桌面服务异常"
+            default: "桌面没连上"
+            }
+            result.append(Issue(id: "desktop", summary: summary, account: nil))
         }
         if strategy?.phase == "attention" { result.append(Issue(id: "strategy", summary: "自动换号停下了", account: nil)) }
         // Seamless switching on with an outdated plugin (12-02): the menu bar names it and opens the Claude page.

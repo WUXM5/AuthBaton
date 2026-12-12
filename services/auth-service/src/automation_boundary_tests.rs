@@ -199,7 +199,7 @@ fn lost_resume_reply_restart_and_missing_renderer_never_replay() {
     );
     let mut reopened = f.manager();
     reopened.desktop.helper = m.desktop.helper.clone();
-    reopened.desktop.other_clients = || false;
+    reopened.desktop.other_clients = |_| false;
     for _ in 0..3 {
         reopened.automation_tick();
     }
@@ -344,7 +344,7 @@ fn automatic_reset_latch_survives_low_cache_and_restart_without_second_credit() 
     }
     let mut reopened = f.manager();
     reopened.desktop.helper = m.desktop.helper.clone();
-    reopened.desktop.other_clients = || false;
+    reopened.desktop.other_clients = |_| false;
     reopened.desktop.observed(&json!({"target":"synthetic-target","instance":"synthetic-instance","owner":"codex:a:workspace-a","hash":"synthetic","mode":"chatgptAuthTokens","boundOwner":"codex:a:workspace-a"})).unwrap();
     reopened.reset_transport = Some(transport);
     quota(&mut reopened, "a", low, now());
@@ -689,7 +689,7 @@ fn disconnected_desktop_does_not_block_resets_for_default_or_other_accounts() {
         m.db.desktop.enabled = false;
         m.desktop.connected = false;
         m.desktop.owner = None;
-        m.desktop.other_clients = || true; // Running clients do not block access-only reset.
+        m.desktop.other_clients = |_| true; // Running clients do not block access-only reset.
         let mut config = m.db.automation.config.clone();
         for rule in &mut config.accounts {
             rule.order = if rule.id == id {

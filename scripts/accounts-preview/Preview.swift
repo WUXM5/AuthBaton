@@ -652,7 +652,7 @@ enum Fixture {
                                 "message": "已用 1 张重置卡，将重新查询用量和剩余张数", "unresolved": false, "started_at": now - 5 * 86400]
         var data: [String: Any] = [
             "accounts": accounts, "busy": false, "checks_blocked": false, "recovery_needed": false, "maintenance_running": true, "notice": NSNull(),
-            "desktop": ["enabled": true, "port": 9522, "connected": false, "managed": false, "busy": false, "message": "调试端口未监听；请使用调试模式启动 Codex 桌面"],
+            "desktop": ["enabled": true, "port": 9522, "connected": false, "managed": false, "busy": false, "issue": "port", "message": "调试端口未监听；请使用调试模式启动 Codex 桌面"],
             "cloud": ["mode": "local", "endpoint": "", "label": "我的 Mac", "paired": false, "accounts": [], "devices": [], "selected": [:], "busy": false, "transfers": []],
             "strategy": ["config": ["enabled": ["codex": true, "claude": true], "accounts": [
                 ["id": "synthetic-orbit", "order": "switch_first", "participate": true, "below": 3],
@@ -680,6 +680,15 @@ enum Fixture {
         case "netsafe": data["network"] = network(now, "safe")
         case "netwaiting": data["network"] = network(now, "waiting")
         case "netwrong": data["network"] = network(now, "wrong")
+        case "reopen":
+            data["desktop"] = ["enabled": true, "port": 9522, "connected": false, "managed": false, "busy": false,
+                               "issue": "reopen", "message": "未连接专用桌面服务，请在任务结束后以调试模式重新打开"]
+        case "incompatible", "rpcfailed":
+            let incompatible = scenario == "incompatible"
+            data["desktop"] = ["enabled": true, "port": 9522, "connected": false, "managed": false, "busy": false,
+                               "issue": incompatible ? "incompatible" : "service",
+                               "message": incompatible ? "调试端口已连通，但当前 Codex 桌面接口不兼容。请更新 AuthBaton"
+                                   : "调试端口已连通，但 Codex 桌面服务返回了错误，请查看桌面登录状态"]
         case "desktopbehind":
             var desktop = claudeDesktop(now)
             var list = desktop["accounts"] as! [[String: Any]]
@@ -1843,13 +1852,41 @@ extension NSWindow {
         state.calls.removeAll()
         Driver.press("以调试模式重新打开")
         check.expect(check.lastCall("accounts.desktop_launch") != nil, "横幅「以调试模式重新打开」调用 accounts.desktop_launch")
-        Driver.press("没连上", .suffix)
+        Driver.press("端口未监听", .suffix)
         check.visible("点「以调试模式重新打开」后会这样做", "没连上时连接详情列出三步")
         if let toggle = Driver.views(NSSwitch.self).first(where: { $0.window?.sheetParent != nil }) {
             Driver.click(toggle)
             check.expect(check.lastCall("accounts.desktop")?.contains("\"enabled\":false") == true, "关闭热切换开关发送 enabled:false")
         } else {
             check.expect(false, "找到连接详情里的热切换开关")
+        }
+    }
+    section(73, "端口已通但缺少专用服务时允许重开，接口或请求失败时显示原因") {
+        Fixture.load("reopen", into: state)
+        select(.codex)
+        check.visible("需重新打开", "缺少专用服务时说明需要重开")
+        state.calls.removeAll()
+        Driver.press("以调试模式重新打开")
+        check.expect(check.lastCall("accounts.desktop_launch") != nil, "缺少专用服务时可重新打开")
+        openSwitch("synthetic-nova")
+        check.visible("重启桌面并换上", "换号框允许接入专用服务")
+        if let sheet = main.attachedSheet { Driver.escape(sheet) }
+        Driver.settle(0.5)
+        for (scenario, label) in [("incompatible", "接口不兼容"), ("rpcfailed", "服务异常")] {
+            Fixture.load(scenario, into: state)
+            select(.codex)
+            check.visible(label, "页头区分连接问题")
+            check.expect(!Driver.visible("以调试模式重新打开", wait: 0.3), "不显示重开按钮")
+            Driver.press("连接详情")
+            check.visible("调试端口已连通", "详情写明端口可用")
+            check.expect(!Driver.visible("以调试模式重新打开", wait: 0.3), "详情不建议重开")
+            if let sheet = main.attachedSheet { Driver.escape(sheet) }
+            Driver.settle(0.5)
+            openSwitch("synthetic-nova")
+            check.visible("关闭热切换", "仍可选择普通切换")
+            check.expect(!Driver.visible("重启桌面并换上", wait: 0.3), "换号框不建议重启")
+            if let sheet = main.attachedSheet { Driver.escape(sheet) }
+            Driver.settle(0.5)
         }
     }
     section(8, "个人云端：没有运行模式；续期出错的号在小结里给重新登录；断开配对先确认，在用云端续期的号时不能断开") {
@@ -3637,53 +3674,52 @@ extension NSWindow {
         select(.accounts)
         UserDefaults.standard.set("0.37.3", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.47.7", "记的版本更旧：开着的窗口弹出更新说明")
+        check.visible("已更新到 0.47.8", "记的版本更旧：开着的窗口弹出更新说明")
         // OCR reads 级 as 級 now and then.
         check.visible("从 0.37.3", "副标题写从哪版升级")
-        // OCR drops the 的 now and then.
-        check.visible("对话不再中断", "列出这一版的条目")
+        check.visible("又能热切换了", "列出这一版的条目")
         // OCR drops the 的 in 跳过的 now and then.
-        check.visible("25 个版本（0.47.6、0.47.5", "中间的版本收成一行")
+        check.visible("26 个版本（0.47.7、0.47.6", "中间的版本收成一行")
         check.expect(!Driver.visible("0.41.4 · 12月4日", wait: 0.3), "跳过的版本默认收着")
         // 0.44.0's notes say 展开 too; the button's line starts with it.
         Driver.press("展开", .prefix)
-        check.visible("0.47.6 · 12月11日", "展开后列出跳过的版本")
+        check.visible("0.47.7 · 12月12日", "展开后列出跳过的版本")
         check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3" && model.pending != nil, "弹出时还不算看过")
         // The window closed with it still up: not seen, and back the next time the window is opened.
         model.windowGone()
         check.expect(model.shown == nil && model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3",
                      "没关掉就关了窗口：不算看过")
         model.windowAppeared()
-        check.visible("已更新到 0.47.7", "下次打开窗口再弹")
+        check.visible("已更新到 0.47.8", "下次打开窗口再弹")
         gotIt()
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil, "「知道了」关掉")
-        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.7" && model.pending == nil, "关掉才记为看过")
+        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.8" && model.pending == nil, "关掉才记为看过")
         model.launch()
         check.expect(model.pending == nil && model.shown == nil, "同一版本再打开不弹")
-        UserDefaults.standard.set("0.47.6", forKey: ChangelogModel.seenKey)
+        UserDefaults.standard.set("0.47.7", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("从 0.47.6", "从上一版升级")
+        check.visible("从 0.47.7", "从上一版升级")
         check.expect(!Driver.visible("之前跳过", wait: 0.3), "没有跳过的版本时不写那一行")
         Driver.escape(main)
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.7", "Esc 关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.8", "Esc 关掉，记为看过")
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.47.7", "再升一次又弹")
+        check.visible("已更新到 0.47.8", "再升一次又弹")
         Driver.click(main, NSPoint(x: main.contentView!.bounds.width - 60, y: 60))
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.7", "点外面关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.8", "点外面关掉，记为看过")
         UserDefaults.standard.set("0.99.0", forKey: ChangelogModel.seenKey)
         model.launch()
         check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.99.0",
                      "降级不弹，也不改记下的版本")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: false)
-        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.7",
+        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.8",
                      "全新安装只记下版本、不弹")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: true)
-        check.visible("已更新到 0.47.7", "老用户第一次装上带更新说明的版本：当成升级弹出")
+        check.visible("已更新到 0.47.8", "老用户第一次装上带更新说明的版本：当成升级弹出")
         check.expect(!Driver.visible("从 0.", wait: 0.3), "副标题不写从哪版升级")
         gotIt()
         // An update relaunching AuthBaton on its own: the window coming up with it does not count.
@@ -3729,12 +3765,12 @@ extension NSWindow {
         model.launch()
         var opened = 0
         var panel = open(MenuBarPanel(openWindow: { opened += 1 }), size: NSSize(width: 306, height: 700))
-        check.visible("已更新到 0.47.7", "面板里写已更新到哪版")
+        check.visible("已更新到 0.47.8", "面板里写已更新到哪版")
         Driver.press("看看变了什么")
         check.expect(opened == 1 && model.shown == .update(from: "0.37.3"), "点了打开主窗口并弹出更新说明")
         check.expect(model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3", "弹框还没关时不算看过")
         model.close()
-        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.7", "关掉弹框记为看过")
+        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.8", "关掉弹框记为看过")
         check.expect(!Driver.visible("看看变了什么", wait: 0.5), "面板里的提示消失")
         panel.orderOut(nil)
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
@@ -3754,10 +3790,10 @@ extension NSWindow {
         // OCR reads the small v0 as VO.
         check.visible(".47.7", "侧栏左下角写当前版本")
         Driver.press(".47.7")
-        check.visible("0.47.7 · 12月12日", "打开全部更新记录，每一版写版本和日期")
-        check.visible("0.47.6 · 12月11日", "上一版也在")
+        check.visible("0.47.8 · 12月12日", "打开全部更新记录，每一版写版本和日期")
+        check.visible("0.47.7 · 12月12日", "上一版也在")
         Driver.press("关闭", .exact)
-        check.expect(!Driver.visible("0.47.7 · 12月12日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
+        check.expect(!Driver.visible("0.47.8 · 12月12日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
     }
     section(63, "无感换号插件要更新（12-02）：开着无感换号、装的插件比 App 带的旧时，Claude 页顶上一条醒目提示带「更新插件」，点了发 code_relay_install confirm:true；算一件要处理的事，菜单栏点名、指向 Claude 页；插件是新的就不提") {
         Fixture.load("coderelayupdate", into: state)

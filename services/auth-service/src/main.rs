@@ -15,6 +15,8 @@ mod cloud;
 mod codex_api;
 mod credentials;
 mod desktop;
+mod desktop_host;
+mod desktop_link;
 mod desktop_quota;
 mod external;
 mod habit;
@@ -559,6 +561,11 @@ fn run() -> Result<(), &'static str> {
     let args: Vec<String> = env::args().skip(1).collect();
     let sources = sources(&home);
     match args.as_slice() {
+        [command, port] if command == "desktop-host" => desktop_host::supervise(
+            &home,
+            &sources.codex_home,
+            port.parse().map_err(|_| "桌面端口无效")?,
+        ),
         [command] if command == "snapshot" => {
             serde_json::to_writer_pretty(std::io::stdout(), &status::snapshot(&sources))
                 .map_err(|_| "无法输出状态")?;

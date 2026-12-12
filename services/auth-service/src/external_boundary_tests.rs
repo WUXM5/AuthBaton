@@ -1137,20 +1137,12 @@ fn a_refused_desktop_gets_access_leased_again_naming_the_version_it_was_refused_
         ""
     );
     let digest = |token: &str| format!("{:x}", Sha256::digest(token.as_bytes()));
-    let owner = "codex:nova:workspace-nova";
-    fs::write(
-        f.root.join("poll.json"),
-        json!({"ok":true,"owner":owner,"boundOwner":owner,"mode":"chatgptAuthTokens","target":"synthetic-target",
-            "instance":"synthetic-instance","hash":digest(&leased_token(&center, "ref-nova")),"requests":[{"id":7,"epoch":1,"ageMs":100}]})
-        .to_string(),
-    )
-    .unwrap();
+    let held = digest(&leased_token(&center, "ref-nova"));
     center
         .leases
         .borrow_mut()
         .insert("ref-nova".into(), codex_lease("nova", 2));
-    m.desktop.last_poll = 0;
-    m.desktop_tick();
+    let reply = super::desktop_boundary_tests::ask_refresh(&mut m, "workspace-nova", held);
     finish_desktop(&mut m);
     let asked: Vec<Value> = center
         .calls
@@ -1170,7 +1162,11 @@ fn a_refused_desktop_gets_access_leased_again_naming_the_version_it_was_refused_
     finish_desktop(&mut m);
     assert!(m.desktop.refresh.is_none());
     assert_eq!(
-        fs::read_to_string(f.root.join("reply-hash")).unwrap(),
+        digest(
+            reply.try_recv().unwrap().unwrap()["accessToken"]
+                .as_str()
+                .unwrap()
+        ),
         digest(&leased_token(&center, "ref-nova"))
     );
 }

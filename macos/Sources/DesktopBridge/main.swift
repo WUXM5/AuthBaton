@@ -11,36 +11,30 @@ struct DesktopBridge {
             let operation=input["operation"] as? String ?? ""
             if operation=="selftest" {emit(["ok":script.contains("__authManagerDesktopV1"),"protocol":1]);return}
             guard let port=input["port"] as? Int, (1024...65535).contains(port) else {throw Failure.invalid}
-            guard ["probe","preflight","bind","apply","update","poll","reply","release","auto_prepare","auto_pause","auto_verify","auto_resume","auto_status","auto_cancel"].contains(operation) else {throw Failure.invalid}
-            let app=try appOwning(port:port)
-            let appVersion=NSDictionary(contentsOfFile:app+"/Contents/Info.plist")?["CFBundleShortVersionString"] as? String
+            guard ["probe","preflight","bind","apply","poll","release","auto_prepare","auto_pause","auto_verify","auto_resume","auto_status","auto_cancel"].contains(operation),
+                  let desktopPid = input["desktopPid"] as? Int, desktopPid > 1 else {throw Failure.invalid}
+            try checkOwner(port:port,desktopPid:desktopPid)
             guard let tasksURL=Bundle.module.url(forResource:"automatic",withExtension:"js") else {throw Failure.invalid}
-            let scripts=[try String(contentsOf:tasksURL,encoding:.utf8),script]
+            let scripts=[try String(contentsOf:tasksURL,encoding:.utf8),script+"()"]
             let page:(id:String,cdp:CDP)
             switch try await attach(port:port,previous:input["target"] as? String,scripts:scripts) {
             case .refused(let code): emit(["ok":false,"code":code]);return
             case .page(let id,let cdp): page=(id,cdp)
             }
             defer {page.cdp.close()}
-            let expression: String
-            if operation == "preflight" {
-                guard let preflightURL=Bundle.module.url(forResource:"preflight",withExtension:"js") else {throw Failure.invalid}
-                expression=try String(contentsOf:preflightURL,encoding:.utf8)
-            } else {
-                expression=try call(operation,input["params"] ?? [:])
-            }
+            let expression=try call(operation,input["params"] ?? [:])
             var target=page.id
             var result:[String:Any]
             do {
                 guard let value=try await page.cdp.evaluate(expression) as? [String:Any] else {throw Failure.invalid}
                 result=value
-            } catch where ["apply","update"].contains(operation) {
+            } catch where operation == "apply" {
                 // Codex closes its main window when the account changes and opens a new one (26.11), so the
                 // page that sent the login can be gone before the bridge answers. Read the outcome there.
                 let owner=(input["params"] as? [String:Any])?["owner"] as? String ?? ""
                 (target,result)=try await settled(port:port,previous:page.id,owner:owner,scripts:scripts)
             }
-            result["target"]=target;result["appVersion"]=appVersion
+            result["target"]=target
             emit(result)
         } catch let failure as ConnectionFailure {emit(["ok":false,"code":failure.rawValue])}
         catch {emit(["ok":false,"code":"connection_failed"])}
@@ -63,13 +57,23 @@ struct DesktopBridge {
             let cdp=CDP(url:u)
             guard let id=target["id"] as? String else {cdp.close();throw Failure.invalid}
             choices.append((id,cdp))
-            let probe=try await cdp.evaluate("({supported:typeof window.electronBridge?.sendMessageFromView==='function',focused:document.hasFocus(),compact:document.documentElement.classList.contains('compact-window')})") as? [String:Bool]
+            // The debugger lists the page before the document has a root element.
+            let probe=try await cdp.evaluate("""
+            ({supported:window.electronBridge!=null && location.protocol==='app:' && location.host==='-' && location.pathname==='/index.html',
+              focused:document.hasFocus(),compact:document.documentElement?.classList.contains('compact-window') ?? false})
+            """) as? [String:Bool]
             observations.append(.init(id:id,supported:probe?["supported"]==true,compact:probe?["compact"]==true,focused:probe?["focused"]==true))
         }
         guard let selected=DesktopTargets.select(observations,previous:previous),
               let cdp=choices.first(where:{$0.0==selected})?.1 else {return .refused("target_unavailable")}
         do {
-            for script in scripts {guard try await cdp.evaluate(script) as? Bool == true else {throw Failure.invalid}}
+            for script in scripts {
+                let installed = try await cdp.evaluate(script)
+                if let code = installed as? String, ["bridge_not_ready", "bridge_incompatible"].contains(code) {
+                    return .refused(code)
+                }
+                guard installed as? Bool == true else {throw Failure.invalid}
+            }
         } catch {return .refused("bridge_install_failed")}
         kept=cdp
         return .page(selected,cdp)
@@ -106,12 +110,12 @@ struct DesktopBridge {
         guard process.terminationStatus==0 else {throw Failure.invalid}
         return String(decoding:data,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
     }
-    static func appOwning(port:Int) throws -> String {
+    static func checkOwner(port:Int,desktopPid:Int) throws {
         let listing: String
         do { listing = try output("/usr/sbin/lsof",["-nP","-F","pftdn","-iTCP:\(port)","-sTCP:LISTEN"]) }
         catch { throw ConnectionFailure.portUnavailable }
         let processes = try output("/bin/ps",["-axo","pid=,ppid=,comm="])
-        return try desktopSocketOwner(listing: listing, processes: processes, port: port)
+        _ = try desktopSocketOwner(listing: listing, processes: processes, port: port, desktopPid: desktopPid)
     }
     static func emit(_ value:[String:Any]) {
         guard let bytes=try? JSONSerialization.data(withJSONObject:value) else {return}

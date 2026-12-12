@@ -19,7 +19,7 @@ pub(super) fn setup(fixture: &Fixture) -> (Accounts, Bundle, Bundle) {
     fixture.platform.vault_write("b", &b.encoded()).unwrap();
     manager.db.accounts = vec![account("a", &a, true), account("b", &b, false)];
     manager.db.desktop.enabled = true;
-    manager.desktop.other_clients = || false;
+    manager.desktop.other_clients = |_| false;
     let helper = fixture.root.join("desktop-fixture.py");
     fs::write(&helper, FAKE_DESKTOP).unwrap();
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
@@ -55,7 +55,7 @@ else:
     token = json.loads((root / 'home/.codex/auth.json').read_text())['tokens']['access_token']
     claims = json.loads(base64.urlsafe_b64decode(token.split('.')[1] + '=='))['https://api.openai.com/auth']
     state = {'owner':'codex:' + claims['chatgpt_user_id'] + ':' + claims['chatgpt_account_id'],'mode':'chatgpt','boundOwner':None,'hash':digest(token)}
-seen = {'ok':True,'target':'synthetic-target','instance':'synthetic-instance','requests':[],**state}
+seen = {'ok':True,'target':'synthetic-target','instance':'synthetic-instance',**state}
 if request['operation'] == 'preflight' and (root / 'fail-preflight').exists():
     refusal = {'ok':False,'code':(root / 'fail-preflight').read_text()}
     if (root / 'fail-preflight-tasks.json').exists(): refusal['tasks'] = json.loads((root / 'fail-preflight-tasks.json').read_text())
@@ -73,11 +73,9 @@ if request['operation'] == 'bind':
 if request['operation'] == 'apply' and (root / 'rotate-to.json').exists():
     (root / 'home/.codex/auth.json').write_text((root / 'rotate-to.json').read_text())
     (root / 'rotate-to.json').unlink()
-if request['operation'] == 'reply':
-    (root / 'reply-hash').write_text(digest(auth.get('accessToken','')))
 owner = params.get('owner', 'codex:a:workspace-a')
 # fail-completion: the login never lands. fail-after-login: it lands, then Codex stops answering.
-landed = request['operation'] in ('apply', 'update') and not (root / 'fail-completion').exists()
+landed = request['operation'] == 'apply' and not (root / 'fail-completion').exists()
 if landed:
     state_file.write_text(json.dumps({'owner':owner,'mode':'chatgptAuthTokens','boundOwner':owner,'hash':digest(auth.get('accessToken',''))}))
 if landed and (root / 'fail-after-login').exists():
@@ -87,7 +85,7 @@ if landed and request['operation'] == 'apply' and (root / 'refuse-account').exis
 # window-unsettled: Codex replaced its window after the login and no page answered in time.
 if landed and (root / 'window-unsettled').exists():
     print(json.dumps({'ok':False,'code':'window_unsettled'}));sys.exit(0)
-response = {'ok':True,'confirmed':not (root / 'fail-completion').exists(),'owner':owner,'boundOwner':owner,'mode':'chatgptAuthTokens','target':'synthetic-target','instance':'synthetic-instance','hash':digest(auth.get('accessToken','')),'requests':[]}
+response = {'ok':True,'confirmed':not (root / 'fail-completion').exists(),'owner':owner,'boundOwner':owner,'mode':'chatgptAuthTokens','target':'synthetic-target','instance':'synthetic-instance','hash':digest(auth.get('accessToken',''))}
 print(json.dumps(response))
 "#;
 
@@ -333,7 +331,7 @@ fn a_finish_that_keeps_failing_is_retried_every_30_seconds_not_every_poll() {
         json!({"owner":"codex:b:workspace-b","mode":"chatgptAuthTokens","boundOwner":null,"hash":"h"}).to_string(),
     )
     .unwrap();
-    manager.desktop.other_clients = || true;
+    manager.desktop.other_clients = |_| true;
     poll(&mut manager);
     poll(&mut manager);
     assert_eq!(sent(&fixture), ["poll", "poll"]);
@@ -344,7 +342,7 @@ fn a_finish_that_keeps_failing_is_retried_every_30_seconds_not_every_poll() {
         .count();
     assert_eq!(failures, 1);
     assert_eq!(default_file(&manager, &fixture), a.credential);
-    manager.desktop.other_clients = || false;
+    manager.desktop.other_clients = |_| false;
     manager.desktop.finish_after = 0;
     poll(&mut manager);
     assert_eq!(manager.db.desktop.selected.as_deref(), Some("b"));
@@ -353,7 +351,7 @@ fn a_finish_that_keeps_failing_is_retried_every_30_seconds_not_every_poll() {
 #[test]
 fn same_account_adoption_keeps_generation_rotated_during_preflight() {
     let fixture = Fixture::new();
-    let (mut manager, _a, _b) = setup(&fixture);
+    let (mut manager, original, _b) = setup(&fixture);
     let rotated = bundle("a", 2, now() + 7200);
     write_json(&fixture.root.join("rotate-to.json"), &rotated.credential).unwrap();
     manager.activate("a", true).unwrap();
@@ -378,6 +376,17 @@ fn same_account_adoption_keeps_generation_rotated_during_preflight() {
         manager.db.accounts[0].metadata.as_ref().unwrap().expires_at,
         rotated.metadata().unwrap().expires_at
     );
+    assert_eq!(sent(&fixture), ["preflight", "apply"]);
+    let reply = ask_refresh(
+        &mut manager,
+        "workspace-a",
+        crate::desktop::access_hash(&original).unwrap(),
+    );
+    assert_eq!(
+        reply.recv().unwrap().unwrap()["accessToken"],
+        rotated.credential["tokens"]["access_token"]
+    );
+    assert_eq!(sent(&fixture), ["preflight", "apply"]);
 }
 #[test]
 fn a_desktop_journal_left_by_an_older_version_is_dropped_on_load() {
@@ -420,7 +429,7 @@ fn completed_slow_poll_leaves_controls_available_between_attempts() {
     manager.desktop.last_poll = now().saturating_sub(30);
     manager.desktop.job = Some(std::thread::spawn(|| {
         crate::desktop::Completion::Observe(Ok(
-            json!({"ok":true,"owner":"codex:a:workspace-a","mode":"chatgptAuthTokens","boundOwner":"codex:a:workspace-a","target":"fixture-target","instance":"fixture-instance","hash":"fixture-hash","requests":[]}),
+            json!({"ok":true,"owner":"codex:a:workspace-a","mode":"chatgptAuthTokens","boundOwner":"codex:a:workspace-a","target":"fixture-target","instance":"fixture-instance","hash":"fixture-hash"}),
         ))
     }));
     finish(&mut manager);
@@ -435,12 +444,94 @@ fn completed_slow_poll_leaves_controls_available_between_attempts() {
 }
 
 #[test]
+fn poll_failures_distinguish_port_interface_and_service_and_clear_on_reconnect() {
+    let fixture = Fixture::new();
+    let (mut manager, _, _) = setup(&fixture);
+    let reply = fixture.root.join("poll.json");
+    for (code, issue) in [
+        ("debug_port_unavailable", "port"),
+        ("bridge_not_ready", "other"),
+        ("bridge_incompatible", "incompatible"),
+        ("rpc_delivery_failed", "service"),
+        ("rpc_failed", "service"),
+        ("rpc_timeout", "service"),
+    ] {
+        fs::write(
+            &reply,
+            json!({"ok":false,"code":code,"message":"synthetic-untrusted-detail"}).to_string(),
+        )
+        .unwrap();
+        poll(&mut manager);
+        let desktop = manager.desktop_snapshot();
+        assert_eq!(desktop["connected"], false);
+        assert_eq!(desktop["issue"], issue);
+        assert_eq!(
+            desktop["message"],
+            crate::desktop::error_message(Some(code))
+        );
+        assert!(!desktop.to_string().contains("synthetic-untrusted-detail"));
+    }
+    let log = fs::read_to_string(fixture.root.join("desktop-log.jsonl")).unwrap();
+    assert!(!log.contains("synthetic-untrusted-detail"));
+    assert_eq!(log.matches("connection_failed").count(), 3);
+    fs::remove_file(reply).unwrap();
+    poll(&mut manager);
+    assert_eq!(manager.desktop_snapshot()["connected"], true);
+    assert!(manager.desktop_snapshot()["issue"].is_null());
+}
+
+#[test]
+fn incompatible_interface_ends_a_relaunch_before_the_deadline_without_writing_login() {
+    let fixture = Fixture::new();
+    let (mut manager, a, _) = setup(&fixture);
+    manager.desktop.turns_running = |_| Ok(false);
+    manager.desktop.relaunch = |_, _| Ok(());
+    let reply = fixture.root.join("poll.json");
+    fs::write(&reply, r#"{"ok":false,"code":"bridge_not_ready"}"#).unwrap();
+    manager.relaunch_desktop_and_activate("b").unwrap();
+    finish(&mut manager);
+    assert!(manager.desktop.pending_switch.is_some());
+    fs::write(&reply, r#"{"ok":false,"code":"bridge_incompatible"}"#).unwrap();
+    poll(&mut manager);
+    assert!(manager.desktop.pending_switch.is_none());
+    let d = manager.desktop_snapshot();
+    assert_eq!(d["action"]["state"], "failed");
+    assert!(
+        d["action"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("接口不兼容")
+    );
+    assert_eq!(
+        manager.launch_desktop().unwrap_err(),
+        crate::desktop::INCOMPATIBLE
+    );
+    assert_eq!(
+        manager.relaunch_desktop_and_activate("b").unwrap_err(),
+        crate::desktop::INCOMPATIBLE
+    );
+    assert_eq!(default_file(&manager, &fixture), a.credential);
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("desktop-operations")).unwrap(),
+        "poll\npoll\n"
+    );
+    unblocked(&manager);
+    fs::remove_file(reply).unwrap();
+    poll(&mut manager);
+    assert!(manager.desktop.connected);
+    assert_eq!(default_file(&manager, &fixture), a.credential);
+}
+
+#[test]
 fn failed_preflight_does_not_journal_or_apply_and_durable_intent_precedes_apply() {
     for code in [
         "debug_port_unavailable",
         "port_owner_mismatch",
         "target_unavailable",
         "bridge_install_failed",
+        "bridge_incompatible",
+        "rpc_delivery_failed",
+        "rpc_failed",
         "rpc_timeout",
         "unsupported_auth",
         "tasks_active",
@@ -575,7 +666,9 @@ fn a_switch_asked_for_during_a_poll_or_a_check_waits_for_it_and_then_starts() {
         if poll_running {
             manager.desktop.job = Some(std::thread::spawn(move || {
                 let _ = slow.join();
-                crate::desktop::Completion::Reply(Ok(json!({"ok":true})))
+                crate::desktop::Completion::Observe(Ok(
+                    json!({"ok":true,"owner":"codex:a:workspace-a","mode":"chatgpt","target":"fixture","instance":"fixture","hash":"test"}),
+                ))
             }));
         } else {
             manager.job = Some(Job {
@@ -638,7 +731,7 @@ fn a_waiting_switch_gives_up_after_its_deadline_and_says_so() {
 }
 
 static RELAUNCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-fn counted_relaunch(_: u16) -> Result<()> {
+fn counted_relaunch(_: &std::path::Path, _: u16) -> Result<()> {
     RELAUNCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
@@ -695,7 +788,7 @@ fn failed_relaunch_reports_on_the_attempt_and_leaves_nothing_pending() {
     let fixture = Fixture::new();
     let (mut manager, a, _b) = setup(&fixture);
     manager.desktop.turns_running = |_| Ok(false);
-    manager.desktop.relaunch = |_| Err("Codex 桌面没有退出，可能在等待确认；请手动退出后再试");
+    manager.desktop.relaunch = |_, _| Err("Codex 桌面没有退出，可能在等待确认；请手动退出后再试");
     manager.relaunch_desktop_and_activate("b").unwrap();
     finish(&mut manager);
     let action = manager.desktop.action.clone().unwrap();
@@ -716,7 +809,7 @@ fn failed_relaunch_reports_on_the_attempt_and_leaves_nothing_pending() {
 
 static RESTARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static DESKTOP_AGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(3);
-fn counted_restart(_: u16) -> Result<()> {
+fn counted_restart(_: &std::path::Path, _: u16) -> Result<()> {
     RESTARTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
@@ -883,7 +976,7 @@ fn a_failed_restart_is_not_retried() {
     use std::sync::atomic::Ordering::SeqCst;
     let fixture = Fixture::new();
     let (mut manager, _, _) = setup(&fixture);
-    manager.desktop.relaunch = |_| Err("Codex 桌面没有退出，可能在等待确认；请手动退出后再试");
+    manager.desktop.relaunch = |_, _| Err("Codex 桌面没有退出，可能在等待确认；请手动退出后再试");
     manager.desktop.undebugged = fresh_desktop;
     DESKTOP_AGE.store(3, SeqCst);
     manager.desktop_tick();
@@ -976,17 +1069,99 @@ fn sent(fixture: &Fixture) -> Vec<String> {
         .collect()
 }
 
-// The desktop's next poll: bound to `id`, still holding `held`, asking for a token after a 401.
-fn refresh_request(fixture: &Fixture, id: &str, held: &Bundle) {
-    use sha2::{Digest, Sha256};
-    let token = held.credential["tokens"]["access_token"].as_str().unwrap();
-    let owner = format!("codex:{id}:workspace-{id}");
-    fs::write(
-        fixture.root.join("poll.json"),
-        json!({"ok":true,"owner":owner,"boundOwner":owner,"mode":"chatgptAuthTokens","target":"synthetic-target","instance":"synthetic-instance","hash":format!("{:x}",Sha256::digest(token.as_bytes())),"requests":[{"id":7,"epoch":1,"ageMs":100}]}).to_string(),
-    )
-    .unwrap();
+// Same one-use reply channel as the independent app-server client.
+pub(super) fn ask_refresh(
+    manager: &mut Accounts,
+    workspace: &str,
+    hash: String,
+) -> std::sync::mpsc::Receiver<Option<Value>> {
+    let (reply, rx) = std::sync::mpsc::sync_channel(1);
+    manager.desktop.hash = Some(hash);
+    manager.accept_refresh(crate::desktop_link::Request {
+        workspace: workspace.into(),
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(7),
+        reply,
+    });
+    manager.desktop_tick();
+    rx
 }
+#[test]
+fn only_a_live_matching_binding_may_answer_a_desktop_renewal() {
+    let fixture = Fixture::new();
+    let (mut manager, _, b) = setup(&fixture);
+    manager.activate("b", true).unwrap();
+    finish(&mut manager);
+    let hash = crate::desktop::access_hash(&b).unwrap();
+    let reply = ask_refresh(&mut manager, "workspace-a", hash.clone());
+    assert!(reply.recv().is_err());
+    assert!(manager.job.is_none());
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    manager.accept_refresh(crate::desktop_link::Request {
+        workspace: "workspace-b".into(),
+        deadline: std::time::Instant::now(),
+        reply: tx,
+    });
+    assert!(rx.recv().is_err());
+    assert!(manager.desktop.refresh.is_none());
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    manager.accept_refresh(crate::desktop_link::Request {
+        workspace: "workspace-b".into(),
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(7),
+        reply: tx,
+    });
+    assert!(manager.desktop.refresh.is_some());
+    manager.db.desktop.selected = Some("a".into());
+    manager.desktop_tick();
+    assert!(rx.recv().unwrap().is_none());
+    assert!(manager.job.is_none());
+    manager.db.desktop.selected = Some("b".into());
+    manager.desktop.other_clients = |_| true;
+    renewed(&mut manager, &fixture, "b");
+    let reply = ask_refresh(&mut manager, "workspace-b", hash);
+    assert!(reply.recv().unwrap().is_none());
+    assert_eq!(sent(&fixture), ["preflight", "apply"]);
+}
+
+#[test]
+fn a_repeated_401_while_applying_reuses_one_generation_until_observed() {
+    let fixture = Fixture::new();
+    let (mut manager, _, b) = setup(&fixture);
+    manager.activate("a", true).unwrap();
+    finish(&mut manager);
+    let seen = manager.desktop.hash.clone().unwrap();
+    let next = bundle("b", 2, now() + 7200);
+    fixture.platform.vault_write("b", &next.encoded()).unwrap();
+    let target = crate::desktop::Target::default();
+    *target.lock().unwrap() = Some(crate::desktop::Applying {
+        owner: b.access_metadata().unwrap().owner,
+        login_hash: crate::desktop::access_hash(&b).unwrap(),
+        replacement: None,
+    });
+    manager.desktop.applying = Some(("b".into(), target.clone()));
+    for _ in 0..2 {
+        let reply = ask_refresh(&mut manager, "workspace-b", seen.clone());
+        let auth = reply.recv().unwrap().unwrap();
+        assert_eq!(
+            auth["accessToken"],
+            next.credential["tokens"]["access_token"]
+        );
+        assert!(auth.get("refreshToken").is_none());
+        assert!(manager.job.is_none());
+        assert_eq!(manager.desktop.hash.as_ref(), Some(&seen));
+        assert_eq!(manager.db.desktop.selected.as_deref(), Some("a"));
+    }
+    assert!(
+        target
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .replacement
+            .as_ref()
+            == Some(&next)
+    );
+}
+
 fn renewed(manager: &mut Accounts, fixture: &Fixture, id: &str) -> Bundle {
     // A renewal of the current account writes the default file and the Vault.
     let next = bundle(id, 2, now() + 7200);
@@ -1062,14 +1237,23 @@ fn a_renewal_is_never_pushed_and_the_desktops_next_request_gets_it_at_once() {
             JobResult::ReadError("synthetic check still running")
         }),
     });
-    refresh_request(&fixture, "b", &b);
-    manager.desktop.last_poll = 0;
-    manager.desktop_tick();
-    finish(&mut manager);
-    assert_eq!(sent(&fixture), ["preflight", "apply", "poll", "reply"]);
+    let reply = ask_refresh(
+        &mut manager,
+        "workspace-b",
+        crate::desktop::access_hash(&b).unwrap(),
+    );
+    assert_eq!(sent(&fixture), ["preflight", "apply"]);
     let token = next.credential["tokens"]["access_token"].as_str().unwrap();
     assert_eq!(
-        fs::read_to_string(fixture.root.join("reply-hash")).unwrap(),
+        format!(
+            "{:x}",
+            Sha256::digest(
+                reply.try_recv().unwrap().unwrap()["accessToken"]
+                    .as_str()
+                    .unwrap()
+                    .as_bytes()
+            )
+        ),
         format!("{:x}", Sha256::digest(token.as_bytes()))
     );
     let log = desktop_log(&fixture);
