@@ -323,9 +323,23 @@ def check_standalone(account_id: str) -> None:
         try:
             wait_for(idle)
             assert other.poll() is None and other.pid != endpoint()["server"]
+            selected = state()["selected"]
             response = request_service("activate", id=account_id, confirm=True)
-            assert "独立 Codex CLI" in response.get("error", {}).get("message", "")
-            assert active("a")
+            if "error" in response:
+                reason = response["error"]["message"]
+            else:
+                # A poll may start between list and activate. Keep the other
+                # CLI alive until the queued switch reports its final result.
+                wait_for(lambda: (state().get("action") or {}).get("id") == account_id)
+                wait_for(lambda: state()["action"]["state"] in ("failed", "complete"))
+                action = state()["action"]
+                assert action["state"] == "failed"
+                reason = action["message"]
+            assert "独立 Codex CLI" in reason, reason
+            assert other.poll() is None and state()["selected"] == selected
+            assert (
+                state()["managed"] and bridge("poll")["owner"] == "codex:a:workspace-a"
+            )
         finally:
             other.terminate()
             other.wait(timeout=10)

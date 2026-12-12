@@ -3681,8 +3681,8 @@ extension NSWindow {
         // OCR drops the 的 in 跳过的 now and then.
         check.visible("26 个版本（0.47.7、0.47.6", "中间的版本收成一行")
         check.expect(!Driver.visible("0.41.4 · 12月4日", wait: 0.3), "跳过的版本默认收着")
-        // 0.44.0's notes say 展开 too; the button's line starts with it.
-        Driver.press("展开", .prefix)
+        // The entire summary is a button. OCR can miss the small chevron label.
+        Driver.press("26 个版本（0.47.7、0.47.6")
         check.visible("0.47.7 · 12月12日", "展开后列出跳过的版本")
         check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3" && model.pending != nil, "弹出时还不算看过")
         // The window closed with it still up: not seen, and back the next time the window is opened.
@@ -3706,7 +3706,9 @@ extension NSWindow {
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
         model.launch()
         check.visible("已更新到 0.47.8", "再升一次又弹")
-        Driver.click(main, NSPoint(x: main.contentView!.bounds.width - 60, y: 60))
+        Driver.settle()
+        let bounds = main.contentView!.bounds
+        Driver.click(main, NSPoint(x: bounds.maxX - 60, y: bounds.midY))
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
                      && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.47.8", "点外面关掉，记为看过")
         UserDefaults.standard.set("0.99.0", forKey: ChangelogModel.seenKey)
@@ -3788,8 +3790,8 @@ extension NSWindow {
     section(62, "侧栏左下角版本号（12-01 Gemini 稿）：淡灰写当前版本，点了打开全部更新记录，逐版写版本和日期；「关闭」关掉") {
         select(.accounts)
         // OCR reads the small v0 as VO.
-        check.visible(".47.7", "侧栏左下角写当前版本")
-        Driver.press(".47.7")
+        check.visible(".47.8", "侧栏左下角写当前版本")
+        Driver.press(".47.8")
         check.visible("0.47.8 · 12月12日", "打开全部更新记录，每一版写版本和日期")
         check.visible("0.47.7 · 12月12日", "上一版也在")
         Driver.press("关闭", .exact)
