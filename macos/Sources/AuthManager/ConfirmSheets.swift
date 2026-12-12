@@ -112,7 +112,7 @@ struct SwitchSheet: View {
     // Switching to another account while the desktop still runs on its own login takes it over on the way.
     private var takesOver: Bool {
         guard route == .desktop, !account.native, let desktop = directory?.desktop, let from else { return false }
-        return desktop.connected && desktop.selected != from.id
+        return desktop.connected && desktop.managedAccountID != from.id
     }
 
     private var title: String {
@@ -207,8 +207,8 @@ struct SwitchSheet: View {
             Handoff(from: from, to: account, blocked: attempt?.message ?? desktop?.message ?? "桌面没连上")
             VStack(alignment: .leading, spacing: 9) {
                 if canRelaunch {
-                    choice(!plainChoice, title: "以调试模式重启桌面并换上", recommended: true,
-                           detail: "桌面没有任务运行时，自动重启并以调试模式连上后直接换号；有任务在跑不会强退。") { plainChoice = false }
+                    choice(!plainChoice, title: "连上专用服务后换号", recommended: true,
+                           detail: "桌面空闲时会重新打开，连上专用服务后换号。不会强停任务。") { plainChoice = false }
                 }
                 if let attempt, attempt.pending {
                     HStack(spacing: 5) {

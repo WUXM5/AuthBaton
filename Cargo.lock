@@ -41,6 +41,7 @@ name = "auth-service"
 version = "0.47.8"
 dependencies = [
  "base64",
+ "cc",
  "claude-desktop",
  "libc",
  "serde",

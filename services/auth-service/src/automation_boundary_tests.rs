@@ -37,7 +37,7 @@ fn setup(f: &Fixture) -> Accounts {
         &format!("{AUTO_HELPER}\nif request['operation'] == 'preflight'"),
     );
     fs::write(m.desktop.helper.as_ref().unwrap(), helper).unwrap();
-    m.desktop.observed(&json!({"target":"synthetic-target","instance":"synthetic-instance","owner":"codex:a:workspace-a","hash":"synthetic","mode":"chatgptAuthTokens","boundOwner":"codex:a:workspace-a"})).unwrap();
+    m.desktop.observed(&json!({"instance":"synthetic-instance","owner":"codex:a:workspace-a","hash":"synthetic","mode":"chatgptAuthTokens","boundOwner":"codex:a:workspace-a"})).unwrap();
     quota(&mut m, "a", low, now());
     quota(&mut m, "b", high, now());
     m.configure_strategy(
@@ -101,14 +101,14 @@ if request['operation'].startswith('auto_'):
         current['state']='resumed';current['resumed_turn_id']='new-'+params['threadId'];owner='codex:b:workspace-b'
     elif op == 'auto_cancel':
         if (root/'fail-cancel').exists():
-            print(json.dumps({'ok':False,'code':'target_unavailable'}));sys.exit(0)
+            print(json.dumps({'ok':False,'code':'shared_server_missing'}));sys.exit(0)
         print(json.dumps({'ok':True,'instance':'synthetic-instance','cancelled':True}));sys.exit(0)
     statefile.write_text(json.dumps(tasks))
     if (root/('fail-'+op)).exists():
         code = (root/('fail-'+op)).read_text()
         if code != 'tasks_waiting': code = 'resume_unconfirmed' if op=='auto_resume' else 'task_probe_failed'
         print(json.dumps({'ok':False,'code':code}));sys.exit(0)
-    print(json.dumps({'ok':True,'tasks':tasks,'owner':owner,'target':'synthetic-target','instance':'synthetic-instance','hash':'synthetic','mode':'chatgptAuthTokens','boundOwner':owner}));sys.exit(0)
+    print(json.dumps({'ok':True,'tasks':tasks,'owner':owner,'instance':'synthetic-instance','hash':'synthetic','mode':'chatgptAuthTokens','boundOwner':owner}));sys.exit(0)
 "#;
 
 #[test]
@@ -184,7 +184,7 @@ fn tasks_awaiting_input_delay_the_switch_without_stopping_anything_else() {
     assert!(m.db.accounts[1].native);
 }
 #[test]
-fn lost_resume_reply_restart_and_missing_renderer_never_replay() {
+fn lost_resume_reply_restart_and_lost_connection_never_replay() {
     let f = Fixture::new();
     let mut m = setup(&f);
     fs::write(f.root.join("fail-auto_resume"), b"1").unwrap();
@@ -345,7 +345,7 @@ fn automatic_reset_latch_survives_low_cache_and_restart_without_second_credit() 
     let mut reopened = f.manager();
     reopened.desktop.helper = m.desktop.helper.clone();
     reopened.desktop.other_clients = |_| false;
-    reopened.desktop.observed(&json!({"target":"synthetic-target","instance":"synthetic-instance","owner":"codex:a:workspace-a","hash":"synthetic","mode":"chatgptAuthTokens","boundOwner":"codex:a:workspace-a"})).unwrap();
+    reopened.desktop.observed(&json!({"instance":"synthetic-instance","owner":"codex:a:workspace-a","hash":"synthetic","mode":"chatgptAuthTokens","boundOwner":"codex:a:workspace-a"})).unwrap();
     reopened.reset_transport = Some(transport);
     quota(&mut reopened, "a", low, now());
     reopened.automation_tick();

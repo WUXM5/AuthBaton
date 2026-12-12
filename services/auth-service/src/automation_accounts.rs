@@ -765,7 +765,6 @@ impl Accounts {
             source_owner: source_owner.clone(),
             target_owner: target_meta.owner.clone(),
             instance: self.desktop.instance.clone().ok_or("桌面实例尚未确认")?,
-            renderer: self.desktop.target.clone().ok_or("桌面窗口尚未确认")?,
             tasks: vec![],
             phase: Phase::Preparing,
             created_at: now(),
@@ -773,7 +772,8 @@ impl Accounts {
             earlier_latch: None,
         });
         self.save()?; // Keep the batch ID even when prepare creates a receipt but its reply is lost.
-        let client = self.desktop.client(&self.db.desktop);
+        let client = self.desktop.client();
+        let instance = self.desktop.instance.clone();
         let retired = self.db.automation.retired_batch.clone();
         self.automation.message = "正在核对目标账号与桌面适配；尚未暂停任务".into();
         if let Some(kept) = kept {
@@ -791,7 +791,7 @@ impl Accounts {
         self.automation.job = Some(AutoJob {
             stage: "prepare",
             handle: std::thread::spawn(move || {
-                client.raw("auto_prepare",json!({"batchId":id,"owner":source_owner,"targetOwner":target_meta.owner,"retireBatch":retired}))
+                client.raw("auto_prepare",json!({"batchId":id,"instance":instance,"owner":source_owner,"targetOwner":target_meta.owner,"retireBatch":retired}))
             }),
         });
         Ok(())
@@ -812,7 +812,7 @@ impl Accounts {
         if stage == "prepare" {
             let value = result?;
             if value["ok"] != true {
-                // The bridge refuses before it makes a batch, so nothing was paused. Busy tasks
+                // The client refuses before it makes a batch, so nothing was paused. Busy tasks
                 // only delay the switch; any other refusal still asks the user to check.
                 if !crate::desktop::declined_for_tasks(&value) {
                     return Err(crate::desktop::error_message(value["code"].as_str()));
@@ -967,8 +967,7 @@ impl Accounts {
                     || !self.desktop.connected
                     || !self.desktop.bound
                 {
-                    // Codex replaces its main window when the account changes, so the reply to a login
-                    // that landed can be lost; the desktop poll then finishes it from what it sees.
+                    // A lost login acknowledgement is reconciled by polling the same server.
                     let until = *self
                         .automation
                         .switch_until
@@ -997,7 +996,7 @@ impl Accounts {
                     {
                         return Err("接续结果待确认，不会重复发送继续指令");
                     }
-                    // Clear the renderer receipt before admitting another batch. This is not a resume.
+                    // Retire the connection-local receipt before admitting another batch.
                     self.automation_call("complete", "auto_cancel", None)?;
                 }
             }
@@ -1025,10 +1024,8 @@ impl Accounts {
             .into();
         }
         let params = json!({"batchId":run.id,"instance":run.instance,"threadId":thread});
-        let renderer = run.renderer.clone();
         self.save()?; // Intent before any turn/interrupt or turn/start.
-        let mut client = self.desktop.client(&self.db.desktop);
-        client.target = Some(renderer);
+        let client = self.desktop.client();
         self.automation.job = Some(AutoJob {
             stage,
             handle: std::thread::spawn(move || client.call(operation, params)),

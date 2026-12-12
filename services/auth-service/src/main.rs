@@ -69,7 +69,6 @@ struct AccountParams {
     confirm: Option<bool>,
     automatic: Option<bool>,
     path: Option<PathBuf>,
-    port: Option<u16>,
     enabled: Option<bool>,
     credit_id: Option<String>,
     next_grant: Option<bool>,
@@ -346,7 +345,7 @@ fn response(
                         params.id.as_deref().ok_or("缺少账号标识")?,
                         params.confirm == Some(true),
                     )?,
-                    "accounts.desktop" => manager.configure_desktop(params.enabled, params.port)?,
+                    "accounts.desktop" => manager.configure_desktop(params.enabled)?,
                     "accounts.desktop_launch" => manager.launch_desktop()?,
                     "accounts.desktop_relaunch_switch" => {
                         manager.relaunch_by_person(params.id.as_deref().ok_or("缺少账号标识")?)?
@@ -561,11 +560,9 @@ fn run() -> Result<(), &'static str> {
     let args: Vec<String> = env::args().skip(1).collect();
     let sources = sources(&home);
     match args.as_slice() {
-        [command, port] if command == "desktop-host" => desktop_host::supervise(
-            &home,
-            &sources.codex_home,
-            port.parse().map_err(|_| "桌面端口无效")?,
-        ),
+        [command] if command == "desktop-host" => {
+            desktop_host::supervise(&home, &sources.codex_home)
+        }
         [command] if command == "snapshot" => {
             serde_json::to_writer_pretty(std::io::stdout(), &status::snapshot(&sources))
                 .map_err(|_| "无法输出状态")?;

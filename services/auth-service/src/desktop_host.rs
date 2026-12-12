@@ -21,7 +21,7 @@ const CLI: &str =
     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
 const REPL: &str = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl";
 const STATE: &str = "desktop-server.json";
-pub const MISSING: &str = "未连接专用桌面服务，请在任务结束后以调试模式重新打开";
+pub const MISSING: &str = "尚未连接专用服务，请等任务结束后重新打开 Codex 桌面";
 const FAILED: &str = "无法启动 Codex 专用桌面服务";
 const DIRECTORY: &str = "/private/tmp/authbaton-";
 
@@ -29,7 +29,7 @@ const DIRECTORY: &str = "/private/tmp/authbaton-";
 pub struct Endpoint {
     pub desktop: u32,
     pub server: u32,
-    port: u16,
+    supervisor: u32,
     nonce: String,
     device: u64,
     inode: u64,
@@ -70,42 +70,54 @@ fn socket_meta(path: &Path) -> Option<fs::Metadata> {
         && sock.mode() & 0o777 == 0o600)
         .then_some(sock)
 }
+// A desktop launched here remains ours if its backend goes away. Automatic
+// recovery must not restart a live workspace in that case.
+pub fn known_desktop(root: &Path, pid: u32) -> bool {
+    platform::read_json(&root.join(STATE))
+        .ok()
+        .flatten()
+        .is_some_and(|v| v["desktop"] == pid)
+}
 impl Endpoint {
     fn path(&self) -> PathBuf {
         PathBuf::from(format!("{DIRECTORY}{}/app.sock", self.nonce))
     }
-    pub fn load(root: &Path, port: u16) -> Option<Self> {
+    pub fn load(root: &Path) -> Option<Self> {
         let value = platform::read_json(&root.join(STATE)).ok()??;
         let ep: Self = serde_json::from_value(value).ok()?;
-        (ep.port == port && ep.live()).then_some(ep)
+        ep.valid().then_some(ep)
     }
-    pub fn live(&self) -> bool {
+    fn valid(&self) -> bool {
         self.nonce.len() == 32
             && self.nonce.bytes().all(|b| b.is_ascii_hexdigit())
+            && self.supervisor>1
+            // SAFETY: signal 0 checks that the supervisor still exists.
+            && unsafe {libc::kill(self.supervisor as i32,0)}==0
             && executable(self.desktop, DESKTOP)
             && executable(self.server, CLI)
             && socket_meta(&self.path())
                 .is_some_and(|s| s.dev() == self.device && s.ino() == self.inode)
+    }
+    pub fn live(&self) -> bool {
+        if !self.valid() {
+            return false;
+        }
+        let Ok(address) = fs::read_link(self.path()) else {
+            return false;
+        };
+        let Ok(path) = std::ffi::CString::new(address.as_os_str().as_encoded_bytes()) else {
+            return false;
+        };
+        // SAFETY: both process IDs are checked above. The string is live
+        // through the call and is never retained by the inspector.
+        unsafe { am_desktop_peer(self.desktop as i32, self.server as i32, path.as_ptr()) }
     }
     pub fn connect(&self) -> Result<UnixStream> {
         if !self.live() {
             return Err(MISSING);
         }
         let socket = UnixStream::connect(self.path()).map_err(|_| MISSING)?;
-        platform::same_user(&socket).map_err(|_| MISSING)?;
-        let mut pid: libc::pid_t = 0;
-        let mut size = std::mem::size_of_val(&pid) as libc::socklen_t;
-        // SAFETY: both out-parameters point to initialized values of the required size.
-        let rc = unsafe {
-            libc::getsockopt(
-                socket.as_raw_fd(),
-                libc::SOL_LOCAL,
-                libc::LOCAL_PEERPID,
-                (&mut pid as *mut libc::pid_t).cast(),
-                &mut size,
-            )
-        };
-        if rc != 0 || pid as u32 != self.server || !self.live() {
+        if local_pid(&socket)? != self.server || !self.valid() {
             return Err(MISSING);
         }
         Ok(socket)
@@ -148,11 +160,10 @@ fn server_command(home: &Path, codex: &Path, socket: &Path) -> Command {
 
 // The session is published only after both processes exist. The descriptor
 // contains process/socket identities only. No token or account is persisted.
-pub fn start(root: &Path, port: u16) -> Result<()> {
+pub fn start(root: &Path) -> Result<()> {
     let mut host = Command::new(std::env::current_exe().map_err(|_| FAILED)?);
     host.env_clear()
         .arg("desktop-host")
-        .arg(port.to_string())
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -187,31 +198,43 @@ pub fn start(root: &Path, port: u16) -> Result<()> {
     let ep = received
         .recv_timeout(Duration::from_secs(95))
         .map_err(|_| FAILED)?;
-    if ep.port != port || !ep.live() {
+    if !ep.live() {
         return Err(FAILED);
     }
     platform::write_json(&root.join(STATE), &serde_json::to_value(ep).unwrap())
 }
 
-pub fn main_pid(port: u16) -> Option<u32> {
-    let out = Command::new("/bin/ps")
-        .args(["-axo", "pid=,args="])
-        .output()
-        .ok()?;
-    let flag = format!("--remote-debugging-port={port}");
-    let listing = String::from_utf8_lossy(&out.stdout);
-    let mut pids = listing.lines().filter_map(|row| {
-        let mut cols = row.split_whitespace();
-        let pid = cols.next()?.parse().ok()?;
-        (cols.next()? == DESKTOP && cols.any(|arg| arg == flag)).then_some(pid)
-    });
-    let pid = pids.next()?;
-    (pids.next().is_none() && executable(pid, DESKTOP)).then_some(pid)
+unsafe extern "C" {
+    fn am_desktop_peer(
+        desktop: libc::pid_t,
+        server: libc::pid_t,
+        path: *const libc::c_char,
+    ) -> bool;
 }
 
-pub fn supervise(home: &Path, codex: &Path, port: u16) -> Result<()> {
+fn local_pid(stream: &UnixStream) -> Result<u32> {
+    platform::same_user(stream).map_err(|_| MISSING)?;
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of_val(&pid) as libc::socklen_t;
+    // SAFETY: both out-parameters have the required size and alignment.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&mut pid as *mut libc::pid_t).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 || pid <= 1 {
+        return Err(MISSING);
+    }
+    Ok(pid as u32)
+}
+
+pub fn supervise(home: &Path, codex: &Path) -> Result<()> {
     let app = installed()?;
-    if port < 1024 || crate::desktop::desktop_running()? {
+    if crate::desktop::desktop_running()? {
         return Err(FAILED);
     }
     let nonce = platform::random_id()?;
@@ -234,7 +257,7 @@ pub fn supervise(home: &Path, codex: &Path, port: u16) -> Result<()> {
                 std::thread::sleep(Duration::from_millis(50));
             }
             let meta = socket_meta(&socket).ok_or(FAILED)?;
-            let open = open_desktop(app, port, &socket);
+            let open = open_desktop(app, &socket);
             if !matches!(
                 platform::pipe_status_of(open, &[], Duration::from_secs(15), None),
                 Ok((Some(0), _))
@@ -242,33 +265,33 @@ pub fn supervise(home: &Path, codex: &Path, port: u16) -> Result<()> {
                 return Err(FAILED);
             }
             let deadline = Instant::now() + Duration::from_secs(60);
-            let desktop = loop {
-                if let Some(pid) = main_pid(port) {
-                    break pid;
-                }
+            let ep = loop {
                 if Instant::now() >= deadline || server.try_wait().map_err(|_| FAILED)?.is_some() {
                     return Err(FAILED);
                 }
+                if let Some((desktop, _)) = crate::desktop::desktop_process()? {
+                    let ep = Endpoint {
+                        desktop,
+                        server: server.id(),
+                        supervisor: std::process::id(),
+                        nonce: nonce.clone(),
+                        device: meta.dev(),
+                        inode: meta.ino(),
+                    };
+                    if ep.live() {
+                        break ep;
+                    }
+                }
                 std::thread::sleep(Duration::from_millis(150));
             };
-            let ep = Endpoint {
-                desktop,
-                server: server.id(),
-                port,
-                nonce,
-                device: meta.dev(),
-                inode: meta.ino(),
-            };
-            if !ep.live() {
-                return Err(FAILED);
-            }
-            // A disconnected parent must never take down a running desktop.
             let _ = writeln!(
                 std::io::stdout().lock(),
                 "{}",
                 serde_json::to_string(&ep).unwrap()
             );
-            while executable(desktop, DESKTOP) && server.try_wait().map_err(|_| FAILED)?.is_none() {
+            while executable(ep.desktop, DESKTOP)
+                && server.try_wait().map_err(|_| FAILED)?.is_none()
+            {
                 std::thread::sleep(Duration::from_millis(400));
             }
             Ok(())

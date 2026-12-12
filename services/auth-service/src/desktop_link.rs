@@ -1,5 +1,5 @@
-//! The app-server's second client handles only identity checks and renewal.
-//! It must answer a 401 while a renderer RPC is waiting on that very answer.
+//! One connection per desktop session. Every request uses this worker, which
+//! also answers renewal requests while a login or status read is blocked.
 use crate::desktop_host::Endpoint;
 use crate::platform::Result;
 use serde_json::{Value, json};
@@ -11,48 +11,28 @@ use std::time::{Duration, Instant};
 use tungstenite::{Message, WebSocket};
 
 type Socket = WebSocket<UnixStream>;
-const FAILED: &str = "桌面续期通道已断开，正在重新连接";
-pub const MISMATCH: &str = "桌面与专用服务的登录不一致，已暂停接管";
+const FAILED: &str = "rpc_delivery_failed";
 const REFRESH: &str = "account/chatgptAuthTokens/refresh";
 const WAIT: Duration = Duration::from_secs(7);
-// A read issued just before a 401 can be held until app-server's 10 s deadline.
-const VERIFY: Duration = Duration::from_secs(11);
+const TIMEOUT: &str = "rpc_timeout";
 
-// One reply channel per request. The request ID never leaves this connection.
-// A reply returned after the deadline, or to a previous socket, is discarded.
 pub struct Request {
     pub workspace: String,
     pub deadline: Instant,
     pub reply: SyncSender<Option<Value>>,
 }
 
-struct Check {
-    mode: Option<String>,
-    hash: Option<String>,
-    done: SyncSender<bool>,
+struct Job {
+    operation: &'static str,
+    params: Value,
+    deadline: Instant,
+    done: SyncSender<Value>,
 }
 
 #[derive(Clone)]
 pub struct Peer {
     pub endpoint: Endpoint,
-    check: SyncSender<Check>,
-}
-
-impl Peer {
-    pub fn verify(&self, seen: &Value) -> Result<()> {
-        let (done, rx) = mpsc::sync_channel(1);
-        let check = Check {
-            mode: seen["mode"].as_str().map(str::to_owned),
-            hash: seen["hash"].as_str().map(str::to_owned),
-            done,
-        };
-        self.check.try_send(check).map_err(|_| FAILED)?;
-        match rx.recv_timeout(VERIFY) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(MISMATCH),
-            Err(_) => Err(FAILED),
-        }
-    }
+    jobs: SyncSender<Job>,
 }
 
 pub struct Connection {
@@ -60,16 +40,42 @@ pub struct Connection {
     requests: Receiver<Request>,
     worker: JoinHandle<()>,
 }
+impl Peer {
+    pub fn execute(&self, operation: &'static str, params: Value) -> Value {
+        if !self.endpoint.live() {
+            return failure("shared_server_missing");
+        }
+        let (done, rx) = mpsc::sync_channel(1);
+        let deadline = Instant::now() + Duration::from_secs(45);
+        if self
+            .jobs
+            .try_send(Job {
+                operation,
+                params,
+                deadline,
+                done,
+            })
+            .is_err()
+        {
+            return failure(FAILED);
+        }
+        match rx.recv_timeout(Duration::from_secs(46)) {
+            Ok(value) if self.endpoint.live() => value,
+            Err(mpsc::RecvTimeoutError::Timeout) => failure(TIMEOUT),
+            _ => failure(FAILED),
+        }
+    }
+}
 impl Connection {
     pub fn connect(endpoint: Endpoint) -> Result<Self> {
         let stream = endpoint.connect()?;
         let (tx, requests) = mpsc::sync_channel(1);
-        let (check, rx) = mpsc::sync_channel(1);
+        let (jobs, rx) = mpsc::sync_channel(1);
         let worker = std::thread::spawn(move || {
             let _ = serve(stream, rx, tx);
         });
         Ok(Self {
-            peer: Peer { endpoint, check },
+            peer: Peer { endpoint, jobs },
             requests,
             worker,
         })
@@ -81,7 +87,9 @@ impl Connection {
         self.requests.try_recv().ok()
     }
 }
-
+fn failure(code: &str) -> Value {
+    json!({"ok":false,"code":code})
+}
 fn send(ws: &mut Socket, value: Value) -> Result<()> {
     ws.send(Message::Text(value.to_string().into()))
         .map_err(|_| FAILED)
@@ -99,88 +107,6 @@ fn read(ws: &mut Socket) -> Result<Option<Value>> {
             Ok(None)
         }
         _ => Err(FAILED),
-    }
-}
-fn serve(stream: UnixStream, checks: Receiver<Check>, tx: SyncSender<Request>) -> Result<()> {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .map_err(|_| FAILED)?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(2)))
-        .map_err(|_| FAILED)?;
-    let (mut ws, _) = tungstenite::client("ws://localhost/rpc", stream).map_err(|_| FAILED)?;
-    send(
-        &mut ws,
-        json!({"id":1,"method":"initialize","params":{
-            "clientInfo":{"name":"authbaton","title":"AuthBaton","version":env!("CARGO_PKG_VERSION")},
-            "capabilities":{"experimentalApi":true}
-        }}),
-    )?;
-    let until = Instant::now() + Duration::from_secs(5);
-    loop {
-        if Instant::now() >= until {
-            return Err(FAILED);
-        }
-        if let Some(m) = read(&mut ws)?
-            && m.get("method").is_none()
-            && m["id"] == 1
-        {
-            if !m["result"].is_object() {
-                return Err(FAILED);
-            }
-            break;
-        }
-    }
-    send(&mut ws, json!({"method":"initialized"}))?;
-    ws.get_ref()
-        .set_read_timeout(Some(Duration::from_millis(80)))
-        .map_err(|_| FAILED)?;
-    let mut serial = 1u64;
-    let mut pending: Option<(Check, Instant)> = None;
-    loop {
-        if let Some((_, deadline)) = &pending {
-            if Instant::now() >= *deadline {
-                return Err(FAILED);
-            }
-        } else {
-            match checks.try_recv() {
-                Ok(check) => {
-                    serial += 1;
-                    send(
-                        &mut ws,
-                        json!({"id":serial,"method":"getAuthStatus",
-                        "params":{"includeToken":true,"refreshToken":false}}),
-                    )?;
-                    pending = Some((check, Instant::now() + VERIFY));
-                }
-                Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
-        }
-        let Some(m) = read(&mut ws)? else { continue };
-        if m["method"] == REFRESH && (m["id"].is_number() || m["id"].is_string()) {
-            let response = answer(&m["params"], &tx);
-            let reply = match response {
-                Some(auth) => json!({"id":m["id"],"result":auth}),
-                None => {
-                    json!({"id":m["id"],"error":{"code":-32000,"message":"AuthBaton renewal unavailable"}})
-                }
-            };
-            send(&mut ws, reply)?;
-        } else if m.get("method").is_none()
-            && m["id"] == serial
-            && let Some((check, _)) = pending.take()
-        {
-            let v = &m["result"];
-            let hash = v["authToken"]
-                .as_str()
-                .map(|v| format!("{:x}", Sha256::digest(v.as_bytes())));
-            let ok = v.is_object()
-                && v["authMethod"].as_str() == check.mode.as_deref()
-                && hash == check.hash
-                && (check.mode.is_some() || v["requiresOpenaiAuth"] == true);
-            let _ = check.done.send(ok);
-        }
     }
 }
 fn answer(params: &Value, tx: &SyncSender<Request>) -> Option<Value> {
@@ -204,89 +130,299 @@ fn answer(params: &Value, tx: &SyncSender<Request>) -> Option<Value> {
     (auth["chatgptAccountId"] == workspace && Instant::now() < deadline).then_some(auth)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+struct Session {
+    ws: Socket,
+    refresh: SyncSender<Request>,
+    instance: String,
+    serial: u64,
+    deadline: Instant,
+    observed: Option<String>,
+    bound: Option<String>,
+    usage: Option<Value>,
+    login: Option<bool>,
+    updated: bool,
+    batch: Option<tasks::Batch>,
+}
 
-    fn next(socket: &mut Socket) -> Value {
-        read(socket).unwrap().unwrap()
+fn serve(stream: UnixStream, jobs: Receiver<Job>, refresh: SyncSender<Request>) -> Result<()> {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .map_err(|_| FAILED)?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .map_err(|_| FAILED)?;
+    let (mut ws, _) = tungstenite::client("ws://localhost/rpc", stream).map_err(|_| FAILED)?;
+    ws.get_mut()
+        .set_read_timeout(Some(Duration::from_millis(75)))
+        .map_err(|_| FAILED)?;
+    let mut session = Session {
+        ws,
+        refresh,
+        instance: crate::platform::random_id()?,
+        serial: 0,
+        deadline: Instant::now() + Duration::from_secs(6),
+        observed: None,
+        bound: None,
+        usage: None,
+        login: None,
+        updated: false,
+        batch: None,
+    };
+    let init=session.rpc("initialize",json!({
+        "clientInfo":{"name":"authbaton","title":"AuthBaton","version":env!("CARGO_PKG_VERSION")},
+        "capabilities":{"experimentalApi":true}
+    }))?;
+    if !init.is_object() {
+        return Err(FAILED);
     }
-
-    // A read can be queued just as an account check starts. Waiting only for
-    // its result would deadlock the very renewal that unblocks the check.
-    #[test]
-    fn handles_a_refresh_while_verifying_the_desktop_even_with_the_same_id() {
-        let (client, server) = UnixStream::pair().unwrap();
-        server
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        let (checks, rx) = mpsc::sync_channel(1);
-        let (tx, requests) = mpsc::sync_channel(1);
-        let worker = std::thread::spawn(move || serve(client, rx, tx));
-        let mut ws = tungstenite::accept(server).unwrap();
-        let init = next(&mut ws);
-        assert_eq!(init["method"], "initialize");
-        assert_eq!(init["params"]["capabilities"]["experimentalApi"], true);
-        send(&mut ws, json!({"id":init["id"],"result":{}})).unwrap();
-        assert_eq!(next(&mut ws)["method"], "initialized");
-        let status = json!({"authToken":"fresh", "authMethod":"chatgptAuthTokens"});
-        for (token, expected) in [("fresh", true), ("other", false)] {
-            let (done, result) = mpsc::sync_channel(1);
-            checks
-                .send(Check {
-                    mode: Some("chatgptAuthTokens".to_owned()),
-                    hash: Some(format!("{:x}", Sha256::digest(token.as_bytes()))),
-                    done,
-                })
-                .unwrap();
-            let request = next(&mut ws);
-            assert_eq!(request["method"], "getAuthStatus");
-            assert_eq!(request["params"]["refreshToken"], false);
-            if expected {
-                send(
-                    &mut ws,
-                    json!({"id":request["id"],"method":REFRESH,
-                   "params":{"reason":"unauthorized","previousAccountId":"a"}}),
-                )
-                .unwrap();
-                let refresh = requests.recv_timeout(Duration::from_secs(2)).unwrap();
-                assert_eq!(refresh.workspace, "a");
-                refresh
-                    .reply
-                    .send(Some(json!({"accessToken":"fresh","chatgptAccountId":"a"})))
-                    .unwrap();
-                let reply = next(&mut ws);
-                assert_eq!(reply["id"], request["id"]);
-                assert_eq!(reply["result"]["accessToken"], "fresh");
+    send(&mut session.ws, json!({"method":"initialized"}))?;
+    loop {
+        match jobs.try_recv() {
+            Ok(job) => {
+                session.deadline = job.deadline;
+                let result = session.execute(job.operation, &job.params);
+                let disconnected = matches!(result, Err(FAILED | TIMEOUT));
+                let _ = job.done.send(result.unwrap_or_else(failure));
+                // An unacknowledged request is never replayed on the next connection.
+                if disconnected {
+                    return Err(FAILED);
+                }
             }
-            send(&mut ws, json!({"id":request["id"],"result":status})).unwrap();
-            assert_eq!(
-                result.recv_timeout(Duration::from_secs(2)).unwrap(),
-                expected
-            );
+            Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+            Err(mpsc::TryRecvError::Empty) => {
+                if let Some(message) = read(&mut session.ws)? {
+                    session.event(&message)?;
+                }
+            }
         }
-        drop(checks);
-        worker.join().unwrap().unwrap();
-    }
-
-    #[test]
-    fn a_refresh_is_scoped_to_one_request_and_one_workspace() {
-        let (tx, rx) = mpsc::sync_channel(1);
-        assert!(answer(&json!({"reason":"other","previousAccountId":"a"}), &tx).is_none());
-        assert!(answer(&json!({"reason":"unauthorized"}), &tx).is_none());
-        assert!(rx.try_recv().is_err());
-        let worker = std::thread::spawn(move || {
-            answer(
-                &json!({"reason":"unauthorized","previousAccountId":"a"}),
-                &tx,
-            )
-        });
-        let request = rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        request
-            .reply
-            .send(Some(json!({"accessToken":"other","chatgptAccountId":"b"})))
-            .unwrap();
-        assert!(worker.join().unwrap().is_none());
-        assert!(request.reply.try_send(None).is_err());
     }
 }
+
+impl Session {
+    fn event(&mut self, msg: &Value) -> Result<()> {
+        let p = &msg["params"];
+        match msg["method"].as_str() {
+            Some(REFRESH) if msg["id"].is_number() || msg["id"].is_string() => {
+                let response = match answer(p, &self.refresh) {
+                    Some(auth) => json!({"id":msg["id"],"result":auth}),
+                    None => {
+                        json!({"id":msg["id"],"error":{"code":-32000,"message":"AuthBaton renewal unavailable"}})
+                    }
+                };
+                send(&mut self.ws, response)?;
+            }
+            Some("account/login/completed") if p["loginId"].is_null() => {
+                self.login = p["success"].as_bool()
+            }
+            Some("account/updated") => {
+                self.updated = true;
+                self.observed = None;
+                self.bound = None;
+                self.usage = None;
+            }
+            Some("account/rateLimits/updated") => {
+                if let Some(owner) = &self.observed
+                    && let Some(usage) = usage(owner, p, crate::status::now())
+                {
+                    self.usage = Some(usage);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn rpc(&mut self, method: &str, params: Value) -> Result<Value> {
+        let until = self.deadline.min(Instant::now() + Duration::from_secs(12));
+        if Instant::now() >= until {
+            return Err(TIMEOUT);
+        }
+        self.serial += 1;
+        send(
+            &mut self.ws,
+            json!({"method":method,"params":params,"id":self.serial}),
+        )?;
+        while Instant::now() < until {
+            let Some(msg) = read(&mut self.ws)? else {
+                continue;
+            };
+            if msg.get("method").is_some() {
+                self.event(&msg)?;
+            } else if msg["id"] == self.serial {
+                if let Some(error) = msg.get("error") {
+                    return Err(if error["code"] == -32601 {
+                        "protocol_incompatible"
+                    } else if error["message"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("unauthorized (401)"))
+                    {
+                        "account_unauthorized"
+                    } else {
+                        "rpc_failed"
+                    });
+                }
+                return msg.get("result").cloned().ok_or("rpc_failed");
+            }
+        }
+        Err(TIMEOUT)
+    }
+    fn status(&mut self) -> Result<Value> {
+        let result = self.rpc(
+            "getAuthStatus",
+            json!({"includeToken":true,"refreshToken":false}),
+        )?;
+        let mut value = json!({"ok":true,"instance":self.instance});
+        let owner = match result["authMethod"].as_str() {
+            None if result["requiresOpenaiAuth"] == true && result["authToken"].is_null() => {
+                value["signedOut"] = json!(true);
+                None
+            }
+            Some(mode @ ("chatgpt" | "chatgptAuthTokens")) => {
+                let token = result["authToken"].as_str().ok_or("unsupported_auth")?;
+                let owner =
+                    crate::credentials::access_owner(token).map_err(|_| "unsupported_auth")?;
+                if owner.split(':').any(str::is_empty) {
+                    return Err("unsupported_auth");
+                }
+                value["mode"] = json!(mode);
+                value["hash"] = json!(format!("{:x}", Sha256::digest(token.as_bytes())));
+                value["owner"] = json!(owner);
+                if mode != "chatgptAuthTokens" {
+                    self.bound = None
+                }
+                Some(owner)
+            }
+            _ => return Err("unsupported_auth"),
+        };
+        if owner != self.observed {
+            self.usage = None;
+            self.bound = None;
+            self.observed = owner;
+        }
+        value["boundOwner"] = json!(self.bound);
+        value["usageObservation"] = json!(self.usage);
+        Ok(value)
+    }
+    fn identity(&mut self, owner: &str) -> Result<Value> {
+        let current = self.status()?;
+        if current["owner"] != owner || current["mode"] != "chatgptAuthTokens" {
+            return Err("identity_changed");
+        }
+        Ok(current)
+    }
+    fn bind(&mut self, owner: &str) -> Result<Value> {
+        self.identity(owner)?;
+        let account = match self.rpc("account/read", json!({"refreshToken":false})) {
+            Ok(v) if v["account"]["type"] == "chatgpt" => "ok",
+            Err("account_unauthorized") => "unauthorized",
+            Err(FAILED | TIMEOUT) => return Err(FAILED),
+            _ => "unknown",
+        };
+        let mut current = self.identity(owner)?;
+        self.bound = Some(owner.to_owned());
+        current["boundOwner"] = json!(owner);
+        current["confirmed"] = json!(true);
+        current["account"] = json!(account);
+        Ok(current)
+    }
+    fn apply(&mut self, p: &Value) -> Result<Value> {
+        let owner = p["owner"].as_str().ok_or("identity_mismatch")?;
+        let auth = &p["auth"];
+        let token = auth["accessToken"].as_str().ok_or("identity_mismatch")?;
+        if crate::credentials::access_owner(token).ok().as_deref() != Some(owner)
+            || auth["chatgptAccountId"].as_str() != owner.rsplit(':').next()
+        {
+            return Err("identity_mismatch");
+        }
+        let busy = self.busy()?;
+        if !busy.is_empty() {
+            return Ok(json!({"ok":false,"code":"tasks_active","tasks":busy}));
+        }
+        let before = self.status()?;
+        if !before["owner"].is_null()
+            && before["owner"] != p["previousOwner"]
+            && before["owner"] != owner
+        {
+            return Err("identity_changed");
+        }
+        if before["owner"] == owner && before["mode"] == "chatgptAuthTokens" {
+            return self.bind(owner);
+        }
+        self.login = None;
+        self.updated = false;
+        self.bound = None;
+        let ack = self.rpc(
+            "account/login/start",
+            json!({"type":"chatgptAuthTokens","accessToken":token,
+            "chatgptAccountId":auth["chatgptAccountId"],"chatgptPlanType":auth["chatgptPlanType"]}),
+        )?;
+        if ack["type"] != "chatgptAuthTokens" {
+            return Err("protocol_incompatible");
+        }
+        let until = self.deadline.min(Instant::now() + Duration::from_secs(13));
+        while self.login.is_none() || (self.login == Some(true) && !self.updated) {
+            if Instant::now() >= until {
+                return Err(TIMEOUT);
+            }
+            if let Some(msg) = read(&mut self.ws)? {
+                self.event(&msg)?
+            }
+        }
+        if self.login != Some(true) {
+            return Err("login_unconfirmed");
+        }
+        let login = self.bind(owner)?;
+        if login["account"] != "ok" {
+            return Err(if login["account"] == "unauthorized" {
+                "account_unauthorized"
+            } else {
+                "login_unconfirmed"
+            });
+        }
+        Ok(login)
+    }
+    fn execute(&mut self, op: &str, p: &Value) -> Result<Value> {
+        match op {
+            "poll" => self.status(),
+            "preflight" => {
+                let busy = self.busy()?;
+                if !busy.is_empty() {
+                    return Ok(json!({"ok":false,"code":"tasks_active","tasks":busy}));
+                }
+                self.status()
+            }
+            "apply" => self.apply(p),
+            "bind" => self.bind(p["owner"].as_str().ok_or("identity_changed")?),
+            _ => self.automatic(op, p),
+        }
+    }
+}
+
+fn usage(owner: &str, p: &Value, now: u64) -> Option<Value> {
+    let bucket = p["rateLimitsByLimitId"]
+        .get("codex")
+        .filter(|b| !b.is_null())
+        .unwrap_or(&p["rateLimits"]);
+    if !bucket["limitId"].is_null() && bucket["limitId"] != "codex" {
+        return None;
+    }
+    let mut remaining = 100.0f64;
+    let mut expires = u64::MAX;
+    for w in [&bucket["primary"], &bucket["secondary"]]
+        .into_iter()
+        .filter(|v| !v.is_null())
+    {
+        let used = w["usedPercent"].as_f64()?;
+        let reset = w["resetsAt"].as_u64()?;
+        if !(0.0..=100.0).contains(&used) || reset <= now {
+            return None;
+        }
+        remaining = remaining.min(100.0 - used);
+        expires = expires.min(reset);
+    }
+    (expires < u64::MAX)
+        .then(|| json!({"owner":owner,"checked_at":now,"remaining":remaining,"expires_at":expires}))
+}
+
+mod tasks;
+#[cfg(test)]
+mod tests;

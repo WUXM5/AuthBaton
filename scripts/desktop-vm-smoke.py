@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-import hashlib
+import ctypes as ct
 import json
 import os
 import plistlib
@@ -112,20 +112,37 @@ def state() -> dict[str, Any]:
     return directory("list")["desktop"]
 
 
-def bridge(operation: str, **params: Any) -> dict[str, Any]:
-    data = json.dumps(
-        {
-            "operation": operation,
-            "port": 9522,
-            "desktopPid": endpoint()["desktop"],
-            "params": params,
-        }
-    ).encode()
-    value = json.loads(
-        subprocess.check_output([BIN / "desktop-bridge"], input=data, timeout=50)
+# CoreGraphics window numbers in the disposable guest. No image or title is read.
+ptr = ct.c_void_p
+quartz = ct.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+cf = ct.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+quartz.CGWindowListCopyWindowInfo.restype = ptr
+cf.CFPropertyListCreateData.argtypes = [ptr, ptr, ct.c_long, ct.c_ulong, ptr]
+cf.CFPropertyListCreateData.restype = ptr
+cf.CFDataGetLength.argtypes = [ptr]
+cf.CFDataGetLength.restype = ct.c_long
+cf.CFDataGetBytePtr.argtypes = [ptr]
+cf.CFDataGetBytePtr.restype = ptr
+cf.CFRelease.argtypes = [ptr]
+
+
+def windows() -> list[int]:
+    ws = quartz.CGWindowListCopyWindowInfo(17, 0)
+    if not ws:
+        return []
+    data = cf.CFPropertyListCreateData(None, ws, 200, 0, None)
+    assert data
+    result = plistlib.loads(
+        ct.string_at(cf.CFDataGetBytePtr(data), cf.CFDataGetLength(data))
     )
-    assert value.get("ok") is True, (operation, value.get("code"))
-    return value
+    cf.CFRelease(data)
+    cf.CFRelease(ws)
+    pid = endpoint()["desktop"]
+    return [
+        w["kCGWindowNumber"]
+        for w in result
+        if w["kCGWindowOwnerPID"] == pid and w["kCGWindowLayer"] == 0
+    ]
 
 
 def synthetic(name: str, generation: int = 1) -> str:
@@ -177,14 +194,8 @@ def active(name: str) -> bool:
 
 
 def managed_test() -> None:
-    with socket.socket() as unrelated:
-        unrelated.bind(("127.0.0.1", 9522))
-        unrelated.listen()
-        directory("desktop", enabled=True, port=9522)
-        wait_for(lambda: idle() and state().get("issue") == "other")
-        assert not state()["connected"]
-        print("PASS unrelated listener refused")
-    wait_for(lambda: idle() and state().get("issue") == "port")
+    directory("desktop", enabled=True)
+    wait_for(lambda: idle() and state().get("issue") == "closed")
     start = time.monotonic()
     directory("desktop_launch")
     wait_for(lambda: state()["connected"], 60)
@@ -192,7 +203,25 @@ def managed_test() -> None:
     session = endpoint()
     addr = Path("/private/tmp") / ("authbaton-" + session["nonce"]) / "app.sock"
     assert (ROOT / "desktop-server.json").stat().st_mode & 0o777 == 0o600
-    assert set(session) == {"desktop", "server", "device", "inode", "port", "nonce"}
+    assert set(session) == {
+        "desktop",
+        "server",
+        "device",
+        "inode",
+        "supervisor",
+        "nonce",
+    }
+    desktop_args = subprocess.check_output(
+        ["/bin/ps", "-ww", "-p", str(session["desktop"]), "-o", "args="], text=True
+    )
+    assert "--remote-debugging" not in desktop_args and "port" not in state()
+    port = subprocess.run(
+        ["/usr/sbin/lsof", "-nP", "-iTCP:9522", "-sTCP:LISTEN"],
+        capture_output=True,
+        check=False,
+    )
+    assert port.returncode == 1 and not port.stdout and not port.stderr
+    print("PASS no debugging flag or CDP listener")
     assert addr.is_socket() and addr.stat().st_mode & 0o777 == 0o600
     assert addr.parent.stat().st_mode & 0o777 == 0o700
     p = subprocess.run(
@@ -222,7 +251,8 @@ def managed_test() -> None:
         assert arg in args
     print("PASS private listener, no backend TCP port, desktop tool arguments")
     assert not state()["managed"]
-    assert bridge("preflight")["signedOut"]
+    wait_for(lambda: bool(windows()))
+    assert not state().get("selected")
     print("PASS dedicated backend and identity check")
     wait_for(idle)
     a = CODEX / "auth.json"
@@ -239,42 +269,33 @@ def managed_test() -> None:
         directory("activate", id=ids["a"], confirm=True)
     wait_for(lambda: active("a"), 40)
     print("PASS native account A adopted")
-    before = bridge("poll")
-    assert before["owner"] == "codex:a:workspace-a"
+    wait_for(idle)
+    wait_for(lambda: bool(windows()))
+    before = windows()
     # The normal maintenance writer already put generation 2 in the native file.
     # Force a workspace lookup on the same account, refuse generation 1 once.
     write_login("a", 2, a)
     WorkspaceAPI.refuse = "a1"
     cfg = CODEX / "config.toml"
     cfg.write_text(cfg.read_text().replace("/backend-api/", "/second/backend-api/"))
-    result = bridge("bind", owner=before["owner"])
-    print("renewal outcome", result.get("account"), WorkspaceAPI.history[-4:])
-    after = bridge("poll")
-    assert result.get("account") == "ok" and ("a1", 401) in WorkspaceAPI.history
-    assert ("a2", 200) in WorkspaceAPI.history
-    assert (
-        before["instance"] == after["instance"] and before["target"] == after["target"]
+    directory("activate", id=ids["a"], confirm=True)
+    wait_for(lambda: idle() and active("a") and ("a2", 200) in WorkspaceAPI.history, 40)
+    assert ("a1", 401) in WorkspaceAPI.history and endpoint() == session
+    assert windows() == before
+    print(
+        "PASS same-account 401, new generation, same window",
+        before,
+        WorkspaceAPI.history[-3:],
     )
-    assert before["owner"] == after["owner"] and after["hash"] != before["hash"]
-    assert (
-        after["hash"]
-        == hashlib.sha256(
-            json.loads(a.read_text())["tokens"]["access_token"].encode()
-        ).hexdigest()
-    )
-    print("PASS actual service 401 recovery; same page, new generation")
     write_login("b", 2, ROOT / "b-next.json")
     WorkspaceAPI.refuse = "b1"
     for name in ("b", "a"):
         wait_for(idle)
         directory("activate", id=ids[name], confirm=True)
         wait_for(lambda name=name: active(name), 40)
-        current = bridge("poll")
-        assert (
-            current["owner"]
-            == current["boundOwner"]
-            == "codex:" + name + ":workspace-" + name
-        )
+        assert endpoint() == session
+        wait_for(lambda: bool(windows()))
+        print("window after switch", name, windows())
         if name == "b":
             assert ("b1", 401) in WorkspaceAPI.history and (
                 "b2",
@@ -286,24 +307,12 @@ def managed_test() -> None:
                     "access_token"
                 ]
             )
-            new_access = json.loads(a.read_text())["tokens"]["access_token"]
-            assert current["hash"] == hashlib.sha256(new_access.encode()).hexdigest()
             assert (ROOT / "renewals").read_text().splitlines() == ["b"]
             print(
                 "PASS 401 during switch; generation 2 committed once",
                 WorkspaceAPI.history[-3:],
             )
         print("PASS selected", name)
-    batch = {
-        "instance": current["instance"],
-        "owner": current["owner"],
-        "targetOwner": "codex:b:workspace-b",
-        "batchId": "guest-batch",
-    }
-    assert bridge("auto_prepare", **batch)["tasks"] == []
-    assert bridge("auto_verify", **batch)["tasks"] == []
-    assert bridge("auto_cancel", **batch)["cancelled"]
-    print("PASS empty automatic batch")
     check_standalone(ids["b"])
 
 
@@ -337,9 +346,7 @@ def check_standalone(account_id: str) -> None:
                 reason = action["message"]
             assert "独立 Codex CLI" in reason, reason
             assert other.poll() is None and state()["selected"] == selected
-            assert (
-                state()["managed"] and bridge("poll")["owner"] == "codex:a:workspace-a"
-            )
+            assert state()["managed"] and state()["selected"] == selected
         finally:
             other.terminate()
             other.wait(timeout=10)
@@ -429,6 +436,7 @@ def main() -> None:
                 managed_test()
             except Exception:
                 print("Workspace checks", WorkspaceAPI.history)
+                print("desktop", state().get("message"), state().get("issue"))
                 print(
                     "Accounts",
                     [

@@ -271,7 +271,7 @@ struct CodexRelayRow: View {
                 HStack(spacing: 5) {
                     Text(accountName: account.displayName).font(.system(size: 13, weight: .semibold)).lineLimit(1).layoutPriority(1)
                     CloudBadge(account: account, size: 11)
-                    if directory.desktop?.selected == account.id { Pill("桌面在用", style: .brand, small: true).fixedSize() }
+                    if directory.desktop?.managedAccountID == account.id { Pill("桌面在用", style: .brand, small: true).fixedSize() }
                     if account.needsAction { Pill(account.health.title, style: .attention, small: true).fixedSize() }
                 }
                 if account.external != nil {

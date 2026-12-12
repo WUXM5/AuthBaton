@@ -359,7 +359,7 @@ extension AccountDirectory {
 
 extension DesktopConnection {
     func failureText(resets: Bool) -> String {
-        let reason = issue == "port" || message.isEmpty ? "Codex 桌面没连上，现在换不了号。" : message
+        let reason = issue == "closed" || message.isEmpty ? "Codex 桌面没连上，现在换不了号。" : message
         return reason + (resets ? " 见底时只会重置。" : "")
     }
 }

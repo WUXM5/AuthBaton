@@ -50,7 +50,6 @@ struct LoginParams: Encodable, Sendable {
     var online: Bool? = nil
     var confirm: Bool? = nil
     var automatic: Bool? = nil
-    var port: UInt16? = nil
     var enabled: Bool? = nil
     var credit_id: String? = nil
     var next_grant: Bool? = nil
@@ -459,7 +458,6 @@ struct LoginNotice: Decodable, Equatable, Sendable {
 }
 struct DesktopConnection: Decodable, Equatable, Sendable {
     let enabled: Bool
-    let port: UInt16
     let selected: String?
     let connected: Bool
     // Connected means that the desktop answered the identity probe, including signed out.
@@ -467,7 +465,9 @@ struct DesktopConnection: Decodable, Equatable, Sendable {
     let busy: Bool
     let message: String
     let issue: String?
-    var canRelaunch: Bool { enabled && !connected && (issue == "port" || issue == "reopen") }
+    // selected survives disconnects and sign-ins outside AuthBaton.
+    var managedAccountID: String? { enabled && connected && managed ? selected : nil }
+    var canRelaunch: Bool { enabled && !connected && (issue == "closed" || issue == "reopen") }
     let action: Action?
     struct Action: Decodable, Sendable, Equatable {
         let id: String

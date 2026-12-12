@@ -2,12 +2,10 @@ import SwiftUI
 
 // Codex 桌面连接: everything the old Codex 桌面 page had, in a sheet behind the Codex page's header capsule.
 // AuthBaton and the desktop joined by a line that says whether hot switch can work, the one action that fixes
-// it, the debug port, the three steps a relaunch takes, and the hot switch itself.
+// it, the three steps a relaunch takes, and the hot switch itself.
 struct CodexConnectSheet: View {
     @EnvironmentObject private var service: ServiceController
     let close: () -> Void
-    @State private var port = "9522"
-    @State private var editingPort = false
     @State private var takingOver: ManagedAccount?
 
     private var directory: AccountDirectory? { service.directory }
@@ -33,7 +31,7 @@ struct CodexConnectSheet: View {
             }
             if let error = service.accountError { Banner(text: error).padding(.top, 12) }
             if let desktop {
-                bridge(desktop).padding(.top, 14)
+                connection(desktop).padding(.top, 14)
                 if desktop.canRelaunch { steps.padding(.top, 14) }
                 hotSwitch(desktop).padding(.top, 16)
             } else {
@@ -43,15 +41,14 @@ struct CodexConnectSheet: View {
         .padding(20)
         .frame(width: 476, alignment: .leading)
         .background(Palette.card)
-        .onAppear { port = String(desktop?.port ?? 9522) }
         .sheet(item: $takingOver) { account in
             SwitchSheet(account: account, close: { takingOver = nil }).environmentObject(service)
         }
     }
 
-    // MARK: 连接桥
+    // MARK: 连接状态
 
-    private func bridge(_ desktop: DesktopConnection) -> some View {
+    private func connection(_ desktop: DesktopConnection) -> some View {
         let wiring = DesktopWiring(desktop, current: current)
         return VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 0) {
@@ -71,17 +68,17 @@ struct CodexConnectSheet: View {
                 }
             }
             Text(wiring.plain ? "热切换关着：换号前要先退出 Codex 桌面。打开下面的热切换后再连接。"
-                 : wiring.ownLogin ? "桌面还在用自己的登录；接管后账号不变，改由 AuthBaton 提供登录。"
+                 : wiring.ownLogin && desktop.selected == nil ? "接管后，桌面的登录由 AuthBaton 维护。"
                  : !desktop.managed && !desktop.message.isEmpty ? desktop.message
                  : "连上后，换号不用退出桌面；自动换号也靠它暂停和接续会话。")
                 .font(.system(size: 11)).foregroundStyle(Palette.ink2).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 360)
                 .padding(.top, 12)
-            if desktop.enabled {
+            if desktop.canRelaunch || wiring.ownLogin {
                 HStack(spacing: 7) {
                     if desktop.canRelaunch {
-                        Button(desktop.busy ? "正在重开…" : "以调试模式重新打开") {
+                        Button(desktop.busy ? "正在重新打开…" : "重新打开桌面") {
                             Task { await service.accountOperation("accounts.desktop_launch") }
                         }
                         .buttonStyle(.pill(.primary, height: 26))
@@ -91,19 +88,8 @@ struct CodexConnectSheet: View {
                             .buttonStyle(.pill(.primary, height: 26))
                             .disabled(service.accountBusy || directory?.switchDisabled(for: current) == true)
                     }
-                    Button {
-                        editingPort.toggle()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("端口 \(String(desktop.port))")
-                            Icon(.chevronDown, size: 8, color: Palette.ink3, weight: 2.4).rotationEffect(.degrees(editingPort ? 180 : 0))
-                        }
-                    }
-                    .buttonStyle(.pill(.secondary, height: 26))
-                    .accessibilityLabel(editingPort ? "收起调试端口" : "调试端口 \(String(desktop.port))")
                 }
                 .padding(.top, 12)
-                if editingPort { portEditor(desktop).padding(.top, 12) }
             }
         }
         .padding(.horizontal, 20).padding(.top, 17).padding(.bottom, 15)
@@ -131,37 +117,15 @@ struct CodexConnectSheet: View {
             .background(wiring.plain ? Palette.chip : wiring.attention ? Palette.attentionFill : Palette.wash, in: Capsule())
     }
 
-    private func portEditor(_ desktop: DesktopConnection) -> some View {
-        let number = UInt16(port).flatMap { $0 >= 1024 ? $0 : nil }
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text("调试端口").font(.system(size: 11)).foregroundStyle(Palette.ink2)
-                LoopField(placeholder: "9522", text: $port).frame(width: 72).monospacedDigit()
-                Button("保存") {
-                    if let number { Task { await service.accountOperation("accounts.desktop", params: LoginParams(port: number, enabled: true)) } }
-                }
-                .buttonStyle(.pill(.primary, height: 26))
-                .disabled(disabled || number == nil || desktop.managed)
-                Button("恢复默认") { port = "9522" }.buttonStyle(.pill(.link)).disabled(desktop.managed)
-                Spacer(minLength: 0)
-            }
-            .disabled(desktop.managed)
-            Text(desktop.managed ? "当前已接管，改端口前请先退出 Codex 桌面。" : "1024–65535")
-                .font(.system(size: 11)).foregroundStyle(desktop.managed ? Palette.attentionText : Palette.ink3)
-        }
-        .padding(.top, 12)
-        .overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) }
-    }
-
     // MARK: 步骤
 
     private var steps: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("点「以调试模式重新打开」后会这样做").font(.system(size: 12, weight: .medium))
+            Text("点「重新打开桌面」后会这样做").font(.system(size: 12, weight: .medium))
             HStack(alignment: .top, spacing: 14) {
                 step("01", "退出 Codex 桌面", "只在没有任务运行时退出，不会替你强停任务。")
-                step("02", "启动专用服务", "启动桌面自带的服务，再用调试端口 \(desktop.map { String($0.port) } ?? "9522") 打开桌面。")
-                step("03", "连上后自动核对", "桌面账号与 auth.json 一致就能热切换；第一次连上还要点一次「接管桌面」。")
+                step("02", "启动专用服务", "让桌面和 AuthBaton 连接同一个本机服务。")
+                step("03", "连上后自动核对账号", "首次连接时，核对当前账号后点「接管桌面」。")
             }
         }
     }
@@ -193,7 +157,7 @@ struct CodexConnectSheet: View {
             Text("开启时通过 Codex 桌面换号并支持自动换号；关掉后改用普通切换，换号前要自己退出桌面，见底时不再自动换号。")
                 .font(.system(size: 11)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
             if desktop.canRelaunch {
-                Text("刚启动的桌面如果没有任务，会自动以调试模式重开。已经在用的桌面需要你在上方手动重开。")
+                Text("刚启动且没有任务的桌面会自动重新打开一次。已经在用的桌面需要手动重新打开。")
                     .font(.system(size: 11)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 2)
             }

@@ -55,7 +55,7 @@ else:
     token = json.loads((root / 'home/.codex/auth.json').read_text())['tokens']['access_token']
     claims = json.loads(base64.urlsafe_b64decode(token.split('.')[1] + '=='))['https://api.openai.com/auth']
     state = {'owner':'codex:' + claims['chatgpt_user_id'] + ':' + claims['chatgpt_account_id'],'mode':'chatgpt','boundOwner':None,'hash':digest(token)}
-seen = {'ok':True,'target':'synthetic-target','instance':'synthetic-instance',**state}
+seen = {'ok':True,'instance':'synthetic-instance',**state}
 if request['operation'] == 'preflight' and (root / 'fail-preflight').exists():
     refusal = {'ok':False,'code':(root / 'fail-preflight').read_text()}
     if (root / 'fail-preflight-tasks.json').exists(): refusal['tasks'] = json.loads((root / 'fail-preflight-tasks.json').read_text())
@@ -82,10 +82,10 @@ if landed and (root / 'fail-after-login').exists():
     print(json.dumps({'ok':False,'code':'rpc_timeout'}));sys.exit(0)
 if landed and request['operation'] == 'apply' and (root / 'refuse-account').exists():
     print(json.dumps({'ok':False,'code':'account_unauthorized'}));sys.exit(0)
-# window-unsettled: Codex replaced its window after the login and no page answered in time.
-if landed and (root / 'window-unsettled').exists():
-    print(json.dumps({'ok':False,'code':'window_unsettled'}));sys.exit(0)
-response = {'ok':True,'confirmed':not (root / 'fail-completion').exists(),'owner':owner,'boundOwner':owner,'mode':'chatgptAuthTokens','target':'synthetic-target','instance':'synthetic-instance','hash':digest(auth.get('accessToken',''))}
+# login-unconfirmed: login landed but no completion event arrived.
+if landed and (root / 'login-unconfirmed').exists():
+    print(json.dumps({'ok':False,'code':'login_unconfirmed'}));sys.exit(0)
+response = {'ok':True,'confirmed':not (root / 'fail-completion').exists(),'owner':owner,'boundOwner':owner,'mode':'chatgptAuthTokens','instance':'synthetic-instance','hash':digest(auth.get('accessToken',''))}
 print(json.dumps(response))
 "#;
 
@@ -156,7 +156,7 @@ fn a_login_that_landed_before_the_switch_failed_is_finished_by_the_next_poll() {
     assert_eq!(action["state"], "failed");
     assert_eq!(
         action["message"],
-        "调试端口已连接，但 Codex 账号服务响应超时；请稍后重试；切换没有完成"
+        "Codex 桌面服务响应超时，请稍后重试；切换没有完成"
     );
     assert_eq!(default_file(&manager, &fixture), a.credential);
     assert!(manager.db.desktop.selected.is_none());
@@ -224,17 +224,17 @@ fn a_login_openai_refuses_is_reported_as_refused_not_as_switched() {
 }
 
 #[test]
-fn a_window_codex_replaced_is_reported_as_such_and_finished_by_the_poll() {
+fn a_lost_login_confirmation_is_reconciled_by_polling() {
     let fixture = Fixture::new();
     let (mut manager, _a, b) = setup(&fixture);
-    fs::write(fixture.root.join("window-unsettled"), b"fixture").unwrap();
+    fs::write(fixture.root.join("login-unconfirmed"), b"fixture").unwrap();
     manager.activate("b", true).unwrap();
     finish(&mut manager);
     assert_eq!(
         manager.snapshot()["desktop"]["action"]["message"],
-        "换号时 Codex 重开了窗口，新窗口还没有回应；稍后按桌面实际登录的账号收尾"
+        "桌面尚未确认切换结果；稍后按桌面实际登录的账号收尾"
     );
-    fs::remove_file(fixture.root.join("window-unsettled")).unwrap();
+    fs::remove_file(fixture.root.join("login-unconfirmed")).unwrap();
     poll(&mut manager);
     assert_eq!(manager.db.desktop.selected.as_deref(), Some("b"));
     assert_eq!(default_file(&manager, &fixture), b.credential);
@@ -429,7 +429,7 @@ fn completed_slow_poll_leaves_controls_available_between_attempts() {
     manager.desktop.last_poll = now().saturating_sub(30);
     manager.desktop.job = Some(std::thread::spawn(|| {
         crate::desktop::Completion::Observe(Ok(
-            json!({"ok":true,"owner":"codex:a:workspace-a","mode":"chatgptAuthTokens","boundOwner":"codex:a:workspace-a","target":"fixture-target","instance":"fixture-instance","hash":"fixture-hash"}),
+            json!({"ok":true,"owner":"codex:a:workspace-a","mode":"chatgptAuthTokens","boundOwner":"codex:a:workspace-a","instance":"fixture-instance","hash":"fixture-hash"}),
         ))
     }));
     finish(&mut manager);
@@ -444,14 +444,14 @@ fn completed_slow_poll_leaves_controls_available_between_attempts() {
 }
 
 #[test]
-fn poll_failures_distinguish_port_interface_and_service_and_clear_on_reconnect() {
+fn poll_failures_distinguish_startup_interface_and_service_and_clear_on_reconnect() {
     let fixture = Fixture::new();
     let (mut manager, _, _) = setup(&fixture);
     let reply = fixture.root.join("poll.json");
     for (code, issue) in [
-        ("debug_port_unavailable", "port"),
-        ("bridge_not_ready", "other"),
-        ("bridge_incompatible", "incompatible"),
+        ("desktop_closed", "closed"),
+        ("shared_server_missing", "reopen"),
+        ("protocol_incompatible", "incompatible"),
         ("rpc_delivery_failed", "service"),
         ("rpc_failed", "service"),
         ("rpc_timeout", "service"),
@@ -473,7 +473,7 @@ fn poll_failures_distinguish_port_interface_and_service_and_clear_on_reconnect()
     }
     let log = fs::read_to_string(fixture.root.join("desktop-log.jsonl")).unwrap();
     assert!(!log.contains("synthetic-untrusted-detail"));
-    assert_eq!(log.matches("connection_failed").count(), 3);
+    assert_eq!(log.matches("connection_failed").count(), 4);
     fs::remove_file(reply).unwrap();
     poll(&mut manager);
     assert_eq!(manager.desktop_snapshot()["connected"], true);
@@ -485,13 +485,13 @@ fn incompatible_interface_ends_a_relaunch_before_the_deadline_without_writing_lo
     let fixture = Fixture::new();
     let (mut manager, a, _) = setup(&fixture);
     manager.desktop.turns_running = |_| Ok(false);
-    manager.desktop.relaunch = |_, _| Ok(());
+    manager.desktop.relaunch = |_| Ok(());
     let reply = fixture.root.join("poll.json");
-    fs::write(&reply, r#"{"ok":false,"code":"bridge_not_ready"}"#).unwrap();
+    fs::write(&reply, r#"{"ok":false,"code":"shared_server_missing"}"#).unwrap();
     manager.relaunch_desktop_and_activate("b").unwrap();
     finish(&mut manager);
     assert!(manager.desktop.pending_switch.is_some());
-    fs::write(&reply, r#"{"ok":false,"code":"bridge_incompatible"}"#).unwrap();
+    fs::write(&reply, r#"{"ok":false,"code":"protocol_incompatible"}"#).unwrap();
     poll(&mut manager);
     assert!(manager.desktop.pending_switch.is_none());
     let d = manager.desktop_snapshot();
@@ -525,11 +525,9 @@ fn incompatible_interface_ends_a_relaunch_before_the_deadline_without_writing_lo
 #[test]
 fn failed_preflight_does_not_journal_or_apply_and_durable_intent_precedes_apply() {
     for code in [
-        "debug_port_unavailable",
-        "port_owner_mismatch",
-        "target_unavailable",
-        "bridge_install_failed",
-        "bridge_incompatible",
+        "desktop_closed",
+        "shared_server_missing",
+        "protocol_incompatible",
         "rpc_delivery_failed",
         "rpc_failed",
         "rpc_timeout",
@@ -667,7 +665,7 @@ fn a_switch_asked_for_during_a_poll_or_a_check_waits_for_it_and_then_starts() {
             manager.desktop.job = Some(std::thread::spawn(move || {
                 let _ = slow.join();
                 crate::desktop::Completion::Observe(Ok(
-                    json!({"ok":true,"owner":"codex:a:workspace-a","mode":"chatgpt","target":"fixture","instance":"fixture","hash":"test"}),
+                    json!({"ok":true,"owner":"codex:a:workspace-a","mode":"chatgpt","instance":"fixture","hash":"test"}),
                 ))
             }));
         } else {
@@ -731,7 +729,7 @@ fn a_waiting_switch_gives_up_after_its_deadline_and_says_so() {
 }
 
 static RELAUNCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-fn counted_relaunch(_: &std::path::Path, _: u16) -> Result<()> {
+fn counted_relaunch(_: &std::path::Path) -> Result<()> {
     RELAUNCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
@@ -752,7 +750,7 @@ fn relaunch_switch_refuses_running_turns_and_switches_once_the_desktop_connects(
     assert!(manager.desktop.job.is_none());
 
     manager.desktop.turns_running = |_| Ok(false);
-    manager.desktop.target = Some("page-of-the-old-instance".into());
+    manager.desktop.instance = Some("old-connection".into());
     manager.relaunch_desktop_and_activate("b").unwrap();
     assert_eq!(
         manager.desktop.action.as_ref().unwrap()["state"],
@@ -788,7 +786,7 @@ fn failed_relaunch_reports_on_the_attempt_and_leaves_nothing_pending() {
     let fixture = Fixture::new();
     let (mut manager, a, _b) = setup(&fixture);
     manager.desktop.turns_running = |_| Ok(false);
-    manager.desktop.relaunch = |_, _| Err("Codex 桌面没有退出，可能在等待确认；请手动退出后再试");
+    manager.desktop.relaunch = |_| Err("Codex 桌面没有退出，可能在等待确认；请手动退出后再试");
     manager.relaunch_desktop_and_activate("b").unwrap();
     finish(&mut manager);
     let action = manager.desktop.action.clone().unwrap();
@@ -809,11 +807,11 @@ fn failed_relaunch_reports_on_the_attempt_and_leaves_nothing_pending() {
 
 static RESTARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static DESKTOP_AGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(3);
-fn counted_restart(_: &std::path::Path, _: u16) -> Result<()> {
+fn counted_restart(_: &std::path::Path) -> Result<()> {
     RESTARTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
-fn fresh_desktop(_: u16) -> Result<crate::desktop::Undebugged> {
+fn fresh_desktop() -> Result<crate::desktop::DesktopProcess> {
     Ok(Some((
         4242,
         DESKTOP_AGE.load(std::sync::atomic::Ordering::SeqCst),
@@ -844,12 +842,12 @@ fn open_turn(manager: &Accounts, name: &str, started: u64) {
 }
 
 #[test]
-fn a_desktop_that_just_started_without_the_debug_port_is_restarted_once() {
+fn a_desktop_that_just_started_without_the_private_server_is_restarted_once() {
     use std::sync::atomic::Ordering::SeqCst;
     let fixture = Fixture::new();
     let (mut manager, _, _) = setup(&fixture);
     manager.desktop.relaunch = counted_restart;
-    manager.desktop.undebugged = fresh_desktop;
+    manager.desktop.process = fresh_desktop;
     DESKTOP_AGE.store(3, SeqCst);
     let before = RESTARTS.load(SeqCst);
     manager.desktop_tick();
@@ -873,14 +871,14 @@ fn a_desktop_in_use_or_with_hot_switch_off_is_left_running() {
     let fixture = Fixture::new();
     let (mut manager, _, _) = setup(&fixture);
     manager.desktop.relaunch = counted_restart;
-    manager.desktop.undebugged = fresh_desktop;
+    manager.desktop.process = fresh_desktop;
     let before = RESTARTS.load(SeqCst);
     DESKTOP_AGE.store(crate::desktop::FRESH_DESKTOP_SECS + 1, SeqCst);
     manager.desktop_tick();
     assert!(manager.desktop.job.is_none());
     manager.desktop = crate::desktop::Runtime::default();
     manager.desktop.relaunch = counted_restart;
-    manager.desktop.undebugged = fresh_desktop;
+    manager.desktop.process = fresh_desktop;
     manager.db.desktop.enabled = false;
     DESKTOP_AGE.store(3, SeqCst);
     manager.desktop_tick();
@@ -894,7 +892,7 @@ fn only_a_turn_started_since_the_desktop_launched_keeps_it_from_restarting() {
     let fixture = Fixture::new();
     let (mut manager, _, _) = setup(&fixture);
     manager.desktop.relaunch = counted_restart;
-    manager.desktop.undebugged = fresh_desktop;
+    manager.desktop.process = fresh_desktop;
     DESKTOP_AGE.store(30, SeqCst);
     let before = RESTARTS.load(SeqCst);
     open_turn(&manager, "rollout-new.jsonl", now() - 10);
@@ -934,7 +932,7 @@ fn reopening_restarts_an_idle_desktop_and_leaves_a_busy_one_running() {
     assert!(manager.desktop.job.is_none());
     manager.desktop.turns_running = |_| Ok(false);
     // One that has not finished starting is left alone: quitting it then makes it fail to start.
-    manager.desktop.undebugged = fresh_desktop;
+    manager.desktop.process = fresh_desktop;
     DESKTOP_AGE.store(3, SeqCst);
     manager.desktop.startup_finished = |_, _, _| None;
     assert!(manager.launch_desktop().unwrap_err().contains("还在启动"));
@@ -944,8 +942,8 @@ fn reopening_restarts_an_idle_desktop_and_leaves_a_busy_one_running() {
     assert_eq!(manager.snapshot()["desktop"]["busy"], true);
     // A second click while it restarts starts nothing.
     assert!(manager.launch_desktop().is_err());
-    // The desktop that comes back has the debug port.
-    manager.desktop.undebugged = |_| Ok(None);
+    // The desktop that comes back uses the private server.
+    manager.desktop.process = || Ok(None);
     finish(&mut manager);
     assert_eq!(RESTARTS.load(SeqCst), before + 1);
     // The restarted desktop is polled at once; once it answers there is nothing to reopen.
@@ -976,8 +974,8 @@ fn a_failed_restart_is_not_retried() {
     use std::sync::atomic::Ordering::SeqCst;
     let fixture = Fixture::new();
     let (mut manager, _, _) = setup(&fixture);
-    manager.desktop.relaunch = |_, _| Err("Codex 桌面没有退出，可能在等待确认；请手动退出后再试");
-    manager.desktop.undebugged = fresh_desktop;
+    manager.desktop.relaunch = |_| Err("Codex 桌面没有退出，可能在等待确认；请手动退出后再试");
+    manager.desktop.process = fresh_desktop;
     DESKTOP_AGE.store(3, SeqCst);
     manager.desktop_tick();
     finish(&mut manager);
@@ -986,9 +984,9 @@ fn a_failed_restart_is_not_retried() {
         manager
             .desktop
             .message
-            .starts_with("Codex 桌面未能以调试模式重启")
+            .starts_with("Codex 桌面未能重新打开")
     );
-    manager.desktop.undebugged = |_| Ok(Some((4343, 2)));
+    manager.desktop.process = || Ok(Some((4343, 2)));
     manager.desktop.last_watch = 0;
     manager.desktop_tick();
     assert!(manager.desktop.job.is_none());
@@ -1007,7 +1005,7 @@ fn a_desktop_is_restarted_only_once_its_startup_has_finished() {
     let fixture = Fixture::new();
     let (mut manager, _, _) = setup(&fixture);
     manager.desktop.relaunch = counted_restart;
-    manager.desktop.undebugged = fresh_desktop;
+    manager.desktop.process = fresh_desktop;
     manager.desktop.startup_finished = started_ago;
     DESKTOP_AGE.store(1, SeqCst);
     STARTED_AGO.store(u64::MAX, SeqCst);
@@ -1029,7 +1027,7 @@ fn a_slow_startup_counts_as_just_started_from_when_it_finished() {
     let fixture = Fixture::new();
     let (mut manager, _, _) = setup(&fixture);
     manager.desktop.relaunch = counted_restart;
-    manager.desktop.undebugged = fresh_desktop;
+    manager.desktop.process = fresh_desktop;
     manager.desktop.startup_finished = started_ago;
     let before = RESTARTS.load(SeqCst);
     // Finished starting a while ago: the person may be using it.
@@ -1283,7 +1281,7 @@ fn quit_confirmation_is_skipped_only_while_hot_switch_is_on() {
     manager.desktop_tick();
     assert_eq!(told(), [true]);
     // Turning hot switch off takes the switch back on the next tick.
-    manager.configure_desktop(Some(false), None).unwrap();
+    manager.configure_desktop(Some(false)).unwrap();
     manager.desktop.skip_quit_confirmation = recorded_switch;
     manager.desktop_tick();
     assert_eq!(told(), [true, false]);

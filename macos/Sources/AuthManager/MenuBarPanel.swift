@@ -253,7 +253,7 @@ struct MenuBarPanel: View {
         let blocked = route == .desktopDisconnected
         let text: String = switch route {
         case .desktopDisconnected: directory.desktop?.canRelaunch == true
-            ? "现在换不过去。桌面没有任务在运行时，可以让 AuthBaton 以调试模式重启桌面并直接换上。"
+            ? "现在换不了号。桌面空闲时，可让 AuthBaton 重新打开桌面并换号。"
             : "热切换暂时不可用。可等连接恢复，或在窗口里关闭热切换。"
         case .desktop: "同时更新 Codex 桌面和默认文件。先结束桌面任务，退出独立的 Codex CLI；VS Code 的 Codex 插件在后台运行，要停用它或退出 VS Code。桌面窗口可以开着。"
         case .plain: account.provider == "codex"

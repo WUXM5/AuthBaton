@@ -194,7 +194,6 @@ pub struct Run {
     pub source_owner: String,
     pub target_owner: String,
     pub instance: String,
-    pub renderer: String,
     pub phase: Phase,
     pub tasks: Vec<Task>,
     pub created_at: u64,

@@ -2,19 +2,8 @@ use super::*;
 use crate::desktop::{self, Completion, ConnectionIssue, Refresh};
 
 impl Accounts {
-    pub fn configure_desktop(&mut self, enabled: Option<bool>, port: Option<u16>) -> Result<()> {
+    pub fn configure_desktop(&mut self, enabled: Option<bool>) -> Result<()> {
         self.ensure_idle()?;
-        if let Some(port) = port {
-            if port < 1024 {
-                return Err("桌面端口必须在 1024–65535 之间");
-            }
-            if port != self.db.desktop.port
-                && self.db.desktop.selected.is_some()
-                && (self.client_running)("codex")
-            {
-                return Err("要改已接管桌面的端口，请先退出 Codex 桌面");
-            }
-        }
         if enabled == Some(false)
             && self.db.desktop.selected.is_some()
             && (self.client_running)("codex")
@@ -24,9 +13,6 @@ impl Accounts {
         if let Some(enabled) = enabled {
             self.db.desktop.enabled = enabled;
         }
-        if let Some(port) = port {
-            self.db.desktop.port = port;
-        }
         self.desktop = desktop::Runtime::default();
         self.save()?;
         if self.db.desktop.enabled {
@@ -34,7 +20,7 @@ impl Accounts {
         }
         Ok(())
     }
-    // Opens the desktop with the debug port. One that is open is first quit the normal way, and
+    // Opens the desktop on the private server. One that is open is first quit the normal way, and
     // only while no Codex turn is running in it.
     pub fn launch_desktop(&mut self) -> Result<()> {
         if !self.db.desktop.enabled {
@@ -55,23 +41,23 @@ impl Accounts {
         }
         // Quit before its startup has finished, the desktop shows "failed to start" and stays open.
         if running
-            && let Some((pid, age)) = (self.desktop.undebugged)(self.db.desktop.port)?
+            && let Some((pid, age)) = (self.desktop.process)()?
             && age <= desktop::STARTUP_WAIT_SECS
             && (self.desktop.startup_finished)(&self.home, pid, age).is_none()
         {
             return Err("Codex 桌面还在启动，等它启动完再点");
         }
         let root = self.root.clone();
-        let (relaunch, port) = (self.desktop.relaunch, self.db.desktop.port);
+        let relaunch = self.desktop.relaunch;
         self.desktop.message = if running {
-            "正在以调试模式重启 Codex 桌面；没有任务在运行"
+            "正在重新打开 Codex 桌面；没有任务在运行"
         } else {
-            "正在以调试模式打开 Codex 桌面"
+            "正在打开 Codex 桌面"
         }
         .into();
-        self.desktop_log("restart", None, "用户点了以调试模式重新打开");
+        self.desktop_log("restart", None, "用户点了重新打开桌面");
         self.desktop.job = Some(std::thread::spawn(move || {
-            Completion::Restart(relaunch(&root, port))
+            Completion::Restart(relaunch(&root))
         }));
         Ok(())
     }
@@ -180,7 +166,7 @@ impl Accounts {
         {
             return self.commit_desktop(id, self.desktop.observation());
         }
-        let client = self.desktop.client(&self.db.desktop);
+        let client = self.desktop.client();
         let id = id.to_string();
         self.desktop.message = "正在检查桌面连接与任务状态；尚未开始切换".into();
         self.desktop.action_feedback(&id, "checking");
@@ -191,7 +177,7 @@ impl Accounts {
         }));
         Ok(())
     }
-    // Hot switch is on but the desktop runs without its debug port: restart it in debug mode
+    // Hot switch is on but the desktop runs without its private server: restart it on the private server
     // when no Codex turn is running, and switch once it connects.
     pub fn relaunch_desktop_and_activate(&mut self, id: &str) -> Result<()> {
         if !self.db.desktop.enabled {
@@ -217,13 +203,13 @@ impl Accounts {
             return Err("Codex 里还有任务在运行，桌面不会被重启；等任务结束后再切换");
         }
         let root = self.root.clone();
-        let (relaunch, port, id) = (self.desktop.relaunch, self.db.desktop.port, id.to_string());
-        self.desktop.message = "正在以调试模式重启 Codex 桌面；没有任务在运行".into();
+        let (relaunch, id) = (self.desktop.relaunch, id.to_string());
+        self.desktop.message = "正在重新打开 Codex 桌面；没有任务在运行".into();
         self.desktop.action_feedback(&id, "relaunching");
-        self.desktop_log("relaunch", Some(&id), "以调试模式重启桌面，连上后切换");
+        self.desktop_log("relaunch", Some(&id), "重新打开桌面，连上后切换");
         self.desktop.job = Some(std::thread::spawn(move || Completion::Relaunch {
             id,
-            result: relaunch(&root, port),
+            result: relaunch(&root),
         }));
         Ok(())
     }
@@ -306,7 +292,7 @@ impl Accounts {
         self.save()?;
         let logged_in =
             observed["owner"] == metadata.owner && observed["mode"] == "chatgptAuthTokens";
-        let client = self.desktop.client(&self.db.desktop);
+        let client = self.desktop.client();
         let platform = self.platform.clone();
         let id = id.to_string();
         // Before the desktop logs in with a cloud row's access, check that OpenAI still takes it
@@ -464,7 +450,7 @@ impl Accounts {
             return;
         }
         if self.desktop.job.as_ref().is_some_and(|j| j.is_finished()) {
-            // Retry delay starts at completion, so slow/unavailable bridges cannot
+            // Retry delay starts at completion, so slow or unavailable servers cannot
             // keep configuration controls perpetually occupied.
             self.desktop.last_poll = now();
             let completion = self.desktop.job.take().unwrap().join();
@@ -501,7 +487,7 @@ impl Accounts {
                         self.desktop_log("preflight_failed", Some(&id), &reason);
                         if !declined {
                             self.desktop.connected = false;
-                            self.desktop.target = None;
+                            self.desktop.instance = None;
                         }
                         // Reported on the attempt itself, with its time; nothing is left standing.
                         self.desktop.message = format!("{message}；切换未开始");
@@ -577,7 +563,7 @@ impl Accounts {
                     Err(message) => {
                         self.desktop_log("apply_failed", Some(&id), message);
                         self.desktop.connected = false;
-                        self.desktop.message = if message == desktop::WINDOW_UNSETTLED {
+                        self.desktop.message = if message == desktop::UNCONFIRMED {
                             format!("{message}；稍后按桌面实际登录的账号收尾")
                         } else {
                             format!("{message}；切换没有完成")
@@ -591,12 +577,12 @@ impl Accounts {
                         let issue = ConnectionIssue::from_code(code);
                         let message = desktop::error_message(code);
                         // A failed poll used to leave no trace. Record a transition once,
-                        // using only our fixed messages, never the renderer's reply.
-                        if code != Some("bridge_not_ready") && self.desktop.issue != Some(issue) {
+                        // using only our fixed messages, never raw server messages.
+                        if self.desktop.issue != Some(issue) {
                             self.desktop_log("connection_failed", None, message);
                         }
                         self.desktop.connected = false;
-                        self.desktop.target = None;
+                        self.desktop.instance = None;
                         self.desktop.issue = Some(issue);
                         self.desktop.message = message.into();
                         if issue == ConnectionIssue::Incompatible
@@ -647,7 +633,7 @@ impl Accounts {
                                 return;
                             }
                             if !self.desktop.bound {
-                                let client = self.desktop.client(&self.db.desktop);
+                                let client = self.desktop.client();
                                 let owner = self.desktop.owner.clone().unwrap();
                                 self.desktop.job = Some(std::thread::spawn(move || {
                                     Completion::Bind(client.call("bind", json!({"owner":owner})))
@@ -662,20 +648,20 @@ impl Accounts {
                     Err(e) => {
                         self.desktop.connected = false;
                         self.desktop.message = e.into();
-                        self.desktop.target = None;
+                        self.desktop.instance = None;
                         self.desktop.issue = Some(ConnectionIssue::Other);
                     }
                 },
                 Ok(Completion::Relaunch { id, result }) => match result {
                     Ok(()) => {
-                        // A new desktop instance: the previous page target no longer exists, and
+                        // A new desktop instance: the previous connection no longer exists, and
                         // the switch waits until the new one has been polled.
-                        self.desktop.target = None;
+                        self.desktop.instance = None;
                         self.desktop.connected = false;
                         self.desktop.issue = None;
                         self.desktop.pending_switch = Some((id.clone(), now() + 60));
                         self.desktop.last_poll = 0;
-                        self.desktop.message = "桌面已以调试模式重启，正在连接并切换".into();
+                        self.desktop.message = "桌面已重新打开，正在连接并切换".into();
                         self.desktop.action_feedback(&id, "relaunching");
                     }
                     Err(message) => {
@@ -685,17 +671,16 @@ impl Accounts {
                 },
                 Ok(Completion::Restart(result)) => match result {
                     Ok(()) => {
-                        self.desktop.target = None;
+                        self.desktop.instance = None;
                         self.desktop.issue = None;
                         self.desktop.last_poll = 0;
-                        self.desktop.message = "Codex 桌面已以调试模式重启".into();
+                        self.desktop.message = "Codex 桌面已重新打开".into();
                     }
                     Err(message) => {
                         self.desktop_log("restart_failed", None, message);
                         // Never retry in a loop: the person restarts it once instead.
                         self.desktop.restart_failed = true;
-                        self.desktop.message =
-                            format!("Codex 桌面未能以调试模式重启：{message}");
+                        self.desktop.message = format!("Codex 桌面未能重新打开：{message}");
                     }
                 },
                 Ok(Completion::Bind(result)) => match result {
@@ -757,15 +742,15 @@ impl Accounts {
                 return;
             }
         }
-        if self.restart_undebugged_desktop() {
+        if self.restart_unmanaged_desktop() {
             return;
         }
         if now() < self.desktop.last_poll + 2 {
             return;
         }
         self.desktop.last_poll = now();
-        self.desktop.connect(&self.root, self.db.desktop.port);
-        let client = self.desktop.client(&self.db.desktop);
+        self.desktop.connect(&self.root);
+        let client = self.desktop.client();
         self.desktop.job = Some(std::thread::spawn(move || {
             Completion::Observe(client.raw("poll", Value::Null))
         }));
@@ -851,11 +836,11 @@ impl Accounts {
             self.desktop.message = format!("Codex 桌面未登录：{message}");
         }
     }
-    // While AuthManager runs, a desktop that starts without the debug port (opened from the Dock,
-    // or restarted by its updater) is restarted in debug mode once it has finished starting and
+    // While AuthManager runs, a desktop that starts without the private server (opened from the Dock,
+    // or restarted by its updater) is restarted on the private server once it has finished starting and
     // before any turn starts in it. One that has run for a while is left alone: the person may be
     // in the middle of work.
-    fn restart_undebugged_desktop(&mut self) -> bool {
+    fn restart_unmanaged_desktop(&mut self) -> bool {
         if self.desktop.restart_failed
             || self.desktop.pending_switch.is_some()
             || now() < self.desktop.last_watch + 2
@@ -863,10 +848,12 @@ impl Accounts {
             return false;
         }
         self.desktop.last_watch = now();
-        let Ok(Some((pid, age))) = (self.desktop.undebugged)(self.db.desktop.port) else {
+        let Ok(Some((pid, age))) = (self.desktop.process)() else {
             return false;
         };
-        if self.desktop.settled_pid == Some(pid) {
+        if self.desktop.settled_pid == Some(pid)
+            || crate::desktop_host::known_desktop(&self.root, pid)
+        {
             return false;
         }
         // Quitting a desktop before its startup finishes makes it show "failed to start" and stay
@@ -886,15 +873,15 @@ impl Accounts {
             return false;
         }
         let root = self.root.clone();
-        let (relaunch, port) = (self.desktop.relaunch, self.db.desktop.port);
+        let relaunch = self.desktop.relaunch;
         self.desktop_log(
             "restart",
             None,
-            "桌面没带调试端口，启动完成且没有任务，以调试模式重开",
+            "桌面未连接专用服务，启动完成且没有任务，重新打开",
         );
-        self.desktop.message = "Codex 桌面没有开启热切换，正在以调试模式重启".into();
+        self.desktop.message = "Codex 桌面没有开启热切换，正在重新打开".into();
         self.desktop.job = Some(std::thread::spawn(move || {
-            Completion::Restart(relaunch(&root, port))
+            Completion::Restart(relaunch(&root))
         }));
         true
     }
@@ -1188,12 +1175,7 @@ impl Accounts {
         if self.desktop.quit_confirmation_skipped == Some(true) {
             let _ = (self.desktop.skip_quit_confirmation)(false);
         }
-        if self.db.desktop.enabled && self.desktop.connected {
-            let _ = self
-                .desktop
-                .client(&self.db.desktop)
-                .call("release", Value::Null);
-        }
+        self.desktop.link = None;
     }
 }
 fn validate_applied(value: &Value, owner: &str) -> Result<()> {

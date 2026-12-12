@@ -1,81 +1,54 @@
 use crate::credentials::{Bundle, claims};
-use crate::platform::{Result, pipe_command};
+use crate::platform::Result;
 use crate::{desktop_host, desktop_link};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub enabled: bool,
-    pub port: u16,
     pub selected: Option<String>,
 }
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            port: 9522,
-            selected: None,
-        }
-    }
-}
+
 #[derive(Clone)]
 pub struct Client {
-    pub helper: PathBuf,
-    pub port: u16,
-    pub target: Option<String>,
-    pub peer: Option<desktop_link::Peer>,
+    peer: Option<desktop_link::Peer>,
+    #[cfg(test)]
+    helper: Option<PathBuf>,
 }
 impl Client {
-    pub fn call(&self, operation: &str, params: Value) -> Result<Value> {
+    pub fn call(&self, operation: &'static str, params: Value) -> Result<Value> {
         let value = self.raw(operation, params)?;
         if value["ok"] == true {
-            return Ok(value);
+            Ok(value)
+        } else {
+            Err(error_message(value["code"].as_str()))
         }
-        Err(error_message(value["code"].as_str()))
     }
-    // The bridge reply as is, so a refusal can carry details such as which threads are busy.
-    pub fn raw(&self, operation: &str, params: Value) -> Result<Value> {
-        let pid = self.peer.as_ref().map(|p| p.endpoint.desktop);
-        #[cfg(not(test))]
-        if !self.peer.as_ref().is_some_and(|p| p.endpoint.live()) {
-            let code = if std::net::TcpStream::connect(("127.0.0.1", self.port)).is_err() {
-                "debug_port_unavailable"
-            } else if desktop_host::main_pid(self.port).is_some() {
-                "shared_server_missing"
-            } else {
-                "port_owner_mismatch"
-            };
-            return Ok(json!({"ok":false,"code":code}));
+    pub fn raw(&self, operation: &'static str, params: Value) -> Result<Value> {
+        #[cfg(test)]
+        if let Some(helper) = &self.helper {
+            let input = json!({"operation":operation,"params":params});
+            let data = crate::platform::pipe_command(
+                helper,
+                &[],
+                &serde_json::to_vec(&input).unwrap(),
+                Duration::from_secs(25),
+            )?;
+            return serde_json::from_slice(&data).map_err(|_| "测试响应无效");
         }
-        let input = json!({"operation":operation,"params":params,"port":self.port,"target":self.target,"desktopPid":pid});
-        let bytes = pipe_command(
-            &self.helper,
-            &[],
-            &serde_json::to_vec(&input).unwrap(),
-            Duration::from_secs(
-                if matches!(operation, "apply" | "auto_prepare" | "auto_verify") {
-                    45
-                } else {
-                    25
-                },
+        match &self.peer {
+            Some(peer) => Ok(peer.execute(operation, params)),
+            None => Ok(
+                json!({"ok":false,"code":if desktop_running()?{"shared_server_missing"}else{"desktop_closed"}}),
             ),
-        )?;
-        let value: Value = serde_json::from_slice(&bytes).map_err(|_| "桌面桥返回格式无效")?;
-        if value["ok"] == true
-            && matches!(
-                operation,
-                "poll" | "preflight" | "bind" | "apply" | "auto_verify"
-            )
-            && let Some(peer) = &self.peer
-        {
-            peer.verify(&value)?;
         }
-        Ok(value)
     }
 }
 /// The same read-only request a quota read makes; only a 401 means OpenAI refused the access.
@@ -87,14 +60,13 @@ fn access_status(bundle: &Bundle) -> Option<u16> {
         .map(|r| r.status)
 }
 pub const STILL_REFUSED: &str = "云端换来的 Access 也被 OpenAI 拒绝了，请重新登录这个号";
-// A login was sent and Codex replaced its window; the poll finishes it from what the desktop shows.
-pub const WINDOW_UNSETTLED: &str = "换号时 Codex 重开了窗口，新窗口还没有回应";
-pub const INCOMPATIBLE: &str = "调试端口已连通，但当前 Codex 桌面接口不兼容。请更新 AuthBaton";
+pub const UNCONFIRMED: &str = "桌面尚未确认切换结果";
+pub const INCOMPATIBLE: &str = "当前 Codex 桌面服务接口不兼容，请更新 AuthBaton";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionIssue {
-    Port,
+    Closed,
     Reopen,
     Incompatible,
     Service,
@@ -104,9 +76,9 @@ pub enum ConnectionIssue {
 impl ConnectionIssue {
     pub fn from_code(code: Option<&str>) -> Self {
         match code {
-            Some("debug_port_unavailable") => Self::Port,
+            Some("desktop_closed") => Self::Closed,
             Some("shared_server_missing") => Self::Reopen,
-            Some("bridge_incompatible") => Self::Incompatible,
+            Some("protocol_incompatible") => Self::Incompatible,
             Some(
                 "rpc_failed"
                 | "rpc_timeout"
@@ -120,23 +92,15 @@ impl ConnectionIssue {
 }
 pub fn error_message(code: Option<&str>) -> &'static str {
     match code {
-        Some("window_unsettled") => WINDOW_UNSETTLED,
+        Some("login_unconfirmed") => UNCONFIRMED,
         Some("account_unauthorized") => "OpenAI 拒绝了这个号的 Access",
-        Some("debug_port_unavailable") => "调试端口未监听；请使用调试模式启动 Codex 桌面",
+        Some("desktop_closed") => "Codex 桌面未打开，请从这里打开桌面",
         Some("shared_server_missing") => desktop_host::MISSING,
-        Some("port_owner_mismatch") => "无法确认调试端口归属，请检查是否由官方 Codex 桌面独占",
-        Some("target_unavailable") => "请打开并聚焦 Codex 主窗口，再重新连接",
-        Some("bridge_not_ready") => "正在等待 Codex 桌面初始化",
-        Some("bridge_incompatible") => INCOMPATIBLE,
-        Some("bridge_install_failed") => {
-            "已找到 Codex 主窗口，但桌面桥初始化失败；请更新 AuthBaton 适配"
-        }
-        Some("rpc_timeout") => "调试端口已连接，但 Codex 账号服务响应超时；请稍后重试",
-        Some("rpc_delivery_failed") => "调试端口已连通，但请求未能送达 Codex 桌面服务，请稍后重试",
-        Some("rpc_failed") => "调试端口已连通，但 Codex 桌面服务返回了错误，请查看桌面登录状态",
-        Some("unsupported_auth") => {
-            "桌面尚无可用的 ChatGPT 订阅登录，请在 Codex 中确认登录状态"
-        }
+        Some("protocol_incompatible") => INCOMPATIBLE,
+        Some("rpc_timeout") => "Codex 桌面服务响应超时，请稍后重试",
+        Some("rpc_delivery_failed") => "桌面服务连接中断，正在重新连接",
+        Some("rpc_failed") => "Codex 桌面服务返回了错误，请查看桌面登录状态",
+        Some("unsupported_auth") => "桌面尚无可用的 ChatGPT 订阅登录，请在 Codex 中确认登录状态",
         Some("task_probe_failed") => "无法确认桌面任务状态；切换尚未开始，请稍后重试",
         Some("tasks_active") => "Codex 桌面仍有运行或等待中的任务，请结束后切换",
         Some("tasks_waiting") => "Codex 桌面有任务正在等待审批或输入；自动切换已延后",
@@ -147,10 +111,10 @@ pub fn error_message(code: Option<&str>) -> &'static str {
             "桌面任务批次已失效；请核对原会话后结束本次流程"
         }
         Some("identity_changed" | "identity_mismatch") => "桌面账号已被其他操作改变，请重新核对",
-        _ => "桌面连接不可用；请确认调试端口、桌面接口与主窗口",
+        _ => "无法连接 Codex 桌面服务，请查看连接详情",
     }
 }
-// A refused preflight, naming up to three busy threads when the bridge listed them.
+// A refused preflight, naming up to three busy threads reported by app-server.
 pub fn refusal(value: &Value) -> String {
     let base = error_message(value["code"].as_str());
     let tasks: Vec<String> = value["tasks"]
@@ -219,7 +183,7 @@ pub fn busy_threads(value: &Value) -> String {
         .collect::<Vec<_>>()
         .join("；")
 }
-// The bridge answered and declined because of task state; the connection itself is fine.
+// The server answered and declined because of task state; the connection itself is fine.
 pub fn declined_for_tasks(value: &Value) -> bool {
     matches!(
         value["code"].as_str(),
@@ -263,7 +227,7 @@ pub struct Runtime {
     pub action: Option<Value>,
     pub bound: bool,
     pub other_clients: fn(Option<u32>) -> bool,
-    pub relaunch: fn(&Path, u16) -> Result<()>,
+    pub relaunch: fn(&Path) -> Result<()>,
     pub turns_running: fn(&Path) -> Result<bool>,
     pub running: fn() -> Result<bool>,
     // A switch asked for but not started yet, with a deadline: it waits for a desktop restarted
@@ -271,7 +235,7 @@ pub struct Runtime {
     pub pending_switch: Option<(String, u64)>,
     // When the desktop may next be checked for a login AuthManager made but did not record.
     pub finish_after: u64,
-    pub undebugged: fn(u16) -> Result<Undebugged>,
+    pub process: fn() -> Result<DesktopProcess>,
     pub startup_finished: fn(&Path, u32, u64) -> Option<u64>,
     // The last such desktop already handled: restarted, or left running.
     pub settled_pid: Option<u32>,
@@ -284,7 +248,6 @@ pub struct Runtime {
     pub quit_confirmation_skipped: Option<bool>,
     #[cfg(test)]
     pub helper: Option<PathBuf>,
-    pub target: Option<String>,
     pub instance: Option<String>,
     pub owner: Option<String>,
     pub mode: Option<String>,
@@ -311,9 +274,9 @@ impl Default for Runtime {
             pending_switch: None,
             finish_after: 0,
             #[cfg(not(test))]
-            undebugged: undebugged_desktop,
+            process: desktop_process,
             #[cfg(test)]
-            undebugged: |_| Ok(None),
+            process: || Ok(None),
             #[cfg(not(test))]
             startup_finished,
             // Tests treat every desktop as having finished starting when it launched.
@@ -334,7 +297,6 @@ impl Default for Runtime {
             access_status: |_| None,
             #[cfg(test)]
             helper: None,
-            target: None,
             instance: None,
             owner: None,
             mode: None,
@@ -361,33 +323,26 @@ impl Runtime {
             .map(|l| l.peer.endpoint.server);
         (self.other_clients)(server)
     }
-    pub fn connect(&mut self, root: &Path, port: u16) {
+    pub fn connect(&mut self, root: &Path) {
         if self.link.as_ref().is_some_and(|l| l.live()) {
             return;
         }
         if self.link.take().is_some() {
             self.connected = false;
             self.bound = false;
-            self.target = None;
             self.instance = None;
             self.owner = None;
             self.mode = None;
             self.hash = None;
         }
-        self.link = desktop_host::Endpoint::load(root, port)
+        self.link = desktop_host::Endpoint::load(root)
             .and_then(|ep| desktop_link::Connection::connect(ep).ok());
     }
-    pub fn client(&self, config: &Config) -> Client {
-        let helper = std::env::current_exe()
-            .unwrap_or_default()
-            .with_file_name("desktop-bridge");
-        #[cfg(test)]
-        let helper = self.helper.clone().unwrap_or(helper);
+    pub fn client(&self) -> Client {
         Client {
-            helper,
-            port: config.port,
-            target: self.target.clone(),
             peer: self.link.as_ref().map(|l| l.peer.clone()),
+            #[cfg(test)]
+            helper: self.helper.clone(),
         }
     }
     pub fn observed(&mut self, value: &Value) -> Result<()> {
@@ -398,7 +353,6 @@ impl Runtime {
                 .map(String::from)
                 .ok_or("桌面未返回可确认的身份")
         };
-        self.target = Some(field("target")?);
         self.instance = Some(field("instance")?);
         // Signed out: Codex has no login it can use, so there is no identity to confirm.
         if value["signedOut"] == true {
@@ -416,7 +370,7 @@ impl Runtime {
     }
     // The last poll, in the shape a preflight reports it.
     pub fn observation(&self) -> Value {
-        json!({"owner":self.owner,"mode":self.mode,"target":self.target,"instance":self.instance,"hash":self.hash,"boundOwner":if self.bound {self.owner.as_deref()} else {None}})
+        json!({"owner":self.owner,"mode":self.mode,"instance":self.instance,"hash":self.hash,"boundOwner":if self.bound {self.owner.as_deref()} else {None}})
     }
     // A switch is under way from the moment it is asked for until it completes or fails.
     pub fn switching(&self) -> Option<&str> {
@@ -434,7 +388,7 @@ impl Runtime {
             .and_then(|a| a["id"].as_str())
     }
     pub fn snapshot(&self, config: &Config) -> Value {
-        json!({"enabled":config.enabled,"port":config.port,"selected":config.selected,"connected":self.connected,"issue":self.issue,"busy":self.job.is_some(),"message":self.message,"action":self.action})
+        json!({"enabled":config.enabled,"selected":config.selected,"connected":self.connected,"issue":self.issue,"busy":self.job.is_some(),"message":self.message,"action":self.action})
     }
     pub fn action_feedback(&mut self, id: &str, state: &str) {
         // The time lets the UI present a finished attempt as history rather than current state.
@@ -478,22 +432,11 @@ pub fn external_auth(bundle: &Bundle) -> Result<Value> {
     Ok(json!({"accessToken":access,"chatgptAccountId":workspace,"chatgptPlanType":metadata.plan}))
 }
 
-// The switch and its page reconnect poll from inside the renderer, which Chromium throttles to
-// about one timer a minute once the window is hidden; these switches keep it running.
-pub fn launch_args(port: u16) -> Vec<String> {
-    vec![
-        "--remote-debugging-address=127.0.0.1".into(),
-        format!("--remote-debugging-port={port}"),
-        "--disable-background-timer-throttling".into(),
-        "--disable-backgrounding-occluded-windows".into(),
-        "--disable-renderer-backgrounding".into(),
-    ]
-}
 // Codex desktop reads this once at launch; "1" quits without its confirmation, which otherwise
 // waits for a click whenever scheduled tasks are on.
 const QUIT_CONFIRMATION_SWITCH: &str = "CODEX_ELECTRON_DISABLE_QUIT_CONFIRMATION";
 // While hot switch is on, a desktop opened from the Dock or restarted by its updater gets the
-// switch from the login session, so its restart in debug mode never waits for that click.
+// switch from the login session, so its relaunch never waits for that click.
 #[cfg_attr(test, allow(dead_code))]
 pub fn skip_quit_confirmation(skip: bool) -> Result<()> {
     let mut launchctl = std::process::Command::new("/bin/launchctl");
@@ -507,12 +450,12 @@ pub fn skip_quit_confirmation(skip: bool) -> Result<()> {
         _ => Err("无法设置 Codex 桌面的退出确认"),
     }
 }
-// Starts the desktop with the debug port. The desktop AuthManager starts keeps its quit
+// Starts the desktop on the private socket. The desktop AuthManager starts keeps its quit
 // confirmation: the session switch above is only for desktops about to be restarted.
 // `open` passes its own environment on to the app, so it gets none: the desktop then starts with
 // the login session's, as from the Dock, and never inherits whatever started AuthManager (a
 // Claude Code shell's session id and messaging token reached every Codex task this way).
-pub fn open_desktop(app: &str, port: u16, socket: &Path) -> std::process::Command {
+pub fn open_desktop(app: &str, socket: &Path) -> std::process::Command {
     let mut open = std::process::Command::new("/usr/bin/open");
     open.env_clear()
         .args(["-a", app, "--env"])
@@ -521,9 +464,7 @@ pub fn open_desktop(app: &str, port: u16, socket: &Path) -> std::process::Comman
         .arg(format!(
             "CODEX_APP_SERVER_WS_URL=ws+unix://localhost{}:/rpc",
             socket.display()
-        ))
-        .arg("--args")
-        .args(launch_args(port));
+        ));
     open
 }
 pub fn desktop_running() -> Result<bool> {
@@ -535,8 +476,8 @@ pub fn desktop_running() -> Result<bool> {
         .lines()
         .any(|s| desktop_host::DESKTOP == s.trim()))
 }
-// A desktop started without the debug port: its pid and seconds since it started.
-pub type Undebugged = Option<(u32, u64)>;
+// PID and age in seconds of the running desktop.
+pub type DesktopProcess = Option<(u32, u64)>;
 // Seconds after its startup finished that a desktop counts as just started; one running longer
 // may be in use.
 pub const FRESH_DESKTOP_SECS: u64 = 60;
@@ -597,25 +538,22 @@ fn utc_day(secs: u64) -> Option<String> {
 }
 // Tests use a synthetic process list instead, so they never restart the person's desktop.
 #[cfg_attr(test, allow(dead_code))]
-pub fn undebugged_desktop(port: u16) -> Result<Undebugged> {
+pub fn desktop_process() -> Result<DesktopProcess> {
     let output = std::process::Command::new("/bin/ps")
-        .args(["-axo", "pid=,etime=,args="])
+        .args(["-axo", "pid=,etime=,comm="])
         .output()
         .map_err(|_| "无法检查桌面进程")?;
-    Ok(undebugged_in(
-        &String::from_utf8_lossy(&output.stdout),
-        port,
-    ))
+    if !output.status.success() {
+        return Err("无法检查桌面进程");
+    }
+    Ok(process_in(&String::from_utf8_lossy(&output.stdout)))
 }
-fn undebugged_in(listing: &str, port: u16) -> Undebugged {
-    let flag = format!("--remote-debugging-port={port}");
+fn process_in(listing: &str) -> DesktopProcess {
     listing.lines().find_map(|line| {
         let mut fields = line.split_whitespace();
         let pid = fields.next()?.parse().ok()?;
         let age = elapsed(fields.next()?)?;
-        let executable = fields.next()?;
-        (executable == desktop_host::DESKTOP && !fields.any(|arg| arg == flag))
-            .then_some((pid, age))
+        (fields.next()? == desktop_host::DESKTOP).then_some((pid, age))
     })
 }
 // `ps` elapsed time: [[dd-]hh:]mm:ss.
@@ -635,8 +573,8 @@ fn elapsed(text: &str) -> Option<u64> {
     };
     Some(((days * 24 + hours) * 60 + minutes) * 60 + seconds)
 }
-// Quits a running desktop the normal way (never forcibly), then starts it with the debug port.
-pub fn relaunch(root: &Path, port: u16) -> Result<()> {
+// Quits a running desktop the normal way (never forcibly), then starts it on the private socket.
+pub fn relaunch(root: &Path) -> Result<()> {
     let app = desktop_host::installed()?;
     if desktop_running()? {
         let mut quit = std::process::Command::new("/usr/bin/osascript")
@@ -654,15 +592,7 @@ pub fn relaunch(root: &Path, port: u16) -> Result<()> {
         let _ = quit.kill();
         let _ = quit.wait();
     }
-    desktop_host::start(root, port)?;
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-        if std::time::Instant::now() > deadline {
-            return Err("桌面已重启，但调试端口没有监听");
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    Ok(())
+    desktop_host::start(root)
 }
 // A Codex turn is running when the latest one in a recently written rollout started and has
 // not finished. Codex writes each event as it happens and creates a thread's file with its
@@ -799,18 +729,12 @@ pub fn other_codex_clients(owned_server: Option<u32>) -> bool {
 mod tests {
     use super::*;
     #[test]
-    fn only_a_main_desktop_process_without_this_debug_port_is_reported() {
-        let listing = "  101 02-01:16:00 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT
-  102 00:07 /Applications/ChatGPT.app/Contents/Frameworks/ChatGPT Helper.app/Contents/MacOS/ChatGPT Helper --type=renderer
-";
+    fn only_the_official_desktop_process_is_reported() {
         assert_eq!(
-            undebugged_in(listing, 9522),
+            process_in("101 02-01:16:00 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT"),
             Some((101, 2 * 86400 + 3600 + 960))
         );
-        let debug = "  103 00:07 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT --remote-debugging-address=127.0.0.1 --remote-debugging-port=9522\n";
-        assert_eq!(undebugged_in(debug, 9522), None);
-        assert_eq!(undebugged_in(debug, 9600), Some((103, 7)));
-        assert_eq!(undebugged_in("  104 00:07 /tmp/ChatGPT\n", 9522), None);
+        assert_eq!(process_in("104 00:07 /tmp/ChatGPT"), None);
         assert_eq!(elapsed("1:02:03"), Some(3723));
         for bad in ["", "7", "a:01", "1-2", "1:2:3:4"] {
             assert_eq!(elapsed(bad), None);
@@ -849,24 +773,21 @@ mod tests {
     fn a_desktop_started_here_keeps_its_quit_confirmation() {
         let open = open_desktop(
             "/Applications/ChatGPT.app",
-            9522,
             Path::new("/private/tmp/guest/app.sock"),
         );
         let args: Vec<_> = open.get_args().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(open.get_program(), "/usr/bin/open");
         assert_eq!(
-            args[..7],
+            args,
             [
                 "-a",
                 "/Applications/ChatGPT.app",
                 "--env",
                 "CODEX_ELECTRON_DISABLE_QUIT_CONFIRMATION=0",
                 "--env",
-                "CODEX_APP_SERVER_WS_URL=ws+unix://localhost/private/tmp/guest/app.sock:/rpc",
-                "--args"
+                "CODEX_APP_SERVER_WS_URL=ws+unix://localhost/private/tmp/guest/app.sock:/rpc"
             ]
         );
-        assert_eq!(args[7..], launch_args(9522));
         // Nothing from AuthManager's own environment is passed on.
         assert!(format!("{open:?}").starts_with("env -i "), "{open:?}");
         assert_eq!(open.get_envs().count(), 0);

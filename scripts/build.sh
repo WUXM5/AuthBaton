@@ -10,12 +10,13 @@ swift build --package-path macos --configuration release --sdk "$SWIFT_SDK"
 SWIFT_BIN="$(swift build --package-path macos --configuration release --sdk "$SWIFT_SDK" --show-bin-path)"
 APP="${AUTHMANAGER_BUILD_APP:-$PROJECT_ROOT/dist/AuthManager.app}"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+# Clear retired artifacts when packaging into a previously built bundle.
+rm -f "${APP:?}/Contents/MacOS/desktop-bridge"
+rm -rf "${APP:?}/Contents/Resources/AuthManager_DesktopBridge.bundle"
 cp "$PROJECT_ROOT/target/release/auth-service" "$APP/Contents/MacOS/auth-service"
 cp "$PROJECT_ROOT/target/release/usage-service" "$APP/Contents/MacOS/usage-service"
 cp "$SWIFT_BIN/credential-store" "$APP/Contents/MacOS/credential-store"
-cp "$SWIFT_BIN/desktop-bridge" "$APP/Contents/MacOS/desktop-bridge"
 cp "$SWIFT_BIN/hotspot-helper" "$APP/Contents/MacOS/hotspot-helper"
-cp -R "$SWIFT_BIN/AuthManager_DesktopBridge.bundle" "$APP/Contents/Resources/"
 cp -R "$SWIFT_BIN/AuthManager_AuthManager.bundle" "$APP/Contents/Resources/"
 cp "$PROJECT_ROOT/assets/brand/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 # Licenses travel with the binaries: AuthBaton's own, cc-same's for services/claude-desktop, and
@@ -61,7 +62,6 @@ $UPDATE_PLIST
 PLIST
 codesign --force --sign - "$APP/Contents/MacOS/auth-service"
 codesign --force --sign - "$APP/Contents/MacOS/credential-store"
-codesign --force --sign - "$APP/Contents/MacOS/desktop-bridge"
 codesign --force --sign - "$APP/Contents/MacOS/hotspot-helper"
 codesign --force --sign - "$APP/Contents/MacOS/usage-service"
 codesign --force --sign - "$APP"

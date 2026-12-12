@@ -8,7 +8,9 @@ base="${2:-ui-base}"
 for tool in tart codesign tar; do command -v "$tool" >/dev/null; done
 codesign --verify --strict /Applications/ChatGPT.app
 codesign --verify --strict "$app"
-test -x "$app/Contents/MacOS/desktop-bridge"
+test -x "$app/Contents/MacOS/auth-service"
+test ! -e "$app/Contents/MacOS/desktop-bridge"
+test ! -e "$app/Contents/Resources/AuthManager_DesktopBridge.bundle"
 mkdir -p "$root/dist"
 stage=$(mktemp -d "$root/dist/desktop-vm.XXXXXXXX")
 vm="authmanager-${stage##*/}"

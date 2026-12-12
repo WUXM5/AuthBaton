@@ -233,15 +233,18 @@ struct CodexPage: View {
                 Banner(glyph: .desktop, text: desktop.failureText(resets: resets)) {
                     Button("连接详情") { sheet = .desktopConnection }.buttonStyle(.pill(.link))
                     if desktop.canRelaunch {
-                        Button(desktop.busy ? "正在重开…" : "以调试模式重新打开") {
+                        Button(desktop.busy ? "正在重新打开…" : "重新打开桌面") {
                             Task { await service.accountOperation("accounts.desktop_launch") }
                         }
                         .buttonStyle(.pill(.onAttention, height: 22))
                         .disabled(service.accountBusy || directory.busy || directory.recoveryNeeded || desktop.busy)
                     }
                 }
-            } else if let current, desktop.selected != current.id {
-                Banner(glyph: .desktop, text: "Codex 桌面已连上，但还在用自己的登录；接管后才能热切换（当前账号不变）。") {
+            } else if let current, !desktop.managed {
+                let message = desktop.selected == nil
+                    ? "Codex 桌面已连上，但还在用自己的登录。接管后才能热切换。"
+                    : desktop.message
+                Banner(glyph: .desktop, text: message) {
                     Button("连接详情") { sheet = .desktopConnection }.buttonStyle(.pill(.link))
                     Button("接管桌面") { sheet = .switchTo(current.id) }
                         .buttonStyle(.pill(.primary, height: 22))
@@ -273,7 +276,7 @@ struct DesktopWiring {
         switch desktop.issue {
         case "incompatible": return "接口不兼容"
         case "service": return "服务异常"
-        case "port": return "端口未监听"
+        case "closed": return "桌面未打开"
         case "reopen": return "需重新打开"
         default: return "没连上"
         }
@@ -283,7 +286,7 @@ struct DesktopWiring {
         plain ? "热切换关着：换号前要先退出 Codex 桌面，点开可以重新打开"
             : lost ? (desktop.message.isEmpty ? "Codex 桌面没连上，点开查看连接详情" : desktop.message)
             : !desktop.managed ? desktop.message
-            : "Codex 桌面已连上并已接管（端口 \(desktop.port)）"
+            : "Codex 桌面已连上专用服务，由 AuthBaton 接管"
     }
 }
 
@@ -310,7 +313,7 @@ struct CodexCard: View {
                             CloudBadge(account: account)
                             if account.native { Pill("在用", style: .brand, small: true) }
                             if account.external != nil { ExternalModeButton(account: account, directory: directory, asTag: true, large: true) }
-                            if !account.native, directory.desktop?.selected == account.id { Pill("桌面在用", style: .brand, small: true) }
+                            if !account.native, directory.desktop?.managedAccountID == account.id { Pill("桌面在用", style: .brand, small: true) }
                         }
                         Text(account.subtitle.isEmpty ? " " : account.subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                     }
