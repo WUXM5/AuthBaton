@@ -21,6 +21,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.48.0", month: 12, day: 12, items: [
+            .init(title: "Codex 热切换无需调试模式",
+                  detail: "桌面还没连上时，等任务结束后到 Codex 页点一次「重新打开桌面」。"),
+            .init(title: "换号后在原会话继续",
+                  detail: "自动接力会先暂停运行中的任务，换号后在原会话开始新一轮回复。桌面窗口可能会重新打开。"),
+            .init(title: "账号不一致时会提醒你",
+                  detail: "桌面登录账号与上次选中的不一致时，AuthBaton 会暂停自动接管，不再把上次选中的账号标为「桌面在用」。"),
+        ]),
         ReleaseNote(version: "0.47.8", month: 12, day: 12, items: [
             .init(title: "Codex 桌面又能热切换了",
                   detail: "修复了新版 Codex 桌面以调试模式重新打开后，AuthBaton 仍然连不上的问题。"),
