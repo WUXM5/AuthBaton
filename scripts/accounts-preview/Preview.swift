@@ -3701,7 +3701,9 @@ extension NSWindow {
         check.visible("已更新到 0.48.1", "记的版本更旧：开着的窗口弹出更新说明")
         // OCR reads 级 as 級 now and then.
         check.visible("从 0.37.3", "副标题写从哪版升级")
-        check.visible("自动接管当前账号", "列出这一版的条目")
+        // Vision can read 自 as 目. Check the exact title in the release notes and its distinctive text on screen.
+        check.expect(Changelog.notes.first?.items.first?.title == "Codex 自动接管当前账号"
+                     && Driver.visible("接管当前账号"), "列出这一版的条目")
         // OCR drops the 的 in 跳过的 now and then.
         check.visible("28 个版本（0.48.0、0.47.8", "中间的版本收成一行")
         check.expect(!Driver.visible("0.41.4 · 12月4日", wait: 0.3), "跳过的版本默认收着")
@@ -3814,8 +3816,9 @@ extension NSWindow {
     section(62, "侧栏左下角版本号（12-01 Gemini 稿）：淡灰写当前版本，点了打开全部更新记录，逐版写版本和日期；「关闭」关掉") {
         select(.accounts)
         // OCR reads the small v0 as VO.
-        check.visible(".48.0", "侧栏左下角写当前版本")
-        Driver.press(".48.0")
+        let versionSuffix = String(Changelog.notes[0].version.dropFirst())
+        check.visible(versionSuffix, "侧栏左下角写当前版本")
+        Driver.press(versionSuffix)
         check.visible("0.48.1 · 12月12日", "打开全部更新记录，每一版写版本和日期")
         check.visible("0.48.0 · 12月12日", "上一版也在")
         Driver.press("关闭", .exact)
