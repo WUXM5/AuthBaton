@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 const APP: &str = "/Applications/ChatGPT.app";
 pub const DESKTOP: &str = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT";
-const CLI: &str =
+pub(super) const CLI: &str =
     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
 const REPL: &str = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl";
 const STATE: &str = "desktop-server.json";

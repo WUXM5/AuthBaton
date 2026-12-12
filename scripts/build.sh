@@ -51,7 +51,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleShortVersionString</key><string>0.48.1</string>
-<key>CFBundleVersion</key><string>143</string>
+<key>CFBundleVersion</key><string>144</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleLocalizations</key><array><string>zh-Hans</string></array>

@@ -240,7 +240,7 @@ pub struct Runtime {
     // Keep a failed login visible. A manual retry or a completed external login can proceed at once.
     pub takeover_after: u64,
     pub bound: bool,
-    pub other_clients: fn(Option<u32>) -> bool,
+    pub other_clients: fn(Option<&desktop_host::Endpoint>) -> bool,
     pub relaunch: fn(&Path) -> Result<()>,
     pub turns_running: fn(&Path) -> Result<bool>,
     pub running: fn() -> Result<bool>,
@@ -332,12 +332,12 @@ impl Runtime {
         self.link.as_ref().map_or(cfg!(test), |link| link.live())
     }
     pub fn has_other_clients(&self) -> bool {
-        let server = self
+        let endpoint = self
             .link
             .as_ref()
             .filter(|l| l.live())
-            .map(|l| l.peer.endpoint.server);
-        (self.other_clients)(server)
+            .map(|l| &l.peer.endpoint);
+        (self.other_clients)(endpoint)
     }
     pub fn connect(&mut self, root: &Path) {
         if self.link.as_ref().is_some_and(|l| l.live()) {
@@ -685,9 +685,47 @@ pub fn turn_event(line: &str) -> Option<TurnEvent> {
     }
 }
 
-// Only the inspected desktop's descendants and its verified private server are ours.
+// The desktop may launch a remote execution helper from the same binary as
+// the CLI. Check only a direct child of the verified desktop, never a shell's
+// descendants. Keep arguments local to this check and out of logs and IPC.
+fn executor_command(command: &str) -> bool {
+    let mut args = command.split_whitespace();
+    if args.next() != Some(desktop_host::CLI) {
+        return false;
+    }
+    let mut last_setting = None;
+    while let Some(arg) = args.next() {
+        match arg {
+            "-c" => last_setting = args.next(),
+            "exec-server" if last_setting == Some(r#"forced_login_method="chatgpt""#) => {
+                return args.next() == Some("--concurrent-requests")
+                    && args
+                        .next()
+                        .is_some_and(|s| s.parse::<u32>().is_ok_and(|n| n > 0))
+                    && args.next() == Some("--remote")
+                    && args.next().is_some_and(|s| s.starts_with("https://"))
+                    && args.next() == Some("--environment-id")
+                    && args.next().is_some()
+                    && args.next().is_none();
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn desktop_executor(pid: u32, parent: u32, name: &str, desktop: u32) -> bool {
+    if parent != desktop || name != desktop_host::CLI || !desktop_host::executable(pid, name) {
+        return false;
+    }
+    std::process::Command::new("/bin/ps")
+        .args(["-ww", "-p", &pid.to_string(), "-o", "args="])
+        .output()
+        .is_ok_and(|o| o.status.success() && executor_command(&String::from_utf8_lossy(&o.stdout)))
+}
+
 // This process snapshot is deliberately not described as an OS-wide refresh lock.
-pub fn other_codex_clients(owned_server: Option<u32>) -> bool {
+pub fn other_codex_clients(owned: Option<&desktop_host::Endpoint>) -> bool {
     let Ok(output) = std::process::Command::new("/bin/ps")
         .args(["-axo", "pid=,ppid=,comm="])
         .output()
@@ -712,17 +750,12 @@ pub fn other_codex_clients(owned_server: Option<u32>) -> bool {
         .filter(|(_, _, name)| *name == desktop_host::DESKTOP)
         .map(|r| r.0)
         .collect();
-    rows.iter().any(|(pid, _, name)| {
-        if Some(*pid) == owned_server {
-            return false;
-        }
+    rows.iter().any(|(pid, parent, name)| {
         if !crate::credentials::official_client("codex", name) {
             return false;
         }
-        // A managed desktop no longer spawns its own backend. Any
-        // additional CLI, including one in a desktop terminal, is independent.
-        if owned_server.is_some() {
-            return true;
+        if let Some(ep) = owned {
+            return *pid != ep.server && !desktop_executor(*pid, *parent, name, ep.desktop);
         }
         let mut p = *pid;
         for _ in 0..64 {
@@ -744,6 +777,28 @@ pub fn other_codex_clients(owned_server: Option<u32>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_executor_is_distinct_from_independent_cli_commands() {
+        let cli = desktop_host::CLI;
+        let flags = r#"-c forced_login_method="chatgpt" exec-server --concurrent-requests 8 --remote https://example.invalid --environment-id test"#;
+        assert!(executor_command(&format!("{cli} {flags}")));
+        assert!(executor_command(&format!(
+            "{cli} -c sandbox_mode=read-only {flags}"
+        )));
+        for cmd in [
+            format!("{cli} app-server --listen stdio://"),
+            format!("{cli} exec {flags}"),
+            format!("{cli} exec-server --listen stdio://"),
+            format!("{cli} {flags} unexpected"),
+            format!("{cli} {}", flags.replace("exec-server", "app-server")),
+            format!("/usr/local/bin/codex {flags}"),
+        ] {
+            assert!(!executor_command(&cmd));
+        }
+        assert!(!desktop_executor(101, 123, cli, 456));
+        assert!(!desktop_executor(101, 456, "/usr/local/bin/codex", 456));
+    }
+
     #[test]
     fn only_the_official_desktop_process_is_reported() {
         assert_eq!(
