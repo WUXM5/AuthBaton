@@ -21,6 +21,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.48.1", month: 12, day: 12, items: [
+            .init(title: "Codex 自动接管当前账号",
+                  detail: "开启热切换后，桌面和本机默认登录的账号与工作区一致，且账号已添加到 AuthBaton，就不用再点「接管桌面」。"),
+            .init(title: "有任务时自动等待",
+                  detail: "桌面空闲后再接管，不会打断正在运行或等待你确认的任务。"),
+            .init(title: "保留你刚换上的账号",
+                  detail: "在 Codex 里换了账号后，AuthBaton 不会把你切回上次选中的账号。"),
+        ]),
         ReleaseNote(version: "0.48.0", month: 12, day: 12, items: [
             .init(title: "Codex 热切换无需调试模式",
                   detail: "桌面还没连上时，等任务结束后到 Codex 页点一次「重新打开桌面」。"),
