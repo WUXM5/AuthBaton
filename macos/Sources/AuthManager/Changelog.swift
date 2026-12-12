@@ -21,6 +21,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.48.3", month: 12, day: 12, items: [
+            .init(title: "Dock 里不再多出 CodexCLI",
+                  detail: "开启热切换后，Codex 服务在后台运行，Dock 里只显示桌面应用的图标。"),
+            .init(title: "退出桌面时一并关闭",
+                  detail: "后台服务随 Codex 桌面退出，不会添加登录项。"),
+            .init(title: "等任务结束再重开一次",
+                  detail: "升级后如果看到「需重新打开」，请在 Codex 页点「重新打开桌面」。"),
+        ]),
         ReleaseNote(version: "0.48.2", month: 12, day: 12, items: [
             .init(title: "Codex 控制其他应用时的权限提示",
                   detail: "开启热切换后，Codex 任务需要控制其他应用时，权限弹窗会显示 ChatGPT。"),
