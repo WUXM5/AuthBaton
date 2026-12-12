@@ -7,6 +7,32 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+// LaunchServices starts the bundled CLI in a separate application instance.
+// Its stdin is an empty file unique to this launch. Check the file actually
+// held by the process, including when deciding whether it is safe to stop it.
+bool am_desktop_instance(pid_t pid, uint32_t device, uint64_t inode) {
+    struct proc_bsdinfo info;
+    struct vnode_fdinfo fd;
+    if (pid <= 1 || proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != sizeof(info) ||
+        info.pbi_ppid != 1 || info.pbi_uid != geteuid()) return false;
+    if (proc_pidfdinfo(pid, STDIN_FILENO, PROC_PIDFDVNODEINFO, &fd, sizeof(fd)) != sizeof(fd))
+        return false;
+    return fd.pvi.vi_stat.vst_dev == device && fd.pvi.vi_stat.vst_ino == inode;
+}
+
+pid_t am_desktop_find_instance(const char *path, uint32_t device, uint64_t inode) {
+    pid_t pids[16], found = 0;
+    int bytes = proc_listpidspath(PROC_UID_ONLY, geteuid(), path, PROC_LISTPIDSPATH_EXCLUDE_EVTONLY,
+                                 pids, sizeof(pids));
+    if (bytes <= 0 || bytes >= (int)sizeof(pids)) return 0;
+    for (int i = 0; i < bytes / (int)sizeof(pids[0]); i++) {
+        if (!am_desktop_instance(pids[i], device, inode)) continue;
+        if (found) return 0;
+        found = pids[i];
+    }
+    return found;
+}
+
 static bool matches(pid_t pid, const char *path, pid_t server,
                     uint64_t expected, uint64_t remote) {
     struct proc_fdinfo fds[4096];

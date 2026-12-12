@@ -108,8 +108,93 @@ def endpoint() -> dict[str, Any]:
     return json.loads((ROOT / "desktop-server.json").read_text())
 
 
+def session_dir(session: dict[str, Any]) -> Path:
+    return Path("/private/tmp") / ("authbaton-" + session["nonce"])
+
+
 def state() -> dict[str, Any]:
     return directory("list")["desktop"]
+
+
+def check_automation_owner(session: dict[str, Any]) -> None:
+    """Exercise a real Apple Event through the private server in this clean VM."""
+    # The guest has only the standard library. Use a short-lived WebSocket
+    # client so no test command or permission check enters the production app.
+    with socket.socket(socket.AF_UNIX) as client, client.makefile("rb") as stream:
+        client.settimeout(12)
+        client.connect(str(session_dir(session) / "app.sock"))
+        key = base64.b64encode(os.urandom(16))
+        client.sendall(
+            b"GET /rpc HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
+            b"Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+            b"Sec-WebSocket-Key: " + key + b"\r\n\r\n"
+        )
+        assert b" 101 " in stream.readline()
+        while stream.readline() not in (b"", b"\r\n"):
+            pass
+
+        def send(message: dict[str, Any]) -> None:
+            payload = json.dumps(message).encode()
+            size = len(payload)
+            length = (
+                bytes([128 + size]) if size < 126 else b"\xfe" + size.to_bytes(2, "big")
+            )
+            mask = os.urandom(4)
+            masked = bytes(x ^ mask[i % 4] for i, x in enumerate(payload))
+            client.sendall(b"\x81" + length + mask + masked)
+
+        def call(seq: int, method: str, **params: Any) -> None:
+            send({"id": seq, "method": method, "params": params})
+            while True:
+                opcode, size = stream.read(2)
+                assert opcode == 0x81 and size < 128
+                if size >= 126:
+                    size = int.from_bytes(stream.read(2 if size == 126 else 8), "big")
+                reply = json.loads(stream.read(size))
+                if reply.get("id") == seq and "method" not in reply:
+                    assert "result" in reply, method
+                    return
+
+        call(1, "initialize", clientInfo={"name": "vm_check", "version": "1"})
+        send({"method": "initialized"})
+        # Leave the permission dialog unanswered. We test who prompted,
+        # regardless of whether the command times out or returns a result.
+        call(
+            2,
+            "command/exec",
+            command=[
+                "/usr/bin/osascript",
+                "-e",
+                'tell application "Finder" to count windows',
+            ],
+            cwd=str(HOME),
+            timeoutMs=3500,
+            sandboxPolicy={"type": "dangerFullAccess"},
+        )
+    lines = subprocess.check_output(
+        [
+            "sudo",
+            "-n",
+            "/usr/bin/log",
+            "show",
+            "--style",
+            "compact",
+            "--info",
+            "--last",
+            "20s",
+            "--predicate",
+            'process == "tccd" AND eventMessage CONTAINS "AttributionChain"',
+        ],
+        text=True,
+    ).splitlines()
+    owner = "responsible={TCCDProcess: identifier=codex, pid=%d," % session["server"]
+    assert any(
+        owner in line
+        and "identifier=com.apple.osascript," in line
+        and "identifier=com.apple.finder," in line
+        for line in lines
+    ), "macOS did not attribute the Finder Apple Event to this Codex server"
+    print("PASS macOS attributes Apple Events to the bundled Codex server")
 
 
 # CoreGraphics window numbers in the disposable guest. No image or title is read.
@@ -207,7 +292,7 @@ def managed_test() -> None:
     wait_for(lambda: state()["connected"], 60)
     print(f"PASS cold start in {time.monotonic() - start:.2f}s")
     session = endpoint()
-    addr = Path("/private/tmp") / ("authbaton-" + session["nonce"]) / "app.sock"
+    addr = session_dir(session) / "app.sock"
     assert (ROOT / "desktop-server.json").stat().st_mode & 0o777 == 0o600
     assert set(session) == {
         "desktop",
@@ -230,6 +315,19 @@ def managed_test() -> None:
     print("PASS no debugging flag or CDP listener")
     assert addr.is_socket() and addr.stat().st_mode & 0o777 == 0o600
     assert addr.parent.stat().st_mode & 0o777 == 0o700
+    server = str(session["server"])
+    parent = subprocess.check_output(
+        ["/bin/ps", "-p", server, "-o", "ppid="], text=True
+    )
+    assert int(parent) == 1 and session["supervisor"] != 1
+    marker = addr.with_name("server.stdin")
+    assert marker.is_file() and marker.stat().st_size == 0
+    assert marker.stat().st_mode & 0o777 == 0o600
+    stdin = subprocess.check_output(
+        ["/usr/sbin/lsof", "-nP", "-a", "-p", server, "-d", "0", "-Fn"], text=True
+    )
+    assert f"n{marker}" in stdin.splitlines(), stdin
+    print("PASS independent application launch and private stdin identity")
     p = subprocess.run(
         [
             "/usr/sbin/lsof",
@@ -370,6 +468,7 @@ def reopen_after_backend_exit(
     )
     os.kill(session["server"], signal.SIGTERM)
     wait_for(lambda: idle() and state().get("issue") == "reopen")
+    wait_for(lambda: not session_dir(session).exists())
     assert not state()["managed"] and state()["selected"] == selected
     if change_login:
         # Switch outside AuthBaton. The recorded selection and saved B are now both stale.
@@ -474,12 +573,21 @@ def main() -> None:
             wait_for(lambda: state().get("issue") == "reopen")
             assert not state()["managed"] and not state()["connected"]
             print("PASS stale socket identity refused")
-            descriptor.write_text(json.dumps(session))
+        descriptor.write_text(json.dumps(session))
+        marker = session_dir(session) / "server.stdin"
+        original = marker.rename(marker.with_suffix(".saved"))
+        marker.touch(mode=0o600)
+        with running():
+            wait_for(lambda: state().get("issue") == "reopen")
+            assert not state()["managed"] and not state()["connected"]
+            print("PASS replacement stdin refused even with the real socket and PIDs")
+            original.replace(marker)
             wait_for(lambda: active("a"))
             assert endpoint() == session
             print("PASS service restart preserves desktop and server")
             session = reopen_after_backend_exit(session)
             session = reopen_after_backend_exit(session, change_login=True)
+            check_automation_owner(session)
         log = (ROOT / "desktop-log.jsonl").read_text()
         assert all(json.loads(line)["op"] != "login_signed_out" for line in log.splitlines())
         for secret in [
@@ -498,11 +606,7 @@ def main() -> None:
             == "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
         )
         os.kill(session["desktop"], signal.SIGTERM)
-        wait_for(
-            lambda: (
-                not (Path("/private/tmp") / ("authbaton-" + session["nonce"])).exists()
-            )
-        )
+        wait_for(lambda: not session_dir(session).exists())
         assert (
             subprocess.run(
                 ["/bin/ps", "-p", str(session["server"])],
