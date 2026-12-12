@@ -1,5 +1,5 @@
-//! One app-server per desktop lifetime. LaunchServices gives the official
-//! CodexCLI.app its own macOS privacy identity, independent of AuthBaton.
+//! One app-server per desktop lifetime. A transient launchd job gives Codex
+//! its own macOS privacy identity without registering a second Dock app.
 use crate::desktop::open_desktop;
 use crate::platform::{self, Result};
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 
 const APP: &str = "/Applications/ChatGPT.app";
 pub const DESKTOP: &str = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT";
-const CLI_APP: &str = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app";
 pub(super) const CLI: &str =
     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
 const REPL: &str = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl";
@@ -25,7 +24,18 @@ const STATE: &str = "desktop-server.json";
 pub const MISSING: &str = "尚未连接专用服务，请等任务结束后重新打开 Codex 桌面";
 const FAILED: &str = "无法启动 Codex 专用桌面服务";
 const DIRECTORY: &str = "/private/tmp/authbaton-";
-const INPUT: &str = "server.stdin";
+const INPUT: &str = "launchd.stdin";
+const PLIST: &str = "server.plist";
+const HOST_ENV: &[&str] = &[
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TMPDIR",
+    "LANG",
+    "PATH",
+    "CODEX_HOME",
+];
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Endpoint {
@@ -134,33 +144,92 @@ pub fn installed() -> Result<&'static str> {
     Ok(APP)
 }
 
-fn server_command(home: &Path, codex: &Path, socket: &Path) -> Command {
-    // Directly spawning the executable attributes Apple Events from Codex
-    // tasks to AuthManager. Use the signed app bundle, not just its binary.
-    let mut cmd = Command::new("/usr/bin/open");
-    cmd.current_dir(home)
-        .args(["-n", "-g", "-j", "-a", CLI_APP, "--stdin"])
-        .arg(socket.with_file_name(INPUT))
-        .args([
-            "--args",
-            "-c",
-            "features.code_mode_host=true",
-            "app-server",
-            "--listen",
-        ])
-        .arg(format!("unix://{}", socket.display()))
-        .args([
-            "-c",
-            "plugins.codex-app-tools@openai-bundled.mcp_servers.codex_app.enabled=true",
-            "--plugin-mcp-launch-cwd",
-            "unified-computer-use@openai-bundled",
-            "cua_repl",
-        ])
-        .arg(codex);
-    for name in ["node_repl", "artifact_session"] {
-        cmd.args(["--mcp-launch-cwd", name, REPL]).arg(codex);
+fn server_job(
+    label: &str,
+    home: &Path,
+    codex: &Path,
+    socket: &Path,
+    proxy: Vec<(String, String)>,
+) -> Result<serde_json::Value> {
+    let mut env: std::collections::BTreeMap<_, _> = HOST_ENV
+        .iter()
+        .filter_map(|&key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
+        .collect();
+    env.extend(proxy);
+    let home = home.to_str().ok_or(FAILED)?;
+    let codex = codex.to_str().ok_or(FAILED)?;
+    // Opening the APPL bundle adds a Dock item even with open -gj. Spawning
+    // the binary as our own child attributes its Apple Events to AuthBaton.
+    Ok(serde_json::json!({
+        "Label": label,
+        "RunAtLoad": true,
+        "LaunchOnlyOnce": true,
+        "ProcessType": "Interactive",
+        "WorkingDirectory": home,
+        "StandardInPath": socket.with_file_name(INPUT),
+        "EnvironmentVariables": env,
+        "ProgramArguments": [
+            CLI, "-c", "features.code_mode_host=true", "app-server", "--listen",
+            format!("unix://{}", socket.display()),
+            "-c", "plugins.codex-app-tools@openai-bundled.mcp_servers.codex_app.enabled=true",
+            "--plugin-mcp-launch-cwd", "unified-computer-use@openai-bundled", "cua_repl", codex,
+            "--mcp-launch-cwd", "node_repl", REPL, codex,
+            "--mcp-launch-cwd", "artifact_session", REPL, codex
+        ]
+    }))
+}
+
+// Only the host that registered a fresh label owns it. Reconnecting to a
+// desktop never reconstructs a service target from desktop-server.json.
+struct Job(String);
+impl Job {
+    fn start(nonce: &str, home: &Path, codex: &Path, socket: &Path) -> Result<Self> {
+        let label = format!("io.github.wuxm5.authbaton.codex.{nonce}");
+        // SAFETY: geteuid has no preconditions.
+        let domain = format!("gui/{}", unsafe { libc::geteuid() });
+        let proxy = crate::network::environment("https://chatgpt.com/backend-api/")?;
+        let spec = server_job(&label, home, codex, socket, proxy)?;
+        let bytes = platform::pipe_command(
+            Path::new("/usr/bin/plutil"),
+            &["-convert", "binary1", "-o", "-", "-"],
+            &serde_json::to_vec(&spec).map_err(|_| FAILED)?,
+            Duration::from_secs(3),
+        )
+        .map_err(|_| FAILED)?;
+        let path = socket.with_file_name(PLIST);
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .and_then(|mut file| file.write_all(&bytes))
+            .map_err(|_| FAILED)?;
+        let mut bootstrap = Command::new("/bin/launchctl");
+        bootstrap.args(["bootstrap", &domain]).arg(&path);
+        let status = platform::pipe_status_of(bootstrap, &[], Duration::from_secs(10), None);
+        let _ = fs::remove_file(&path);
+        let target = format!("{domain}/{label}");
+        match status {
+            Ok((Some(0), _)) => Ok(Self(target)),
+            Ok((Some(_), _)) => Err(FAILED),
+            _ => {
+                // The registrar may have accepted the job before timing out.
+                drop(Self(target));
+                Err(FAILED)
+            }
+        }
     }
-    cmd
+}
+impl Drop for Job {
+    fn drop(&mut self) {
+        // LaunchOnlyOnce already unloads a server that exited on its own.
+        let _ = platform::pipe_command(
+            Path::new("/bin/launchctl"),
+            &["bootout", &self.0],
+            &[],
+            Duration::from_secs(5),
+        );
+    }
 }
 
 fn is_server(pid: u32, input: &fs::Metadata) -> bool {
@@ -172,14 +241,19 @@ fn is_server(pid: u32, input: &fs::Metadata) -> bool {
         && unsafe { am_desktop_instance(pid as i32, input.dev() as u32, input.ino()) }
 }
 
-// Only a fresh launch can construct this handle. Never signal a PID from the
-// persisted desktop-server.json or from a process-name search.
 struct Server {
     pid: u32,
     input: fs::Metadata,
+    _job: Job,
 }
 impl Server {
-    fn launch(home: &Path, codex: &Path, socket: &Path, deadline: Instant) -> Result<Self> {
+    fn launch(
+        nonce: &str,
+        home: &Path,
+        codex: &Path,
+        socket: &Path,
+        deadline: Instant,
+    ) -> Result<Self> {
         let path = socket.with_file_name(INPUT);
         let input = fs::OpenOptions::new()
             .write(true)
@@ -190,14 +264,7 @@ impl Server {
             .map_err(|_| FAILED)?;
         let path =
             std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| FAILED)?;
-        let mut command = server_command(home, codex, socket);
-        crate::network::configure(&mut command, "https://chatgpt.com/backend-api/")?;
-        if !matches!(
-            platform::pipe_status_of(command, &[], Duration::from_secs(10), None),
-            Ok((Some(0), _))
-        ) {
-            return Err(FAILED);
-        }
+        let job = Job::start(nonce, home, codex, socket)?;
         loop {
             // SAFETY: path is a live, NUL-terminated pathname for this launch.
             let pid =
@@ -206,6 +273,7 @@ impl Server {
                 return Ok(Self {
                     pid: pid as u32,
                     input,
+                    _job: job,
                 });
             }
             if Instant::now() >= deadline {
@@ -216,18 +284,6 @@ impl Server {
     }
     fn alive(&self) -> bool {
         is_server(self.pid, &self.input)
-    }
-}
-impl Drop for Server {
-    fn drop(&mut self) {
-        if self.alive() {
-            // SAFETY: the executable and this launch's open file were just verified.
-            unsafe { libc::kill(self.pid as i32, libc::SIGTERM) };
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while self.alive() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
     }
 }
 
@@ -241,16 +297,7 @@ pub fn start(root: &Path) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    for name in [
-        "HOME",
-        "USER",
-        "LOGNAME",
-        "SHELL",
-        "TMPDIR",
-        "LANG",
-        "PATH",
-        "CODEX_HOME",
-    ] {
+    for name in HOST_ENV {
         if let Some(value) = std::env::var_os(name) {
             host.env(name, value);
         }
@@ -321,7 +368,7 @@ pub fn supervise(home: &Path, codex: &Path) -> Result<()> {
     let socket = dir.join("app.sock");
     let run = (|| {
         let deadline = Instant::now() + Duration::from_secs(15);
-        let server = Server::launch(home, codex, &socket, deadline)?;
+        let server = Server::launch(&nonce, home, codex, &socket, deadline)?;
         while socket_meta(&socket).is_none() {
             if Instant::now() >= deadline || !server.alive() {
                 return Err(FAILED);
@@ -367,6 +414,7 @@ pub fn supervise(home: &Path, codex: &Path) -> Result<()> {
         Ok(())
     })();
     let _ = fs::remove_file(socket);
+    let _ = fs::remove_file(dir.join(PLIST));
     let _ = fs::remove_file(dir.join(INPUT));
     let _ = fs::remove_dir(&dir);
     run
@@ -377,30 +425,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn launch_uses_a_new_official_application_and_keeps_the_private_transport() {
+    fn launchd_runs_the_bundled_binary_once_on_the_private_transport() {
         let home = Path::new("/Users/test user");
         let codex = home.join(".codex");
         let socket = Path::new("/private/tmp/session/app.sock");
-        let command = server_command(home, &codex, socket);
-        assert_eq!(command.get_program(), "/usr/bin/open");
-        let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
+        let proxy = vec![("https_proxy".into(), "http://127.0.0.1:3128".into())];
+        let spec = server_job("test.session", home, &codex, socket, proxy).unwrap();
+        assert_eq!(spec["Label"], "test.session");
+        assert_eq!(spec["RunAtLoad"], true);
+        assert_eq!(spec["LaunchOnlyOnce"], true);
+        assert!(spec.get("KeepAlive").is_none());
+        assert_eq!(spec["WorkingDirectory"], "/Users/test user");
+        assert_eq!(spec["StandardInPath"], "/private/tmp/session/launchd.stdin");
         assert_eq!(
-            &args[..8],
-            [
-                "-n",
-                "-g",
-                "-j",
-                "-a",
-                CLI_APP,
-                "--stdin",
-                "/private/tmp/session/server.stdin",
-                "--args"
-            ]
+            spec["EnvironmentVariables"]["https_proxy"],
+            "http://127.0.0.1:3128"
         );
-        assert_eq!(
-            Path::new(CLI_APP).join("Contents/MacOS/codex"),
-            Path::new(CLI)
-        );
+        let args: Vec<_> = spec["ProgramArguments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect();
+        assert_eq!(args[0], CLI);
         assert!(args.windows(3).any(|w| w
             == [
                 "app-server",

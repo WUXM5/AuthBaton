@@ -7,9 +7,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-// LaunchServices starts the bundled CLI in a separate application instance.
-// Its stdin is an empty file unique to this launch. Check the file actually
-// held by the process, including when deciding whether it is safe to stop it.
+// launchd connects the bundled CLI's stdin to an empty per-launch file.
+// Verify the live descriptor before accepting the server or reconnecting.
 bool am_desktop_instance(pid_t pid, uint32_t device, uint64_t inode) {
     struct proc_bsdinfo info;
     struct vnode_fdinfo fd;

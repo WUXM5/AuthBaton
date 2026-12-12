@@ -112,6 +112,33 @@ def session_dir(session: dict[str, Any]) -> Path:
     return Path("/private/tmp") / ("authbaton-" + session["nonce"])
 
 
+def job_loaded(session: dict[str, Any]) -> bool:
+    target = f"gui/{os.geteuid()}/io.github.wuxm5.authbaton.codex.{session['nonce']}"
+    result = subprocess.run(
+        ["/bin/launchctl", "print", target],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return result.returncode == 0
+
+
+def check_background_server(session: dict[str, Any]) -> None:
+    # A windowless process can still be a regular Dock application. Check
+    # LaunchServices while this instance is new, alongside the real desktop.
+    apps = subprocess.check_output(["/usr/bin/lsappinfo", "list"], text=True)
+    foreground = {
+        int(line.split()[2])
+        for line in apps.splitlines()
+        if line.strip().startswith("pid = ") and 'type="Foreground"' in line
+    }
+    assert session["desktop"] in foreground
+    assert session["server"] not in foreground, "CodexCLI appears in the Dock"
+    assert job_loaded(session)
+    assert not (session_dir(session) / "server.plist").exists()
+    print("PASS only the desktop registers as a foreground app")
+
+
 def state() -> dict[str, Any]:
     return directory("list")["desktop"]
 
@@ -292,6 +319,7 @@ def managed_test() -> None:
     wait_for(lambda: state()["connected"], 60)
     print(f"PASS cold start in {time.monotonic() - start:.2f}s")
     session = endpoint()
+    check_background_server(session)
     addr = session_dir(session) / "app.sock"
     assert (ROOT / "desktop-server.json").stat().st_mode & 0o777 == 0o600
     assert set(session) == {
@@ -320,14 +348,14 @@ def managed_test() -> None:
         ["/bin/ps", "-p", server, "-o", "ppid="], text=True
     )
     assert int(parent) == 1 and session["supervisor"] != 1
-    marker = addr.with_name("server.stdin")
+    marker = addr.with_name("launchd.stdin")
     assert marker.is_file() and marker.stat().st_size == 0
     assert marker.stat().st_mode & 0o777 == 0o600
     stdin = subprocess.check_output(
         ["/usr/sbin/lsof", "-nP", "-a", "-p", server, "-d", "0", "-Fn"], text=True
     )
     assert f"n{marker}" in stdin.splitlines(), stdin
-    print("PASS independent application launch and private stdin identity")
+    print("PASS private stdin identity of the launchd job")
     p = subprocess.run(
         [
             "/usr/sbin/lsof",
@@ -469,6 +497,7 @@ def reopen_after_backend_exit(
     os.kill(session["server"], signal.SIGTERM)
     wait_for(lambda: idle() and state().get("issue") == "reopen")
     wait_for(lambda: not session_dir(session).exists())
+    assert not job_loaded(session)
     assert not state()["managed"] and state()["selected"] == selected
     if change_login:
         # Switch outside AuthBaton. The recorded selection and saved B are now both stale.
@@ -478,6 +507,7 @@ def reopen_after_backend_exit(
     directory("desktop_launch")
     wait_for(lambda: active("b" if change_login else "a"), 60)
     fresh = endpoint()
+    check_background_server(fresh)
     assert all(fresh[k] != session[k] for k in ("desktop", "server", "nonce"))
     if change_login:
         assert state()["selected"] != selected
@@ -574,7 +604,7 @@ def main() -> None:
             assert not state()["managed"] and not state()["connected"]
             print("PASS stale socket identity refused")
         descriptor.write_text(json.dumps(session))
-        marker = session_dir(session) / "server.stdin"
+        marker = session_dir(session) / "launchd.stdin"
         original = marker.rename(marker.with_suffix(".saved"))
         marker.touch(mode=0o600)
         with running():
@@ -607,6 +637,7 @@ def main() -> None:
         )
         os.kill(session["desktop"], signal.SIGTERM)
         wait_for(lambda: not session_dir(session).exists())
+        assert not job_loaded(session)
         assert (
             subprocess.run(
                 ["/bin/ps", "-p", str(session["server"])],
@@ -615,7 +646,7 @@ def main() -> None:
             ).returncode
             != 0
         )
-        print("PASS desktop shutdown releases backend and socket")
+        print("PASS desktop shutdown releases backend, job and socket")
 
 
 if __name__ == "__main__":

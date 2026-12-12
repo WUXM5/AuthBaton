@@ -17,7 +17,7 @@ const PROXY_KEYS: [&str; 6] = [
 
 /// `url` is where the request goes (for an official CLI, its sign-in or main host): a proxy
 /// auto-configuration script, and bypass entries curl cannot take, decide per URL.
-fn environment(url: &str) -> Result<Vec<(String, String)>> {
+pub(crate) fn environment(url: &str) -> Result<Vec<(String, String)>> {
     resolve(
         |key| std::env::var_os(key).map(|v| v.to_string_lossy().into_owned()),
         || {
