@@ -433,7 +433,7 @@ enum Fixture {
             "merged": [["provider": "claude", "email": "g***@team.dev"]], "job": NSNull(),
         ]]]
         pairCloud(&data)
-        data["desktop"] = ["enabled": true, "connected": true, "managed": true, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
+        data["desktop"] = ["enabled": true, "connected": true, "managed": true, "auto_takeover": false, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
     }
 
     static func claudeDesktop(_ now: Double) -> [String: Any] {
@@ -652,7 +652,7 @@ enum Fixture {
                                 "message": "已用 1 张重置卡，将重新查询用量和剩余张数", "unresolved": false, "started_at": now - 5 * 86400]
         var data: [String: Any] = [
             "accounts": accounts, "busy": false, "checks_blocked": false, "recovery_needed": false, "maintenance_running": true, "notice": NSNull(),
-            "desktop": ["enabled": true, "connected": false, "managed": false, "busy": false, "issue": "closed", "message": "Codex 桌面未打开，请从这里打开桌面"],
+            "desktop": ["enabled": true, "connected": false, "managed": false, "auto_takeover": false, "busy": false, "issue": "closed", "message": "Codex 桌面未打开，请从这里打开桌面"],
             "cloud": ["mode": "local", "endpoint": "", "label": "我的 Mac", "paired": false, "accounts": [], "devices": [], "selected": [:], "busy": false, "transfers": []],
             "strategy": ["config": ["enabled": ["codex": true, "claude": true], "accounts": [
                 ["id": "synthetic-orbit", "order": "switch_first", "participate": true, "below": 3],
@@ -681,14 +681,17 @@ enum Fixture {
         case "netwaiting": data["network"] = network(now, "waiting")
         case "netwrong": data["network"] = network(now, "wrong")
         case "desktopMismatch":
-            data["desktop"] = ["enabled": true, "connected": true, "managed": false, "busy": false,
-                               "selected": "synthetic-nova", "message": "桌面身份与已选账号不同，已暂停自动接管"]
+            data["desktop"] = ["enabled": true, "connected": true, "managed": false, "auto_takeover": false, "busy": false,
+                               "selected": "synthetic-nova", "message": "桌面账号与默认登录不一致，已暂停自动接管。"]
+        case "desktopWaiting":
+            data["desktop"] = ["enabled": true, "connected": true, "managed": false, "auto_takeover": true, "busy": false,
+                               "selected": "synthetic-nova", "message": "桌面任务结束后，AuthBaton 会自动接管当前账号。"]
         case "reopen":
-            data["desktop"] = ["enabled": true, "connected": false, "managed": false, "busy": false,
+            data["desktop"] = ["enabled": true, "connected": false, "managed": false, "auto_takeover": false, "busy": false,
                                "issue": "reopen", "message": "未连接专用桌面服务，请在任务结束后重新打开桌面"]
         case "incompatible", "rpcfailed":
             let incompatible = scenario == "incompatible"
-            data["desktop"] = ["enabled": true, "connected": false, "managed": false, "busy": false,
+            data["desktop"] = ["enabled": true, "connected": false, "managed": false, "auto_takeover": false, "busy": false,
                                "issue": incompatible ? "incompatible" : "service",
                                "message": incompatible ? "当前 Codex 桌面服务接口不兼容，请更新 AuthBaton"
                                    : "Codex 桌面服务返回了错误，请查看桌面登录状态"]
@@ -713,27 +716,27 @@ enum Fixture {
                                       "headline": "这台 Mac 上没找到 Claude 桌面", "sessions": 0, "pending": 0, "restart_needed": false, "code_relogin": false,
                                       "accounts": [], "snapshots": [], "symlinks": 0]
         case "connected":
-            data["desktop"] = ["enabled": true, "connected": true, "managed": true, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
+            data["desktop"] = ["enabled": true, "connected": true, "managed": true, "auto_takeover": false, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
         case "connectedbusy":
             // A scheduled check is running; the service holds a desktop switch until it finishes.
-            data["desktop"] = ["enabled": true, "connected": true, "managed": true, "busy": true, "message": "已连接主窗口", "selected": "synthetic-orbit"]
+            data["desktop"] = ["enabled": true, "connected": true, "managed": true, "auto_takeover": false, "busy": true, "message": "已连接主窗口", "selected": "synthetic-orbit"]
             data["busy"] = true
         case "plainbusy":
-            data["desktop"] = ["enabled": false, "connected": false, "managed": false, "busy": false, "message": ""]
+            data["desktop"] = ["enabled": false, "connected": false, "managed": false, "auto_takeover": false, "busy": false, "message": ""]
             data["strategy"] = NSNull()
             data["busy"] = true
         case "unmanaged":
-            data["desktop"] = ["enabled": true, "connected": true, "managed": false, "busy": false, "message": "桌面连接就绪；选择账号后将更新全局默认"]
+            data["desktop"] = ["enabled": true, "connected": true, "managed": false, "auto_takeover": false, "busy": false, "message": "桌面账号还没添加到 AuthBaton，无法自动接管。"]
         case "plain":
-            data["desktop"] = ["enabled": false, "connected": false, "managed": false, "busy": false, "message": ""]
+            data["desktop"] = ["enabled": false, "connected": false, "managed": false, "auto_takeover": false, "busy": false, "message": ""]
             data["strategy"] = NSNull()
         case "hotoff":
             // Hot switch turned off by the user; the strategy stays on and can only reset Codex.
-            data["desktop"] = ["enabled": false, "connected": false, "managed": false, "busy": false, "message": ""]
+            data["desktop"] = ["enabled": false, "connected": false, "managed": false, "auto_takeover": false, "busy": false, "message": ""]
         case "off", "offconnected":
             // Rules saved, strategy switched off; offconnected has Codex 桌面 connected, so no band speaks first.
             if scenario == "offconnected" {
-                data["desktop"] = ["enabled": true, "connected": true, "managed": true, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
+                data["desktop"] = ["enabled": true, "connected": true, "managed": true, "auto_takeover": false, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
             }
             config(&data) { $0["enabled"] = ["codex": false, "claude": false] }
         case "switchonly":
@@ -798,7 +801,7 @@ enum Fixture {
             // Just after the first Codex account, the desktop already connected (a lost one's band would take the strip's place).
             let list = data["accounts"] as! [[String: Any]]
             data["accounts"] = list.filter { $0["provider"] as? String != "codex" || $0["id"] as? String == "synthetic-orbit" }
-            data["desktop"] = ["enabled": true, "connected": true, "managed": true, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
+            data["desktop"] = ["enabled": true, "connected": true, "managed": true, "auto_takeover": false, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
         case "offempty":
             // A new install: no accounts yet and the strategy never turned on.
             data["accounts"] = []
@@ -909,7 +912,7 @@ enum Fixture {
             order(&data, name, now: now)
         case "codexorder", "codexorderoff":
             // The Codex queue in auto order, waiting for Codex's tasks to end to switch back to nova; or auto order off.
-            data["desktop"] = ["enabled": true, "connected": true, "managed": true, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
+            data["desktop"] = ["enabled": true, "connected": true, "managed": true, "auto_takeover": false, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
             codexOrder(&data, on: scenario == "codexorder", now: now)
         case "claudeboth":
             // Claude 备用 also has nova's desktop login: its 换上 can move Claude Code, Claude 桌面 or both.
@@ -1035,7 +1038,7 @@ enum Fixture {
     static func cloudScenario(_ data: inout [String: Any], _ name: String) {
         pairCloud(&data)
         // Codex 桌面 connected, so no connection band stands between the header and the cards.
-        data["desktop"] = ["enabled": true, "connected": true, "managed": true, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
+        data["desktop"] = ["enabled": true, "connected": true, "managed": true, "auto_takeover": false, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
         let here: [String: Any] = ["label": "测试 MacBook Pro", "at": now - 30, "this": true]
         let lab: [String: Any] = ["label": "lab Mac mini", "at": now - 180, "this": false]
         // The service still marks a row the centre keeps with the old mode's state; the UI goes by its cloud.
@@ -1832,7 +1835,7 @@ extension NSWindow {
     section(7, "Codex 桌面并进 Codex 页：页头胶囊写连接状态，连接详情里重开和热切换；没接管时页面上方写明并给出接管") {
         Fixture.load("unmanaged", into: state)
         select(.codex)
-        check.visible("接管后才能热切换", "已连接但没接管时页面上方写明")
+        check.visible("无法自动接管", "首次连接也显示服务返回的未接管理由")
         check.expect(Driver.visible("未接管") && Driver.visible("接管桌面"), "页头胶囊写「未接管」，横幅给「接管桌面」")
         check.expect(Driver.near("orbit", "接管") == nil, "在用的卡片不再重复「接管」")
         Driver.press("连接详情")
@@ -1840,10 +1843,20 @@ extension NSWindow {
         if let sheet = main.attachedSheet { Driver.escape(sheet) }
         Driver.settle(0.5)
         select(.accounts)
-        check.expect(Driver.visible("交给 AuthBaton") && !Driver.hits("接管", .exact).isEmpty, "账号页在用的卡片说明并给出「接管」")
+        check.expect(Driver.visible("无法自动接管") && !Driver.hits("接管", .exact).isEmpty, "账号页在用的卡片说明并给出「接管」")
+        Fixture.load("desktopWaiting", into: state)
+        check.expect(Driver.hits("接管", .exact).isEmpty, "等任务结束时，账号页不催促接管")
+        select(.codex)
+        check.visible("等待自动接管", "桌面有任务时页头说明正在等待")
+        check.expect(!Driver.visible("接管桌面", wait: 0.3), "自动接管不再要求手动确认")
+        Driver.press("等待自动接管", .suffix)
+        check.visible("已连接 · 等待自动接管", "详情显示自动接管状态")
+        check.expect(!Driver.visible("接管桌面", wait: 0.3), "等待期间连接详情也不提示接管")
+        if let sheet = main.attachedSheet { Driver.escape(sheet) }
+        Driver.settle(0.5)
         Fixture.load("connected", into: state)
         select(.codex)
-        check.expect(!Driver.visible("还在用自己的登录", wait: 0.3) && !Driver.visible("Codex 桌面没连上", wait: 0.3), "连上并接管后页面上没有横幅")
+        check.expect(!Driver.visible("接管桌面", wait: 0.3) && !Driver.visible("Codex 桌面没连上", wait: 0.3), "连上并接管后页面上没有横幅")
         // The capsule's monitor glyph reads as a character in front of its label.
         Driver.press("热切换", .suffix)
         check.visible("已连接 · 已接管", "连接详情写明「已连接 · 已接管」")

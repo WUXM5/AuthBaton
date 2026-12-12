@@ -68,7 +68,6 @@ struct CodexConnectSheet: View {
                 }
             }
             Text(wiring.plain ? "热切换关着：换号前要先退出 Codex 桌面。打开下面的热切换后再连接。"
-                 : wiring.ownLogin && desktop.selected == nil ? "接管后，桌面的登录由 AuthBaton 维护。"
                  : !desktop.managed && !desktop.message.isEmpty ? desktop.message
                  : "连上后，换号不用退出桌面；自动换号也靠它暂停和接续会话。")
                 .font(.system(size: 11)).foregroundStyle(Palette.ink2).multilineTextAlignment(.center)
@@ -108,6 +107,7 @@ struct CodexConnectSheet: View {
     private func chip(_ wiring: DesktopWiring) -> some View {
         let text = wiring.plain ? "热切换关着"
             : wiring.lost ? wiring.short
+            : wiring.desktop.autoTakeover ? "已连接 · 等待自动接管"
             : wiring.desktop.managed ? "已连接 · 已接管" : "已连接 · 未接管"
         return Text(text)
             .font(.system(size: 11, weight: wiring.plain ? .regular : .semibold))
@@ -125,7 +125,7 @@ struct CodexConnectSheet: View {
             HStack(alignment: .top, spacing: 14) {
                 step("01", "退出 Codex 桌面", "只在没有任务运行时退出，不会替你强停任务。")
                 step("02", "启动专用服务", "让桌面和 AuthBaton 连接同一个本机服务。")
-                step("03", "连上后自动核对账号", "首次连接时，核对当前账号后点「接管桌面」。")
+                step("03", "自动接管当前账号", "账号已添加且与默认登录一致时，桌面空闲后会自动接管。")
             }
         }
     }

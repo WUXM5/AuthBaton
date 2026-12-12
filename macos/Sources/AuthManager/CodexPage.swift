@@ -240,11 +240,8 @@ struct CodexPage: View {
                         .disabled(service.accountBusy || directory.busy || directory.recoveryNeeded || desktop.busy)
                     }
                 }
-            } else if let current, !desktop.managed {
-                let message = desktop.selected == nil
-                    ? "Codex 桌面已连上，但还在用自己的登录。接管后才能热切换。"
-                    : desktop.message
-                Banner(glyph: .desktop, text: message) {
+            } else if let current, !desktop.managed && !desktop.autoTakeover {
+                Banner(glyph: .desktop, text: desktop.message) {
                     Button("连接详情") { sheet = .desktopConnection }.buttonStyle(.pill(.link))
                     Button("接管桌面") { sheet = .switchTo(current.id) }
                         .buttonStyle(.pill(.primary, height: 22))
@@ -258,12 +255,12 @@ struct CodexPage: View {
 // The desktop connection boiled down for the header capsule, the sidebar and the connection sheet.
 struct DesktopWiring {
     let desktop: DesktopConnection
-    // Hot switch on and the desktop answers, but it still uses its own login.
+    // Only ask for a decision when the service is not already handling this login.
     let ownLogin: Bool
 
     init(_ desktop: DesktopConnection, current: ManagedAccount?) {
         self.desktop = desktop
-        ownLogin = desktop.enabled && desktop.connected && !desktop.managed && current != nil
+        ownLogin = desktop.enabled && desktop.connected && !desktop.managed && !desktop.autoTakeover && current != nil
     }
 
     var plain: Bool { !desktop.enabled }
@@ -272,6 +269,7 @@ struct DesktopWiring {
     var dot: Color? { plain ? nil : attention ? Palette.attentionDot : Palette.brand }
     var short: String {
         if plain { return "普通切换" }
+        if desktop.autoTakeover { return "等待自动接管" }
         if !lost { return desktop.managed ? "热切换" : ownLogin ? "未接管" : "已连接" }
         switch desktop.issue {
         case "incompatible": return "接口不兼容"

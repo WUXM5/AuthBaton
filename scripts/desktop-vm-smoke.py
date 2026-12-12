@@ -164,6 +164,9 @@ def write_login(name: str, generation: int, path: Path) -> None:
     access = synthetic(name, generation)
     value = {
         "auth_mode": "chatgpt",
+        # Without this timestamp the bundled app-server reports signed out,
+        # even though "codex login status" accepts the same synthetic file.
+        "last_refresh": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "tokens": {
             "access_token": access,
             "id_token": access,
@@ -194,6 +197,9 @@ def active(name: str) -> bool:
 
 
 def managed_test() -> None:
+    # Start with a real native login that AuthBaton has not been asked to manage yet.
+    a = CODEX / "auth.json"
+    write_login("a", 1, a)
     directory("desktop", enabled=True)
     wait_for(lambda: idle() and state().get("issue") == "closed")
     start = time.monotonic()
@@ -250,25 +256,23 @@ def managed_test() -> None:
     ]:
         assert arg in args
     print("PASS private listener, no backend TCP port, desktop tool arguments")
+    wait_for(lambda: "还没添加到 AuthBaton" in state()["message"])
     assert not state()["managed"]
     wait_for(lambda: bool(windows()))
     assert not state().get("selected")
     print("PASS dedicated backend and identity check")
     wait_for(idle)
-    a = CODEX / "auth.json"
     b = ROOT / "guest-b.json"
     write_login("b", 1, b)
     directory("import_file", path=str(b), label="b")
     wait_for(idle)
-    write_login("a", 1, a)
+    assert not state()["managed"] and not state().get("selected")
     directory("import", provider="codex", label="a")
     ids = {row["label"]: row["id"] for row in directory("list")["accounts"]}
     print("PASS synthetic imports", len(ids))
-    wait_for(idle)
-    if not active("a"):
-        directory("activate", id=ids["a"], confirm=True)
     wait_for(lambda: active("a"), 40)
-    print("PASS native account A adopted")
+    assert endpoint() == session
+    print("PASS first native login taken over automatically only after registration")
     wait_for(idle)
     wait_for(lambda: bool(windows()))
     before = windows()
@@ -353,7 +357,9 @@ def check_standalone(account_id: str) -> None:
     print("PASS independent CLI still blocks switching")
 
 
-def reopen_after_backend_exit(session: dict[str, Any]) -> dict[str, Any]:
+def reopen_after_backend_exit(
+    session: dict[str, Any], *, change_login: bool = False
+) -> dict[str, Any]:
     selected = state()["selected"]
     binary = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
     assert (
@@ -365,12 +371,23 @@ def reopen_after_backend_exit(session: dict[str, Any]) -> dict[str, Any]:
     os.kill(session["server"], signal.SIGTERM)
     wait_for(lambda: idle() and state().get("issue") == "reopen")
     assert not state()["managed"] and state()["selected"] == selected
+    if change_login:
+        # Switch outside AuthBaton. The recorded selection and saved B are now both stale.
+        auth = CODEX / "auth.json"
+        write_login("b", 3, auth)
+        latest = json.loads(auth.read_text())["tokens"]
     directory("desktop_launch")
-    wait_for(lambda: active("a"), 60)
+    wait_for(lambda: active("b" if change_login else "a"), 60)
     fresh = endpoint()
     assert all(fresh[k] != session[k] for k in ("desktop", "server", "nonce"))
-    assert state()["selected"] == selected
-    print("PASS backend loss revokes takeover; deliberate reopen restores selection")
+    if change_login:
+        assert state()["selected"] != selected
+        assert json.loads(auth.read_text())["tokens"] == latest
+        assert ("b3", 200) in WorkspaceAPI.history
+        print("PASS new native B overrides historical A without a manual switch")
+    else:
+        assert state()["selected"] == selected
+        print("PASS backend loss revokes takeover; deliberate reopen restores selection")
     return fresh
 
 
@@ -462,7 +479,9 @@ def main() -> None:
             assert endpoint() == session
             print("PASS service restart preserves desktop and server")
             session = reopen_after_backend_exit(session)
+            session = reopen_after_backend_exit(session, change_login=True)
         log = (ROOT / "desktop-log.jsonl").read_text()
+        assert all(json.loads(line)["op"] != "login_signed_out" for line in log.splitlines())
         for secret in [
             "SYNTHETIC-",
             "synthetic.",

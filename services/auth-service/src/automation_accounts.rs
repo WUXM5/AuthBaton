@@ -888,7 +888,7 @@ impl Accounts {
             self.db.automation.run.as_mut().unwrap().earlier_latch = earlier;
             self.save()?;
             self.automation.switch_until = None;
-            self.commit_desktop(&target, value)?;
+            self.commit_desktop(&target, value, crate::desktop::LoginIntent::Switch)?;
         } else {
             self.save()?;
         }

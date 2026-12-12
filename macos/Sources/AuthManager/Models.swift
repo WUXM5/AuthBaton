@@ -462,6 +462,7 @@ struct DesktopConnection: Decodable, Equatable, Sendable {
     let connected: Bool
     // Connected means that the desktop answered the identity probe, including signed out.
     let managed: Bool
+    let autoTakeover: Bool
     let busy: Bool
     let message: String
     let issue: String?

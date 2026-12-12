@@ -498,8 +498,8 @@ struct AccountStrips: View {
                     IssueStrip(glyph: .desktop, text: connection.failureText(resets: resets)) {
                         Button("去连接") { AppNavigation.shared.showDesktopConnection() }.buttonStyle(.pill(.link))
                     }
-                } else if connection.selected != account.id {
-                    IssueStrip(glyph: .desktop, text: "Codex 桌面还在用自己的登录；交给 AuthBaton 后才能热切换。") {
+                } else if !connection.managed && !connection.autoTakeover {
+                    IssueStrip(glyph: .desktop, text: connection.message) {
                         Button("接管") { open(.switchTo(account.id)) }.buttonStyle(.pill(.primary, height: 22))
                             .disabled(service.accountBusy || directory.switchDisabled(for: account))
                     }

@@ -190,12 +190,23 @@ pub fn declined_for_tasks(value: &Value) -> bool {
         Some("tasks_active" | "tasks_waiting")
     )
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LoginIntent {
+    Switch,
+    // Follow a verified native login. Never authorize a change of account or a sign-in.
+    TakeOver,
+}
 pub enum Completion {
     Observe(Result<Value>),
-    Preflight { id: String, result: Result<Value> },
+    Preflight {
+        id: String,
+        intent: LoginIntent,
+        result: Result<Value>,
+    },
     // `renewed`: the lease the cloud renewed because OpenAI refused the one the switch began with.
     Activate {
         id: String,
+        intent: LoginIntent,
         result: Result<Value>,
         renewed: Option<crate::cloud::Patch>,
     },
@@ -225,6 +236,9 @@ pub struct Runtime {
     pub link: Option<desktop_link::Connection>,
     pub applying: Option<(String, Target)>,
     pub action: Option<Value>,
+    pub auto_takeover: bool,
+    // Keep a failed login visible. A manual retry or a completed external login can proceed at once.
+    pub takeover_after: u64,
     pub bound: bool,
     pub other_clients: fn(Option<u32>) -> bool,
     pub relaunch: fn(&Path) -> Result<()>,
@@ -264,6 +278,8 @@ impl Default for Runtime {
     fn default() -> Self {
         Self {
             action: None,
+            auto_takeover: false,
+            takeover_after: 0,
             link: None,
             applying: None,
             bound: false,

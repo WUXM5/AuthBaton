@@ -398,7 +398,9 @@ extension AccountDirectory {
     }
 
     func canSwitch(to account: ManagedAccount) -> Bool {
-        !account.native || (account.provider == "codex" && desktop?.enabled == true && desktop?.selected != account.id)
+        guard account.native else { return true }
+        guard account.provider == "codex", let desktop, desktop.enabled else { return false }
+        return !desktop.autoTakeover && desktop.selected != account.id
     }
 
     // This Mac, as the authentication centre knows it.

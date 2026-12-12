@@ -338,6 +338,9 @@ impl Session {
             return Ok(json!({"ok":false,"code":"tasks_active","tasks":busy}));
         }
         let before = self.status()?;
+        if p["currentOnly"] == true && before["owner"] != owner {
+            return Err("identity_changed");
+        }
         if !before["owner"].is_null()
             && before["owner"] != p["previousOwner"]
             && before["owner"] != owner

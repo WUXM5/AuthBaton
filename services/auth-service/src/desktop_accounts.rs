@@ -1,5 +1,9 @@
 use super::*;
-use crate::desktop::{self, Completion, ConnectionIssue, Refresh};
+use crate::desktop::{self, Completion, ConnectionIssue, LoginIntent, Refresh};
+
+const DEFAULT_MISMATCH: &str = "桌面账号与默认登录不一致，已暂停自动接管。";
+const LOGIN_CHANGED: &str = "桌面登录有变化，已停止本次自动接管。";
+const UNKNOWN_LOGIN: &str = "桌面账号还没添加到 AuthBaton，无法自动接管。";
 
 impl Accounts {
     pub fn configure_desktop(&mut self, enabled: Option<bool>) -> Result<()> {
@@ -94,7 +98,10 @@ impl Accounts {
     }
     pub(super) fn desktop_snapshot(&self) -> Value {
         let mut value = self.desktop.snapshot(&self.db.desktop);
-        value["managed"] = json!(self.desktop_managed());
+        let managed = self.desktop_managed();
+        value["managed"] = json!(managed);
+        value["auto_takeover"] =
+            json!(self.desktop.connected && !managed && self.desktop.auto_takeover);
         value
     }
     // A short local record of what AuthManager asked of the desktop and why, so a reload or a
@@ -152,6 +159,7 @@ impl Accounts {
     }
     pub(super) fn activate_desktop(&mut self, id: &str) -> Result<()> {
         self.desktop_switch_ready(id)?;
+        self.desktop.auto_takeover = false;
         let owner = self.db.accounts[self.index(id)?]
             .metadata
             .as_ref()
@@ -164,17 +172,65 @@ impl Accounts {
             && owner.is_some()
             && self.desktop.owner == owner
         {
-            return self.commit_desktop(id, self.desktop.observation());
+            return self.commit_desktop(id, self.desktop.observation(), LoginIntent::Switch);
         }
-        let client = self.desktop.client();
-        let id = id.to_string();
         self.desktop.message = "正在检查桌面连接与任务状态；尚未开始切换".into();
-        self.desktop.action_feedback(&id, "checking");
-        self.desktop_log("preflight", Some(&id), "切换或接管前检查桌面");
+        self.desktop.action_feedback(id, "checking");
+        self.desktop_log("preflight", Some(id), "切换或接管前检查桌面");
+        self.preflight(id.to_owned(), LoginIntent::Switch);
+        Ok(())
+    }
+    fn preflight(&mut self, id: String, intent: LoginIntent) {
+        let client = self.desktop.client();
         self.desktop.job = Some(std::thread::spawn(move || Completion::Preflight {
             id,
+            intent,
             result: client.raw("preflight", Value::Null),
         }));
+    }
+    // A full login belongs to the local row, even if Codex changed the default outside
+    // AuthBaton. A projection alone cannot choose between cloud and external sources.
+    fn takeover_target(&self, login: &Bundle) -> Result<&Account> {
+        let owner = login.access_metadata()?.owner;
+        if self.desktop.owner.as_ref() != Some(&owner) {
+            return Err(DEFAULT_MISMATCH);
+        }
+        let full = login.metadata().is_ok();
+        let account = self
+            .db
+            .accounts
+            .iter()
+            .find(|a| {
+                if a.provider != "codex" || a.metadata.as_ref().is_none_or(|m| m.owner != owner) {
+                    return false;
+                }
+                if full {
+                    self.cloud_binding(&a.id).is_none() && !self.is_external(&a.id)
+                } else {
+                    a.native && (self.cloud_lease_id(&a.id).is_some() || self.is_external(&a.id))
+                }
+            })
+            .ok_or(UNKNOWN_LOGIN)?;
+        self.transfer_guard(&account.id, false)?;
+        self.switch_ready(account)?;
+        Ok(account)
+    }
+    fn follow_desktop_login(&mut self) -> Result<()> {
+        self.ensure_idle()?;
+        let native = self.native("codex")?;
+        if native.mode != "file" {
+            return Err("热切换暂只支持 Codex file 认证后端");
+        }
+        let login = native
+            .login_or_projection(&self.platform)?
+            .ok_or(DEFAULT_MISMATCH)?;
+        let id = self.takeover_target(&login)?.id.clone();
+        self.ensure_desktop_exclusive()?;
+        if !self.desktop.auto_takeover {
+            self.desktop.message = "已核对桌面账号，空闲后自动接管。".into();
+        }
+        self.desktop.auto_takeover = true;
+        self.preflight(id, LoginIntent::TakeOver);
         Ok(())
     }
     // Hot switch is on but the desktop runs without its private server: restart it on the private server
@@ -213,6 +269,12 @@ impl Accounts {
         }));
         Ok(())
     }
+    fn ensure_desktop_exclusive(&self) -> Result<()> {
+        if self.desktop.has_other_clients() {
+            return Err("检测到 VS Code 的 Codex 插件或独立 Codex CLI，切换未开始");
+        }
+        Ok(())
+    }
     fn desktop_switch_ready(&self, id: &str) -> Result<()> {
         if self.switch_waits() || self.pending_login.is_some() {
             return Err("请等待当前检查或桌面操作完成");
@@ -220,11 +282,7 @@ impl Accounts {
         if self.storage_fault.get() {
             return Err("账号数据库不可写，已停止切换");
         }
-        if self.desktop.has_other_clients() {
-            return Err(
-                "VS Code 的 Codex 插件或独立 Codex CLI 正在运行；请停用插件（或退出 VS Code）并退出 CLI 后再切换",
-            );
-        }
+        self.ensure_desktop_exclusive()?;
         let index = self.index(id)?;
         self.switch_ready(&self.db.accounts[index])?;
         let target = self.bundle(&self.db.accounts[index])?;
@@ -238,18 +296,15 @@ impl Accounts {
     // the target's external one, which only AuthManager makes; the poll finishes the latter.
     // A cloud row's access-only login reaches the default file on completion, under the cloud's
     // own journal; the access-only login of a cloud row switched away from is never saved.
-    pub(super) fn commit_desktop(&mut self, id: &str, observed: Value) -> Result<()> {
-        if self.desktop.has_other_clients() {
-            return Err("检测到 VS Code 的 Codex 插件或独立 Codex CLI，切换未开始");
-        }
+    pub(super) fn commit_desktop(
+        &mut self,
+        id: &str,
+        observed: Value,
+        intent: LoginIntent,
+    ) -> Result<()> {
+        self.ensure_desktop_exclusive()?;
         // A cloud or external row: its leased access reaches the default file on completion.
         let to_cloud = self.cloud_lease_id(id).is_some() || self.is_external(id);
-        let target = self.bundle(&self.db.accounts[self.index(id)?])?;
-        let metadata = target.access_metadata()?;
-        if metadata.expires_at.is_none_or(|t| t <= now() + 60) {
-            return Err("目标账号的 Access 已到期或即将到期，切换未开始");
-        }
-        desktop::external_auth(&target)?;
         let native = self.native("codex")?;
         if native.mode != "file" {
             return Err("热切换暂只支持 Codex file 认证后端");
@@ -258,6 +313,30 @@ impl Accounts {
             .login_or_projection(&self.platform)?
             .ok_or("原生凭据不存在")?;
         let old_owner = old.access_metadata()?.owner;
+        let takeover = intent == LoginIntent::TakeOver;
+        if takeover {
+            self.ensure_idle()?;
+            if observed["mode"] != "chatgpt"
+                || observed["owner"] != old_owner
+                || self.takeover_target(&old)?.id != id
+            {
+                return Err(LOGIN_CHANGED);
+            }
+        }
+        // An out-of-band sign-in can be newer than the local row's vault copy.
+        let target = if takeover && !to_cloud {
+            old.clone()
+        } else {
+            self.bundle(&self.db.accounts[self.index(id)?])?
+        };
+        let metadata = target.access_metadata()?;
+        if takeover && metadata.owner != old_owner {
+            return Err(LOGIN_CHANGED);
+        }
+        if metadata.expires_at.is_none_or(|t| t <= now() + 60) {
+            return Err("目标账号的 Access 已到期或即将到期，切换未开始");
+        }
+        desktop::external_auth(&target)?;
         // A signed-out desktop has no identity to compare; it gets the target's login.
         if !observed["owner"].is_null()
             && observed["owner"] != old_owner
@@ -269,6 +348,9 @@ impl Accounts {
         let from_cloud = old.metadata().is_err();
         let previous = if from_cloud {
             None
+        } else if takeover {
+            // The row already exists. Publish the new native flag only after confirmation.
+            Some((id.to_owned(), old.clone()))
         } else {
             self.adopt_native(old.clone(), "")?;
             let previous = self
@@ -364,7 +446,7 @@ impl Accounts {
                 } else {
                     client.call(
                         "apply",
-                        json!({"previousOwner":old_owner,"owner":metadata.owner,"auth":auth}),
+                        json!({"previousOwner":old_owner,"owner":metadata.owner,"auth":auth,"currentOnly":takeover}),
                     )?
                 };
                 validate_applied(&value, &metadata.owner)?;
@@ -414,6 +496,7 @@ impl Accounts {
             })();
             Completion::Activate {
                 id,
+                intent,
                 result,
                 renewed,
             }
@@ -456,7 +539,19 @@ impl Accounts {
             let completion = self.desktop.job.take().unwrap().join();
             self.desktop.applying = None;
             match completion {
-                Ok(Completion::Preflight { id, result }) => {
+                Ok(Completion::Preflight { id, intent, result }) => {
+                    if intent == LoginIntent::TakeOver {
+                        if self.desktop.pending_switch.is_some() || self.db.automation.run.is_some()
+                        {
+                            self.desktop.auto_takeover = false;
+                            return;
+                        }
+                        if result.as_ref().is_ok_and(desktop::declined_for_tasks) {
+                            self.desktop.message =
+                                "桌面任务结束后，AuthBaton 会自动接管当前账号。".into();
+                            return;
+                        }
+                    }
                     // A refusal for busy threads logs which ones, so a block can be traced later.
                     if let Ok(value) = &result
                         && value["ok"] != true
@@ -473,11 +568,18 @@ impl Accounts {
                                 .then(|| desktop::busy_threads(&value)),
                         ),
                         Ok(value) => (
-                            self.commit_desktop(&id, value).err().map(str::to_string),
+                            self.commit_desktop(&id, value, intent)
+                                .err()
+                                .map(str::to_string),
                             None,
                         ),
                     };
                     if let Some(message) = failure {
+                        self.desktop.auto_takeover = false;
+                        if intent == LoginIntent::TakeOver {
+                            self.desktop.message = message;
+                            return;
+                        }
                         let declined = busy.is_some();
                         let reason = match busy.as_deref() {
                             None => "检查未通过".to_string(),
@@ -496,9 +598,11 @@ impl Accounts {
                 }
                 Ok(Completion::Activate {
                     id,
+                    intent,
                     result,
                     renewed,
                 }) => match {
+                    self.desktop.auto_takeover = false;
                     self.merge_renewed(&id, renewed);
                     result
                 } {
@@ -533,7 +637,9 @@ impl Accounts {
                                 a.metadata = serde_json::from_value(value["metadata"].clone()).ok();
                                 // A cloud row stays the cloud's to renew.
                                 if !cloud {
-                                    a.automatic = true;
+                                    if intent == LoginIntent::Switch {
+                                        a.automatic = true;
+                                    }
                                     a.next_check = now() + 60;
                                     a.message =
                                         "桌面与全局默认已切换；桌面凭据由 AuthBaton 维护".into();
@@ -562,6 +668,7 @@ impl Accounts {
                     // did land is finished from there.
                     Err(message) => {
                         self.desktop_log("apply_failed", Some(&id), message);
+                        self.desktop.takeover_after = now() + 30;
                         self.desktop.connected = false;
                         self.desktop.message = if message == desktop::UNCONFIRMED {
                             format!("{message}；稍后按桌面实际登录的账号收尾")
@@ -600,49 +707,9 @@ impl Accounts {
                             return;
                         }
                         // A switch asked for meanwhile starts below, in this same tick.
-                        if self.desktop.pending_switch.is_none()
-                            && self.finish_desktop_login(&value)
-                        {
+                        if self.desktop.pending_switch.is_none() {
+                            self.reconcile_desktop(&value);
                             return;
-                        }
-                        if self.desktop.owner.is_none() {
-                            self.log_in_signed_out_desktop();
-                            return;
-                        }
-                        self.desktop.message = "桌面连接就绪；选择账号后将更新全局默认".into();
-                        if let Some(id) = self.db.desktop.selected.clone() {
-                            let owned = self
-                                .index(&id)
-                                .ok()
-                                .and_then(|i| self.db.accounts[i].metadata.as_ref())
-                                .is_some_and(|m| Some(&m.owner) == self.desktop.owner.as_ref());
-                            if !owned {
-                                self.desktop.message =
-                                    "桌面身份与已选账号不同，已暂停自动接管".into();
-                                return;
-                            }
-                            if self.desktop.mode.as_deref() == Some("chatgpt")
-                                && self.db.switch.is_none()
-                                && self.desktop.pending_switch.is_none()
-                                && self.job.is_none()
-                                && self.pending_login.is_none()
-                            {
-                                if let Err(e) = self.activate_desktop(&id) {
-                                    self.desktop.message = e.into();
-                                }
-                                return;
-                            }
-                            if !self.desktop.bound {
-                                let client = self.desktop.client();
-                                let owner = self.desktop.owner.clone().unwrap();
-                                self.desktop.job = Some(std::thread::spawn(move || {
-                                    Completion::Bind(client.call("bind", json!({"owner":owner})))
-                                }));
-                                self.desktop.message = "正在恢复桌面账号绑定".into();
-                                self.desktop_log("bind", Some(&id), "恢复桌面账号绑定");
-                                return;
-                            }
-                            self.desktop.message = "桌面与全局默认一致，已由 AuthBaton 接管".into();
                         }
                     }
                     Err(e) => {
@@ -755,6 +822,47 @@ impl Accounts {
             Completion::Observe(client.raw("poll", Value::Null))
         }));
     }
+    fn reconcile_desktop(&mut self, value: &Value) {
+        if self.desktop.mode.as_deref() == Some("chatgpt") {
+            // Never sign the desktop back into a historical selection.
+            if self.db.automation.run.is_some() || now() < self.desktop.takeover_after {
+                self.desktop.auto_takeover = false;
+                return;
+            }
+            if let Err(message) = self.follow_desktop_login() {
+                self.desktop.auto_takeover = false;
+                self.desktop.message = message.into();
+            }
+            return;
+        }
+        self.desktop.auto_takeover = false;
+        let Some(owner) = self.desktop.owner.clone() else {
+            self.log_in_signed_out_desktop();
+            return;
+        };
+        if self.finish_desktop_login(value) {
+            return;
+        }
+        let Some(id) = self.db.desktop.selected.as_deref().filter(|id| {
+            self.index(id)
+                .ok()
+                .and_then(|i| self.db.accounts[i].metadata.as_ref())
+                .is_some_and(|m| m.owner == owner)
+        }) else {
+            self.desktop.message = UNKNOWN_LOGIN.into();
+            return;
+        };
+        if self.desktop.bound {
+            self.desktop.message = "桌面与全局默认一致，已由 AuthBaton 接管".into();
+            return;
+        }
+        let client = self.desktop.client();
+        self.desktop.job = Some(std::thread::spawn(move || {
+            Completion::Bind(client.call("bind", json!({"owner":owner})))
+        }));
+        self.desktop.message = "正在恢复桌面账号绑定".into();
+        self.desktop_log("bind", Some(id), "恢复桌面账号绑定");
+    }
     // Codex itself never logs in with external tokens; only AuthManager does. So a desktop on such
     // a login whose account is not the selected one is a switch that stopped part way, or outlived
     // a restart of the service: finish it from what the desktop shows. True while that is handled.
@@ -787,7 +895,7 @@ impl Accounts {
             return true;
         }
         self.desktop.finish_after = now() + 30;
-        if let Err(message) = self.commit_desktop(&id, observed.clone()) {
+        if let Err(message) = self.commit_desktop(&id, observed.clone(), LoginIntent::Switch) {
             self.desktop_log("finish_failed", Some(&id), message);
             self.desktop.message = format!("桌面已登录另一个账号，默认文件还没同步：{message}");
         }

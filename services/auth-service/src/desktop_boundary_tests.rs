@@ -285,6 +285,159 @@ fn switching_to_the_account_the_desktop_is_already_on_only_syncs_the_default_fil
 }
 
 #[test]
+fn native_login_is_taken_over_once_even_without_a_matching_previous_selection() {
+    for selected in [None, Some("b"), Some("a")] {
+        let fixture = Fixture::new();
+        let (mut manager, a, b) = setup(&fixture);
+        manager.db.desktop.selected = selected.map(str::to_owned);
+        poll(&mut manager);
+        assert!(manager.desktop_managed());
+        assert_eq!(manager.db.desktop.selected.as_deref(), Some("a"));
+        assert_eq!(default_file(&manager, &fixture), a.credential);
+        assert_eq!(fixture.platform.vault_read("b").unwrap(), b.encoded());
+        poll(&mut manager);
+        assert_eq!(sent(&fixture), ["poll", "preflight", "apply", "poll"]);
+    }
+}
+
+#[test]
+fn takeover_waits_for_idle_without_failing_a_switch_or_changing_the_login() {
+    let fixture = Fixture::new();
+    let (mut manager, a, _) = setup(&fixture);
+    manager.db.desktop.selected = Some("b".into());
+    let blocker = fixture.root.join("fail-preflight");
+    for reason in ["tasks_active", "tasks_waiting"] {
+        fs::write(&blocker, reason).unwrap();
+        poll(&mut manager);
+        assert!(manager.desktop.connected && !manager.desktop_managed());
+        assert_eq!(manager.desktop_snapshot()["auto_takeover"], true);
+        assert!(manager.desktop.action.is_none());
+        assert_eq!(manager.db.desktop.selected.as_deref(), Some("b"));
+        assert_eq!(default_file(&manager, &fixture), a.credential);
+    }
+    assert!(
+        desktop_log(&fixture)
+            .iter()
+            .all(|r| r["op"] != "preflight_failed")
+    );
+    fs::remove_file(blocker).unwrap();
+    poll(&mut manager);
+    assert!(manager.desktop_managed());
+    assert_eq!(manager.desktop_snapshot()["auto_takeover"], false);
+    assert_eq!(manager.db.desktop.selected.as_deref(), Some("a"));
+    assert_eq!(sent(&fixture).iter().filter(|s| *s == "apply").count(), 1);
+}
+
+#[test]
+fn an_out_of_band_login_uses_the_current_generation_not_the_saved_copy() {
+    let fixture = Fixture::new();
+    let (mut manager, a, _) = setup(&fixture);
+    manager.db.desktop.selected = Some("a".into());
+    let latest = bundle("b", 3, now() + 7200);
+    write_json(
+        &manager.sources.codex_home.join("auth.json"),
+        &latest.credential,
+    )
+    .unwrap();
+    manager.db.accounts[1].automatic = false;
+    poll(&mut manager);
+    assert!(manager.desktop_owns("b"));
+    assert!(!manager.db.accounts[1].automatic);
+    assert_eq!(manager.desktop.hash, crate::desktop::access_hash(&latest));
+    assert_eq!(default_file(&manager, &fixture), latest.credential);
+    assert_eq!(fixture.platform.vault_read("b").unwrap(), latest.encoded());
+    assert_eq!(fixture.platform.vault_read("a").unwrap(), a.encoded());
+}
+
+#[test]
+fn takeover_never_imports_an_unknown_login_or_replaces_an_incomplete_one() {
+    let fixture = Fixture::new();
+    let (mut manager, a, _) = setup(&fixture);
+    manager.db.desktop.selected = Some("a".into());
+    let unknown = bundle("unknown", 1, now() + 3600);
+    let path = manager.sources.codex_home.join("auth.json");
+    write_json(&path, &unknown.credential).unwrap();
+    poll(&mut manager);
+    assert_eq!(default_file(&manager, &fixture), unknown.credential);
+    assert_eq!(manager.db.accounts.len(), 2);
+    assert_eq!(fixture.platform.vault_read("a").unwrap(), a.encoded());
+    write_json(&path, &a.credential).unwrap();
+    manager.db.accounts[0].state = "uncertain".into();
+    poll(&mut manager);
+    manager.db.accounts[0].state = "saved".into();
+    manager.desktop.other_clients = |_| true;
+    poll(&mut manager);
+    assert_eq!(sent(&fixture), ["poll", "poll", "poll"]);
+    assert!(!manager.desktop_managed());
+    assert!(manager.desktop.action.is_none());
+}
+
+#[test]
+fn automatic_preflight_cannot_follow_an_account_that_changed_or_signed_out() {
+    for state in [
+        json!({"owner":"codex:b:workspace-b","mode":"chatgpt","hash":"changed"}),
+        json!({"owner":null,"mode":null,"signedOut":true}),
+    ] {
+        let fixture = Fixture::new();
+        let (mut manager, a, _) = setup(&fixture);
+        // The poll still saw A; preflight observes an intervening change.
+        write_json(
+            &fixture.root.join("poll.json"),
+            &json!({
+                "ok":true,"instance":"synthetic-instance","owner":"codex:a:workspace-a",
+                "mode":"chatgpt","hash":"a"
+            }),
+        )
+        .unwrap();
+        write_json(&fixture.root.join("desktop-state.json"), &state).unwrap();
+        poll(&mut manager);
+        assert_eq!(sent(&fixture), ["poll", "preflight"]);
+        assert_eq!(default_file(&manager, &fixture), a.credential);
+        assert!(!manager.desktop_managed());
+        assert!(manager.db.desktop.selected.is_none());
+    }
+}
+
+#[test]
+fn a_requested_switch_takes_priority_over_automatic_takeover_in_preflight() {
+    let fixture = Fixture::new();
+    let (mut manager, _, b) = setup(&fixture);
+    manager.desktop.last_poll = 0;
+    manager.desktop_tick();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !manager.desktop.job.as_ref().unwrap().is_finished() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    manager.desktop_tick();
+    assert!(manager.desktop.auto_takeover);
+    manager.activate("b", true).unwrap();
+    finish(&mut manager);
+    manager.desktop_tick();
+    finish(&mut manager);
+    assert_eq!(sent(&fixture), ["poll", "preflight", "preflight", "apply"]);
+    assert!(manager.desktop_owns("b"));
+    assert_eq!(default_file(&manager, &fixture), b.credential);
+}
+
+#[test]
+fn a_previous_selection_never_authorizes_replacing_a_different_default_login() {
+    let fixture = Fixture::new();
+    let (mut manager, a, b) = setup(&fixture);
+    manager.db.desktop.selected = Some("b".into());
+    fs::write(
+        fixture.root.join("desktop-state.json"),
+        json!({"owner":"codex:b:workspace-b","mode":"chatgpt","hash":"held"}).to_string(),
+    )
+    .unwrap();
+    poll(&mut manager);
+    assert_eq!(sent(&fixture), ["poll"]);
+    assert!(!manager.desktop_managed());
+    assert_eq!(default_file(&manager, &fixture), a.credential);
+    assert_eq!(fixture.platform.vault_read("b").unwrap(), b.encoded());
+}
+
+#[test]
 fn the_poll_finishes_only_logins_that_auth_manager_made() {
     // The desktop's own login of another account, an unknown account, or a check that may write
     // the default file: nothing is finished yet.
@@ -854,10 +1007,9 @@ fn a_desktop_that_just_started_without_the_private_server_is_restarted_once() {
     assert!(manager.desktop.job.is_some());
     finish(&mut manager);
     assert_eq!(RESTARTS.load(SeqCst), before + 1);
-    // The restarted desktop is polled at once.
-    let operations = fs::read_to_string(fixture.root.join("desktop-operations")).unwrap();
-    assert_eq!(operations.lines().collect::<Vec<_>>(), ["poll"]);
-    assert!(manager.desktop.connected);
+    // The restarted desktop is polled and its known, idle login is taken over.
+    assert_eq!(sent(&fixture), ["poll", "preflight", "apply"]);
+    assert!(manager.desktop_managed());
     // The same process seen again is not restarted a second time.
     manager.desktop.last_watch = 0;
     manager.desktop_tick();

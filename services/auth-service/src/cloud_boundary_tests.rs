@@ -778,6 +778,29 @@ fn codex_hot_switch_logs_the_desktop_in_with_leased_access_and_back() {
 }
 
 #[test]
+fn native_cloud_projection_is_taken_over_without_importing_it_locally() {
+    let f = Fixture::new();
+    cloud_config(&f);
+    let (mut m, a, _) = super::desktop_boundary_tests::setup(&f);
+    let cloud = codex("orbit", "SYNTHETIC-orbit-cloud-refresh", 1);
+    add_cloud_row(&mut m, "orbit", "cloud-orbit", &cloud, "other");
+    m.activate("orbit", true).unwrap();
+    finish_desktop(&mut m);
+    // A restarted desktop loads the projection as a native login.
+    fs::remove_file(f.root.join("desktop-state.json")).unwrap();
+    m.db.desktop.selected = Some("a".into());
+    super::desktop_boundary_tests::poll(&mut m);
+    assert!(m.desktop_owns("orbit"));
+    assert!(!row(&m, "orbit").automatic);
+    assert_eq!(m.db.accounts.len(), 3);
+    assert_eq!(f.platform.vault_read("a").unwrap(), a.encoded());
+    assert_eq!(
+        vault_items_with(&f, &access_of(&cloud)),
+        ["cloud-native-codex"]
+    );
+}
+
+#[test]
 fn a_desktop_signed_out_by_an_old_cloud_file_is_logged_in_and_the_file_rewritten() {
     let f = Fixture::new();
     cloud_config(&f);

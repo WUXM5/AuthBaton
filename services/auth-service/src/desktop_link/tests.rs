@@ -272,6 +272,19 @@ fn signed_out_is_reported_and_unrelated_owners_and_mislabelled_tokens_are_refuse
 }
 
 #[test]
+fn a_sign_out_between_takeover_preflight_and_login_is_never_reversed() {
+    let f = Fixture::new(vec![]);
+    let mut p = switch();
+    p["currentOnly"] = json!(true);
+    p["previousOwner"] = p["owner"].clone();
+    f.server.lock().unwrap().owner = "";
+    assert_eq!(f.call("apply", p.clone())["code"], "identity_changed");
+    f.server.lock().unwrap().owner = "a";
+    assert_eq!(f.call("apply", p)["code"], "identity_changed");
+    assert_eq!(f.count("account/login/start"), 0);
+}
+
+#[test]
 fn preflight_rechecks_real_tasks_at_apply_and_ignores_only_known_background_threads() {
     let mut bg = active("prediction");
     bg["ephemeral"] = json!(true);
