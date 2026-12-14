@@ -59,7 +59,7 @@ extension ExternalSource {
 extension ManagedAccount {
     // Expiry dates of the cards still left, earliest first.
     var resetDates: [Date] {
-        let dates = provider == "codex" ? codexCredits.compactMap(\.expiryDate)
+        let dates = provider == "codex" ? codexResetCards.compactMap(\.expiryDate)
             : (usage?.claudeResets?.grants?.items ?? []).filter { $0.remaining > 0 }.compactMap { QuotaResetCredit.date($0.endsAt) }
         return dates.sorted()
     }

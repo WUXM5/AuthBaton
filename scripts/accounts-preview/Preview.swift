@@ -715,6 +715,32 @@ enum Fixture {
             data["claude_desktop"] = ["installed": false, "running": false, "switch_supported": false, "background": true, "syncing": false,
                                       "headline": "这台 Mac 上没找到 Claude 桌面", "sessions": 0, "pending": 0, "restart_needed": false, "code_relogin": false,
                                       "accounts": [], "snapshots": [], "symlinks": 0]
+        case "credits", "creditsSpent", "creditsOff":
+            let spent = scenario == "creditsSpent"
+            let prefer = scenario != "creditsOff"
+            for index in [1, 2] {
+                var usage = accounts[index]["usage"] as! [String: Any]
+                usage["codex_credits"] = ["state": "available", "unlimited": false, "balance": index == 2 ? "12345.00" : "87.25",
+                                          "subscription_exhausted": index == 2 && spent]
+                if index == 2 {
+                    usage["windows"] = [["label": "7 天窗口", "used_percent": spent ? 100 : 72, "resets_at": now + 86400]]
+                    usage["reset_credits"] = ["available_count": 1, "details": [credit("credit-synthetic", 20)]]
+                }
+                accounts[index]["usage"] = usage
+            }
+            data["accounts"] = accounts
+            var strategy = data["strategy"] as! [String: Any]
+            var config = strategy["config"] as! [String: Any]
+            var rules = config["accounts"] as! [[String: Any]]
+            rules[0]["below"] = 4
+            if prefer {
+                rules[0]["prefer_credits"] = true
+                strategy["next_codex"] = NSNull()
+            }
+            config["accounts"] = rules
+            strategy["config"] = config
+            data["strategy"] = strategy
+            fallthrough
         case "connected":
             data["desktop"] = ["enabled": true, "connected": true, "managed": true, "auto_takeover": false, "busy": false, "message": "已连接主窗口", "selected": "synthetic-orbit"]
         case "connectedbusy":
@@ -1831,6 +1857,47 @@ extension NSWindow {
         check.expect(!Driver.visible("队列里都见底了", wait: 0.6), "桌面连着、没有下一个号、服务没说队列见底：不写「队列里都见底了」")
         publish("connected") { $0["next_codex"] = NSNull(); $0["depleted_codex"] = true }
         check.visible("队列里都见底了", "服务说队列见底才写")
+    }
+    section(74, "Codex 积分与重置卡分开显示，规则按账号保存") {
+        Fixture.load("creditsOff", into: state)
+        select(.codex)
+        let original = state.directory!
+        let id = "synthetic-orbit"
+        check.expect(original.rule(for: id)?.prioritizesCredits == false, "旧规则不默认启用积分")
+        let current = original.current("codex")!
+        check.expect(current.creditCount == 1 && current.usageCredits?.amount == "12,345" && current.prominentCredits == nil,
+                     "套餐还有余量，积分和重置卡分别计数")
+        check.expect(Driver.visible("可用积分") && Driver.visible("12,345"), "账号卡片显示可用积分")
+        // The card footer has a static 先换号 label. Only the queue chip includes the line.
+        check.expect(Driver.press("先换号", .within("4%")), "点开在用账号的见底规则")
+        Driver.settle(0.5)
+        snap("credits-off")
+        state.calls.removeAll()
+        if let creditSwitch = toggle(beside: Driver.hits("优先使用积分")) {
+            check.expect(creditSwitch.state == .off, "只有主动打开才会在见底后保持当前账号")
+            Driver.click(creditSwitch)
+            for _ in 0..<10 where check.lastCall("accounts.strategy") == nil { Driver.settle(0.2) }
+            let sent = sentRules(check.lastCall("accounts.strategy"))
+            check.expect(sent.count == 4 && sent.filter { $0["prefer_credits"] as? Bool == true }.map { $0["id"] as! String } == [id],
+                         "提交的四条规则中只有当前账号开启积分优先")
+            check.expect(sent.first?["below"] as? Int == 4 && sent.first?["order"] as? String == "switch_first",
+                         "见底线和原来的先换号规则都保留")
+        } else {
+            check.expect(false, "找到积分优先开关")
+        }
+        Fixture.load("creditsSpent", into: state)
+        Driver.settle(0.5)
+        let d = state.directory!
+        let account = d.current("codex")!
+        check.expect(account.prominentCredits?.amount == "12,345" && account.lowestPrimary == 0, "套餐用完突出积分，原读数保持为零")
+        check.expect(d.relayWing("codex", current: account) == nil && Driver.visible("额度已用完"), "有积分时不显示下一账号或队列见底")
+        check.expect(RelayRules.confirmation(d.relayRules("codex")) { _ in "codex" }.joined().contains("扣积分"), "确认开启自动接力时说明积分消耗")
+        let order = d.relayRules("codex").map(\.id).reversed()
+        let reordered = d.relayConfig("codex", order: Array(order))
+        check.expect(reordered?.input.accounts.first { $0.id == id }?.prefer_credits == true, "拖动排序保留积分开关")
+        check.expect(d.relayConfig(id) { $0.preferCredits = false }?.input.accounts.first?.prefer_credits == nil, "关闭后还原普通规则")
+        check.expect(d.relayConfig(id) { $0.order = .resetOnly }?.accounts.first?.prioritizesCredits == false, "只重置不受开关影响")
+        snap("credits-spent")
     }
     section(7, "Codex 桌面并进 Codex 页：页头胶囊写连接状态，连接详情里重开和热切换；没接管时页面上方写明并给出接管") {
         Fixture.load("unmanaged", into: state)
@@ -4749,6 +4816,7 @@ struct PreviewUsageBackend: UsageBackend {
                 ("accounts", "default", .accounts, nil), ("accounts-attention", "attention", .accounts, nil), ("accounts-empty", "empty", .accounts, nil),
                 ("accounts-connected", "connected", .accounts, nil), ("accounts-plain", "plain", .accounts, nil), ("accounts-claude2", "claude2", .accounts, nil),
                 ("codex", "default", .codex, nil), ("codex-attention", "attention", .codex, nil),
+                ("codex-credits", "credits", .codex, nil), ("codex-credits-spent", "creditsSpent", .codex, nil),
                 // 按账号选续期方: the centre's accounts next to this Mac's, a move under way or failed, another Mac's new one.
                 ("codex-cloudmix", "cloudmix", .codex, nil), ("claude-cloudmix", "cloudmix", .claude, nil),
                 ("codex-cloudtransfer", "cloudtransfer", .codex, nil), ("codex-cloudother", "cloudother", .codex, nil),
@@ -4840,7 +4908,7 @@ struct PreviewUsageBackend: UsageBackend {
                 if let use = codexModes[name] { UserDefaults.standard.set(use.rawValue, forKey: CodexUse.key) }
                 if name == "codex-next" { UserDefaults.standard.set(Onboarding.started, forKey: Onboarding.codexKey) }
                 // A rule line drawn open, the queue drawn as cards, only where named so.
-                CodexRelayDeck.previewEditing = name == "codex-rule" ? "synthetic-p" : nil
+                CodexRelayDeck.previewEditing = name == "codex-rule" ? "synthetic-p" : name == "codex-credits" ? "synthetic-orbit" : nil
                 ClaudeRelayDeck.previewEditing = name == "claude-rule" ? "c-b3" : nil
                 RelayWing.shared.previewOpen = name.hasSuffix("-wing")
                 RelayHint.shared.id = name == "claude-order-reason" ? "c-a" : nil

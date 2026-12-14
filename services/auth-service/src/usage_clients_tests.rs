@@ -435,6 +435,7 @@ fn the_seven_day_line_holds_automatic_warmups_back() {
             order: Order::SwitchFirst,
             participate: false,
             below: 3,
+            prefer_credits: false,
         }],
     };
     manager.quota.record_claude("a", None, 97.0, now());

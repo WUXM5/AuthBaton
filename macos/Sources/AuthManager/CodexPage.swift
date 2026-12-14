@@ -337,6 +337,17 @@ struct CodexCard: View {
                     }
                 }
                 .padding(.top, 14)
+                if account.provider == "codex", let rule, rule.prioritizesCredits {
+                    HStack(spacing: 7) {
+                        Pill("积分优先", style: rule.participate && directory.relayOn("codex") ? .brand : .dashed, small: true)
+                        if account.usageCredits == nil {
+                            Text("积分余额暂不可查").foregroundStyle(Palette.ink3)
+                        } else if account.native && rule.participate && directory.relayOn("codex") {
+                            Text(rule.explanation).foregroundStyle(Palette.ink2)
+                        }
+                    }
+                    .font(.system(size: 11)).padding(.top, 8)
+                }
                 if account.provider == "antigravity" { AgOtherGroups(account: account, directory: directory) }
                 if !account.extraWindows.isEmpty {
                     Text("独立额度：" + account.extraWindows.map { "\($0.scope ?? $0.label) 剩余 \($0.remaining)%" }.joined(separator: "，"))
@@ -353,7 +364,7 @@ struct CodexCard: View {
                     if let rule {
                         if let rank = directory.rank(of: account) { Pill("第 \(rank) 位", style: rule.participate ? .neutral : .dashed) }
                         Pill("≤ \(rule.below)%", style: rule.participate ? .neutral : .dashed)
-                        Pill(rule.order.label, style: rule.participate ? .neutral : .dashed).help(rule.order.explanation)
+                        Pill(rule.order.label, style: rule.participate ? .neutral : .dashed).help(rule.explanation)
                         if !rule.participate { Pill("不参与") }
                     } else if directory.strategy != nil, account.external?.allowsSwitch != false {
                         // New, or came from another Mac: it stays out of the relay until someone adds it. Joining

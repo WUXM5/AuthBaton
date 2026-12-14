@@ -445,6 +445,16 @@ impl Accounts {
             return None;
         }
         let observation = self.quota.automation_observation(&current.id, time);
+        // A desktop event can put a credit-enabled account at its line before the
+        // next GET. The queue must not undo the decision to leave that login in place.
+        if provider == "codex"
+            && rule.prefer_credits
+            && self
+                .strategy_observation(current)
+                .is_some_and(|o| o.remaining <= f64::from(rule.below))
+        {
+            return None;
+        }
         if observation
             .as_ref()
             .is_some_and(|o| o.remaining <= f64::from(rule.below))

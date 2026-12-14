@@ -58,6 +58,9 @@ enum RelayRules {
         if joined.contains(where: { $0.order.switches && tool($0.id) == "codex" }) {
             switching.append("Codex 换号前先暂停桌面里正在跑的任务，换完逐个接续")
         }
+        if joined.contains(where: { $0.prioritizesCredits && tool($0.id) == "codex" }) {
+            points.append("开启积分优先的 Codex 账号有可用积分时，见底后继续用这个账号。套餐额度用完后，Codex 会自动扣积分。")
+        }
         if joined.contains(where: { $0.order.switches && tool($0.id) == "claude" }) {
             switching.append("Claude 直接换默认登录，运行中的会话约 30 秒内改用新账号，被额度打断的会话要在原会话按一次回车继续；从不自动换 Claude 桌面对话")
         }
@@ -447,8 +450,8 @@ struct RelayRuleChip: View {
             .fixedSize()
         }
         .buttonStyle(.plain)
-        .help(rule.order.explanation)
-        .accessibilityLabel("见底规则：剩余 \(rule.below)% 时\(rule.order.label)")
+        .help(rule.explanation)
+        .accessibilityLabel("见底规则：剩余 \(rule.below)% 时\(rule.order.label)" + (rule.prioritizesCredits ? "，积分优先" : ""))
     }
 }
 
@@ -529,6 +532,26 @@ struct RelayRuleEditor: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            controls.frame(height: 40)
+            if let account = directory.accounts.first(where: { $0.id == rule.id && $0.provider == "codex" }) {
+                creditPreference(account)
+            }
+        }
+        .disabled(service.accountBusy || directory.strategy?.busy == true || directory.strategy?.run != nil)
+        .padding(.horizontal, 12)
+        .background(Palette.panel)
+        .overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) }
+        .onChange(of: rule.below) { _, value in below = value }
+        .task(id: below) {
+            guard below != rule.below else { return }
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled, let line = saved?.rule(for: rule.id)?.below, below != line else { return }
+            change { $0.below = below }
+        }
+    }
+
+    private var controls: some View {
         HStack(spacing: 12) {
             Text("见底线").font(.system(size: 11)).foregroundStyle(Palette.ink2)
             HStack(spacing: 0) {
@@ -564,17 +587,35 @@ struct RelayRuleEditor: View {
                 .labelsHidden().toggleStyle(.switch).controlSize(.mini)
                 .help("关掉就移出接力：见底时不会自动换走，也不会自动用重置卡")
         }
-        .disabled(service.accountBusy || directory.strategy?.busy == true || directory.strategy?.run != nil)
-        .padding(.horizontal, 12).frame(height: 40)
-        .background(Palette.panel)
-        .overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) }
-        .onChange(of: rule.below) { _, value in below = value }
-        .task(id: below) {
-            guard below != rule.below else { return }
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            guard !Task.isCancelled, let line = saved?.rule(for: rule.id)?.below, below != line else { return }
-            change { $0.below = below }
+    }
+
+    private func creditPreference(_ account: ManagedAccount) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text("换号前优先使用积分").font(.system(size: 12, weight: .medium))
+                    Text(account.usageCredits?.summary ?? "积分余额暂不可查")
+                        .font(.system(size: 11)).monospacedDigit().foregroundStyle(Palette.ink2)
+                }
+                Text(creditHint).font(.system(size: 11)).foregroundStyle(Palette.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Toggle("换号前优先使用积分", isOn: Binding(get: { rule.prioritizesCredits }, set: { on in
+                change { $0.preferCredits = on }
+            }))
+            .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            .disabled(!rule.order.switches)
+            .help("只影响自动换号。关闭后，如果继续使用已用完套餐额度的账号，Codex 仍可能扣积分。")
         }
+        .padding(.vertical, 10)
+        .overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) }
+    }
+
+    private var creditHint: String {
+        guard rule.order.switches else { return "选了「只重置」，不会自动换号，积分优先不生效。" }
+        return (rule.prioritizesCredits ? rule.explanation : "开启后，有可用积分时暂不换号。")
+            + "套餐额度用完后，继续使用可能会扣积分。"
     }
 
     // The rules as the service has them now: the line's wait runs the closure from before it, which holds the

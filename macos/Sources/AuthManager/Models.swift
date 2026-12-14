@@ -275,7 +275,13 @@ struct RelaySwitches: Codable, Equatable, Sendable {
 struct CodexStrategyInput: Encodable, Sendable {
     let enabled: RelaySwitches
     let accounts: [Rule]
-    struct Rule: Encodable, Sendable { let id: String; let order: CodexStrategyOrder; let participate: Bool; let below: Int }
+    struct Rule: Encodable, Sendable {
+        let id: String
+        let order: CodexStrategyOrder
+        let participate: Bool
+        let below: Int
+        let prefer_credits: Bool?
+    }
 }
 // What an account does once its remaining primary quota reaches its own line.
 enum CodexStrategyOrder: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -311,14 +317,26 @@ struct CodexStrategyConfig: Decodable, Equatable, Sendable {
     var tool: String? = nil
     struct Rule: Decodable, Identifiable, Equatable, Sendable {
         let id: String
-        // New accounts never spend credits until the user picks an order that resets.
+        // New accounts have neither automatic reset cards nor a credit preference.
         var order: CodexStrategyOrder = .switchOnly
         var participate: Bool
         var below: Int = 2
+        var preferCredits: Bool? = nil
+        var prioritizesCredits: Bool { preferCredits == true && order.switches }
+        var explanation: String {
+            guard prioritizesCredits else { return order.explanation }
+            switch order {
+            case .resetFirst: return "先用重置卡，再用积分，最后换号。"
+            case .switchFirst: return "先用积分，再换号，换不了再用重置卡。"
+            case .switchOnly: return "用完积分再换号，不用重置卡。"
+            case .resetOnly: return order.explanation
+            }
+        }
     }
     var input: CodexStrategyInput {
         CodexStrategyInput(enabled: enabled,
-            accounts: accounts.map { .init(id: $0.id, order: $0.order, participate: $0.participate, below: $0.below) })
+            accounts: accounts.map { .init(id: $0.id, order: $0.order, participate: $0.participate,
+                                           below: $0.below, prefer_credits: $0.preferCredits == true ? true : nil) })
     }
 }
 struct CodexStrategyStatus: Decodable, Equatable, Sendable {
@@ -585,6 +603,14 @@ struct QuotaStatus: Decodable, Equatable, Sendable {
     let refreshing: Bool
     let resetCredits: QuotaResetCredits?
     let claudeResets: ClaudeResetStatus?
+    var codexCredits: CodexUsageCredits? = nil
+}
+struct CodexUsageCredits: Decodable, Equatable, Sendable {
+    enum State: String, Decodable, Sendable { case available, empty, restricted }
+    let state: State
+    let unlimited: Bool
+    let balance: String?
+    let subscriptionExhausted: Bool
 }
 struct ClaudeResetStatus: Decodable, Equatable, Sendable {
     let grants: ClaudeResetGrants?

@@ -32,6 +32,9 @@ pub struct Rule {
     pub participate: bool,
     /// The account is depleted once its remaining primary quota is at or below this percent.
     pub below: u8,
+    /// Leave the current Codex login in place while it can draw on its usage balance.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prefer_credits: bool,
 }
 /// Each tool's relay is turned on and off on its own page (DB v9; v8 and older had one switch).
 #[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Debug)]
@@ -121,6 +124,7 @@ impl Config {
                         (Some(_), LegacyOrder::SwitchFirst) => Order::SwitchFirst,
                     },
                     participate: r.participate,
+                    prefer_credits: false,
                     below: r.reset_below.map_or(switch_below, |v| v.max(switch_below)),
                 })
             })

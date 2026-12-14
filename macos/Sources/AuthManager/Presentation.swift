@@ -84,6 +84,13 @@ extension ManagedAccount {
     var extraWindows: [AccountQuota] { usage?.windows.filter { $0.kind != nil } ?? [] }
     var lowestPrimary: Int? { primaryWindows.map(\.remaining).min() }
 
+    var usageCredits: CodexUsageCredits? { provider == "codex" ? usage?.codexCredits : nil }
+    var prominentCredits: CodexUsageCredits? {
+        guard let credits = usageCredits, credits.state == .available,
+              credits.subscriptionExhausted || primaryWindows.isEmpty else { return nil }
+        return credits
+    }
+
     // Only states that need a hand are amber; "可用" is the quiet default.
     var health: Health {
         if let label = checkLabel { return Health(tone: .active, title: label, detail: nil) }
@@ -149,7 +156,7 @@ extension ManagedAccount {
         }
     }
 
-    var codexCredits: [QuotaResetCredit] {
+    var codexResetCards: [QuotaResetCredit] {
         (usage?.resetCredits?.details ?? []).filter(\.available)
             .sorted { ($0.expiryDate ?? .distantFuture) < ($1.expiryDate ?? .distantFuture) }
     }
@@ -165,7 +172,7 @@ extension ManagedAccount {
         // An external row spends a card only where its source allows it and while the source answers (2.4).
         if let external, !external.allowsReset || external.sourceState == "error" { return nil }
         if provider == "claude" { return claudeDefaultOffer.map { (nil, $0.endsAt) } }
-        return codexCredits.first.map { ($0.id, $0.expiresAt) }
+        return codexResetCards.first.map { ($0.id, $0.expiresAt) }
     }
     // The Claude kinds a person can choose from, one card each, in the official order.
     var claudeOffers: [ClaudeResetOffer] { usage?.claudeResets?.offers ?? [] }
@@ -182,7 +189,7 @@ extension ManagedAccount {
     // The reset cards it holds, each under the ID a dismissed reminder is remembered by: a Codex card's own, a
     // Claude grant's account and expiry. The card's amber and the reminder go by the same IDs.
     var resetCards: [(id: String, count: Int, date: Date?)] {
-        provider == "codex" ? codexCredits.map { ($0.id, 1, $0.expiryDate) }
+        provider == "codex" ? codexResetCards.map { ($0.id, 1, $0.expiryDate) }
             : (usage?.claudeResets?.grants?.items ?? []).filter { $0.remaining > 0 }
                 .map { ("\(id):\($0.endsAt ?? "")", $0.remaining, QuotaResetCredit.date($0.endsAt)) }
     }
@@ -217,6 +224,25 @@ extension ManagedAccount {
         if usage?.refreshing == true { return "正在查额度，稍后再移除。" }
         if warmup?.running == true { return "正在预热，稍后再移除。" }
         return nil
+    }
+}
+
+extension CodexUsageCredits {
+    var amount: String? {
+        if unlimited { return "不限量" }
+        guard let balance, let value = Decimal(string: balance, locale: Locale(identifier: "en_US_POSIX")) else { return nil }
+        if value > 0 && value < 0.01 { return "<0.01" }
+        if value < 0 && value > -0.01 { return ">−0.01" }
+        return value.formatted(.number.locale(Locale(identifier: "zh_CN"))
+            .precision(.fractionLength(0...2)).rounded(rule: .towardZero))
+    }
+
+    var summary: String {
+        switch state {
+        case .available: return amount.map { "可用积分 \($0)" } ?? "有可用积分"
+        case .restricted: return amount.map { "积分余额 \($0) · 暂不可用" } ?? "积分暂不可用"
+        case .empty: return amount.map { "积分余额 \($0)" } ?? "没有可用积分"
+        }
     }
 }
 

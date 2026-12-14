@@ -525,6 +525,28 @@ fn at_the_line_a_card_whose_window_resets_soon_is_kept_and_the_login_moves_inste
 }
 
 #[test]
+fn codex_desktop_credit_hold_blocks_an_early_switch_back_on_an_older_get() {
+    let f = Fixture::new();
+    let mut m = codex_pair(&f, Order::SwitchOnly);
+    read(&mut m, "a", (10.0, Some(3)), (10.0, Some(150)));
+    read(&mut m, "b", (0.0, None), (40.0, Some(20)));
+    assert!(m.switch_back("codex").is_some());
+    m.db.automation.config.accounts[0].prefer_credits = true;
+    let owner = "codex:a:workspace-a";
+    let mut update = crate::quota::CreditReadings::default();
+    update.observe(
+        &json!({"credits":{"hasCredits":true,"unlimited":false,"balance":"8.2"}}),
+        now(),
+    );
+    m.observe_strategy_usage(&json!({"owner":owner,"creditObservation":update,
+        "usageObservation":{"owner":owner,"remaining":0,"checked_at":now(),"expires_at":now()+3600}}));
+    assert!(m.switch_back("codex").is_none());
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "codex"), "a");
+    assert!(!f.root.join("desktop-operations").exists());
+}
+
+#[test]
 fn codex_switches_back_only_while_no_turn_runs_and_pauses_nothing() {
     let f = Fixture::new();
     let (mut m, _, _) = super::desktop_boundary_tests::setup(&f);

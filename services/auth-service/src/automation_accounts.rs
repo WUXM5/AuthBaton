@@ -4,6 +4,12 @@ use crate::automation::{self, Action, Job as AutoJob, Latch, LatchKind, Phase, R
 /// Seconds a relay switch waits for the desktop poll to confirm the target (two polls and a retry).
 const SWITCH_WAIT: u64 = 60;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CreditHold {
+    Available,
+    Verifying,
+}
+
 impl Accounts {
     pub fn configure_strategy(
         &mut self,
@@ -19,6 +25,9 @@ impl Accounts {
             let account = &self.db.accounts[self.index(&rule.id)?];
             if !matches!(account.provider.as_str(), "codex" | "claude") {
                 return Err("自动额度策略只支持 Codex 和 Claude 账号");
+            }
+            if rule.prefer_credits && account.provider != "codex" {
+                return Err("只有 Codex 账号能设置积分优先");
             }
             self.external_rule_allowed(&rule.id)?;
         }
@@ -133,6 +142,17 @@ impl Accounts {
                 "tasks":r.tasks.iter().map(|t|json!({"thread_id":t.thread_id,"state":t.state})).collect::<Vec<_>>() }))})
     }
     pub(super) fn observe_strategy_usage(&mut self, value: &Value) {
+        if let Some(owner) = value["owner"].as_str()
+            && let Some(account) = self.db.accounts.iter().find(|a| {
+                a.provider == "codex"
+                    && a.native
+                    && a.metadata.as_ref().is_some_and(|m| m.owner == owner)
+            })
+            && let Some(data) = value.get("creditObservation")
+            && let Ok(credits) = serde_json::from_value(data.clone())
+        {
+            self.quota.observe_credits(&account.id, &credits, now());
+        }
         let v = &value["usageObservation"];
         if let (Some(owner), Ok(observation)) = (
             v["owner"].as_str(),
@@ -152,7 +172,10 @@ impl Accounts {
             self.automation.observation = None;
         }
     }
-    fn strategy_observation(&self, account: &Account) -> Option<automation::Observation> {
+    pub(super) fn strategy_observation(
+        &self,
+        account: &Account,
+    ) -> Option<automation::Observation> {
         let http = self.quota.automation_observation(&account.id, now());
         // While an episode is latched only a newly completed access-only GET can release it.
         if self.db.automation.latches.contains_key(&account.id) {
@@ -233,6 +256,26 @@ impl Accounts {
         }
         None
     }
+    /// This affects only leaving a login. Never make a standby account a candidate on
+    /// the strength of its paid balance or let it influence the weekly burn rate.
+    fn credit_hold(&self, current: &Account, rule: &automation::Rule) -> Option<CreditHold> {
+        if current.provider != "codex"
+            || !current.native
+            || !rule.prefer_credits
+            || !rule.participate
+            || !rule.order.switches()
+        {
+            return None;
+        }
+        match self.quota.codex_credits(&current.id, now()) {
+            Some(credits) if credits.state == crate::quota::CreditState::Available => {
+                Some(CreditHold::Available)
+            }
+            None if self.quota.needs_credit_check(&current.id) => Some(CreditHold::Verifying),
+            _ => None,
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn strategy_action(
         &self,
@@ -264,6 +307,15 @@ impl Accounts {
         let mut reset = (depleted && rule.order.resets() && latch.is_none())
             .then(|| self.quota.automatic_credit(&current.id, now()))
             .flatten();
+        if self.credit_hold(current, rule).is_some() {
+            // SwitchFirst must not fall through to a card just because the login is staying.
+            // Expiring cards are handled independently before this decision.
+            let action = match (rule.order, reset) {
+                (automation::Order::ResetFirst, Some(card)) => Action::Reset(card),
+                _ => Action::None,
+            };
+            return (action, None);
+        }
         let fable = self.fable_in_use(current);
         let target = (rule.order.switches() && self.strategy_switch_blocker(current).is_none())
             .then(|| self.relay_target(current, fable))
@@ -325,6 +377,7 @@ impl Accounts {
         let rule = self.rule(&current.id).filter(|r| r.participate)?;
         (config.enabled.on(provider)
             && rule.order.switches()
+            && self.credit_hold(current, rule).is_none()
             && self.strategy_switch_blocker(current).is_none())
         .then_some(current)
     }
@@ -385,6 +438,16 @@ impl Accounts {
         let depleted = observation.remaining <= f64::from(rule.below);
         if !depleted && !self.fable_low(account) {
             return format!("额度充足，高于见底线 {}%", rule.below);
+        }
+        if let Some(hold) = self.credit_hold(account, rule) {
+            return match hold {
+                CreditHold::Verifying => "正在确认积分余额，暂不换号",
+                CreditHold::Available if observation.remaining > 0.0 => {
+                    "还有积分，套餐用完后继续用这个账号"
+                }
+                CreditHold::Available => "套餐已用完，还有积分，继续用这个账号",
+            }
+            .into();
         }
         let mut reasons = vec![];
         if rule.order.resets() && depleted {
@@ -544,6 +607,12 @@ impl Accounts {
             let resetting = matches!(action, Action::Reset(_));
             let result = match action {
                 Action::None => {
+                    if self.rule(&id).is_some_and(|rule| {
+                        observation.remaining <= f64::from(rule.below)
+                            && self.credit_hold(&account, rule) == Some(CreditHold::Verifying)
+                    }) {
+                        self.quota.verify_credits(&id, now());
+                    }
                     let message = self.strategy_waiting(&account, &observation);
                     self.automation.account_messages.insert(id, message);
                     continue;

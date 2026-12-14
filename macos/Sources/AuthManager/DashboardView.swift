@@ -167,7 +167,9 @@ private struct Sidebar: View {
                 item(.codex, GlyphTile.name("codex"), glyph: .provider("codex")) {
                     HStack(spacing: 6) {
                         if desktopTrouble { Circle().fill(Palette.attentionDot).frame(width: 6, height: 6) }
-                        if let lowest = directory?.current("codex")?.lowestPrimary { trailingText("\(lowest)%") }
+                        if let credits = directory?.current("codex")?.prominentCredits {
+                            trailingText("积分").help(credits.summary)
+                        } else if let lowest = directory?.current("codex")?.lowestPrimary { trailingText("\(lowest)%") }
                     }
                 }
                 .accessibilityLabel(desktopTrouble ? "Codex，Codex 桌面\(wiring?.lost == true ? "没连上" : "还没接管")" : "Codex")

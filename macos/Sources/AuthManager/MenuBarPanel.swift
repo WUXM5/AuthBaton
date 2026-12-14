@@ -150,7 +150,16 @@ struct MenuBarPanel: View {
                     Spacer(minLength: 0)
                     if shown && !compact { Pill("菜单栏", style: .brand, small: true).fixedSize().help("菜单栏显示的是它；右键菜单栏图标可以改") }
                 }
-                Ring(values: windows.map(\.remaining), size: size).padding(.top, 7)
+                if let credits = current?.prominentCredits {
+                    VStack(spacing: 2) {
+                        Text(credits.amount ?? "有积分").font(.system(size: compact ? 15 : 21, weight: .semibold, design: .rounded))
+                            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
+                        if credits.amount != nil { Text("可用积分").font(.system(size: 10)) }
+                    }
+                    .foregroundStyle(Palette.deep).frame(height: size).padding(.top, 7)
+                } else {
+                    Ring(values: windows.map(\.remaining), size: size).padding(.top, 7)
+                }
                 HStack(spacing: 5) {
                     if let current { Seal(current.displayName, style: current.external != nil ? .external : .inUse, size: 15) }
                     Text(accountName: current?.displayName ?? (antigravity?.unknownLogin != nil ? "没存的登录" : "没有在用的账号"))
@@ -163,6 +172,10 @@ struct MenuBarPanel: View {
                 Text(antigravity?.ringCaption(compact: compact) ?? caption(current, windows))
                     .font(.system(size: 10)).foregroundStyle(Palette.ink3).monospacedDigit().lineLimit(1)
                     .padding(.top, 2)
+                if let credits = current?.usageCredits, current?.prominentCredits == nil {
+                    Text(credits.summary).font(.system(size: 10)).monospacedDigit().foregroundStyle(Palette.ink2)
+                        .lineLimit(1).minimumScaleFactor(0.8).padding(.top, 2)
+                }
             }
             .padding(antigravity != nil && compact ? 8 : 10)
             .frame(maxWidth: .infinity)
@@ -176,6 +189,10 @@ struct MenuBarPanel: View {
 
     private func caption(_ account: ManagedAccount?, _ windows: [AccountQuota]) -> String {
         guard let account else { return " " }
+        if let credits = account.prominentCredits {
+            if let index = windows.indexRefillingLast(below: 0) { return windows[index].refill() }
+            return credits.subscriptionExhausted ? "套餐额度已用完" : " "
+        }
         if windows.count >= 2 { return windows.map { "\($0.shortLabel) \($0.remaining)%" }.joined(separator: " · ") }
         return windows.first?.refill() ?? account.quotaCaption ?? " "
     }
@@ -604,6 +621,9 @@ struct SwitchRow: View {
                 if next { PointerMark().fill(Palette.brand).frame(width: 6, height: 7.5).help(meaning) }
                 if account.needsAction { Circle().fill(Palette.attentionDot).frame(width: 5, height: 5) }
                 Spacer(minLength: 3.5)
+                if let credits = account.usageCredits, credits.state == .available {
+                    CodexCreditBadge(credits: credits)
+                }
                 if let lowest = account.lowestPrimary {
                     QuotaBar(remaining: lowest, height: 3.5).frame(width: 44)
                     Text("\(lowest)%").font(.system(size: 11)).foregroundStyle(Palette.ink2).monospacedDigit()

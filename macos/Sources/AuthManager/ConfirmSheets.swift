@@ -397,7 +397,7 @@ struct ResetSheet: View {
     // The card being spent, drawn as a ticket: which one on the left, how many stay on the right.
     private var ticket: some View {
         // Listed Codex credits, or Claude's official count; nil when Claude's count did not come back.
-        let count = account.provider == "claude" ? account.creditCount : account.codexCredits.count
+        let count = account.provider == "claude" ? account.creditCount : account.codexResetCards.count
         return HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(retry ? "重试上次操作" : offer.map { ClaudeResetKind.phrase("用这张", $0.kind) } ?? "用这张")

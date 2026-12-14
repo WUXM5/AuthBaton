@@ -226,6 +226,9 @@ struct CodexRelayRow: View {
             Text(accountName: account.displayName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
             CloudBadge(account: account, size: 11)
             Pill("在用", style: .brand, small: true)
+            if let credits = account.usageCredits, credits.state == .available {
+                CodexCreditBadge(credits: credits)
+            }
             Spacer(minLength: 8)
             if let rule, rule.participate { RelayRuleChip(rule: rule, open: editing) }
             HStack(spacing: 3) {
@@ -298,6 +301,22 @@ struct CodexRelayRow: View {
     }
 }
 
+struct CodexCreditBadge: View {
+    let credits: CodexUsageCredits
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "diamond").font(.system(size: 9, weight: .medium))
+            Text(credits.amount ?? "有积分").font(.system(size: 11, weight: .semibold))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .foregroundStyle(Palette.deep)
+        .help(credits.summary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(credits.summary)
+    }
+}
+
 // A row's numbers: the windows as small bars, or why there are none.
 struct CodexRowQuota: View {
     @EnvironmentObject private var service: ServiceController
@@ -306,7 +325,9 @@ struct CodexRowQuota: View {
     var wide = false
 
     var body: some View {
-        if account.primaryWindows.isEmpty {
+        if account.primaryWindows.isEmpty, let credits = account.usageCredits {
+            Text(credits.summary).font(.system(size: 11)).foregroundStyle(Palette.ink2)
+        } else if account.primaryWindows.isEmpty {
             Text(account.usage?.refreshing == true || service.quotaRequests.contains(account.id) ? "正在查询…" : account.quotaCaption ?? "额度暂不可查")
                 .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
         } else {
@@ -316,6 +337,8 @@ struct CodexRowQuota: View {
                     .opacity(account.external?.trouble == true ? 0.48 : 1)
                 if account.usage?.refreshing == true || service.quotaRequests.contains(account.id) {
                     ProgressView().controlSize(.mini).help("正在查询额度")
+                } else if let credits = account.usageCredits, credits.state == .available {
+                    CodexCreditBadge(credits: credits)
                 }
             }
         }

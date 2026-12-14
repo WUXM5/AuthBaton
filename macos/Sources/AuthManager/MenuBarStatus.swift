@@ -117,11 +117,13 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
         let reminded = !ExpiryReminder.all(directory?.accounts ?? [], dismissed: ReminderStore.dismissed()).isEmpty
         let offline = !service.isConnected && !service.isConnecting
         let image = BrandArtwork.menuIcon(badge: offline || urgent ? .systemRed : reminded ? .systemOrange : nil)
-        let title = lowest.map { " \($0)%" } ?? ""
+        let credits = provider == "codex" ? directory?.current("codex")?.prominentCredits : nil
+        let title = credits != nil ? " 积分" : lowest.map { " \($0)%" } ?? ""
+        let detail = credits.map { "，Codex \($0.summary)" } ?? lowest.map { "，\(GlyphTile.name(provider)) 剩 \($0)%" } ?? ""
         if button.image !== image { button.image = image }
         if button.title != title { button.title = title }
         button.setAccessibilityLabel(offline ? "AuthBaton，后台服务未连接" : urgent ? "AuthBaton，有待处理的事项"
-                                     : "AuthBaton" + (lowest.map { "，\(GlyphTile.name(provider)) 剩 \($0)%" } ?? ""))
+                                     : "AuthBaton" + detail)
     }
 
     // Opening waits a moment so passing over the icon does nothing; closing waits so the pointer can cross

@@ -2,6 +2,9 @@ use super::*;
 use crate::automation::{Config, Enabled, LatchKind, Order, Phase, Rule};
 use crate::codex_api::{Access, Request, Response, Transport};
 
+#[path = "codex_credit_tests.rs"]
+mod codex_credit_tests;
+
 fn response(request: &Request, used: u64) -> Response {
     Response {
         status: 200,

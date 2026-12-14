@@ -167,6 +167,7 @@ fn rule(id: &str, order: crate::automation::Order, below: u8) -> crate::automati
         order,
         participate: true,
         below,
+        prefer_credits: false,
     }
 }
 
@@ -1382,6 +1383,7 @@ fn only_accounts_the_local_strategy_resets_are_paced_toward_their_line() {
         order,
         participate,
         below: 5,
+        prefer_credits: false,
     };
     manager.db.automation.config = Config {
         enabled: crate::automation::Enabled::both(true),

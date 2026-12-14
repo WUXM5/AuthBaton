@@ -24,7 +24,24 @@ struct QuotaFigures<Trailing: View>: View {
         let windows = Array(account.primaryWindows.prefix(2))
         let waiting = refillWhenLow ? notch.flatMap { windows.indexRefillingLast(below: $0) } : nil
         VStack(alignment: .leading, spacing: 10) {
-            if windows.isEmpty {
+            if let credits = account.prominentCredits {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(credits.amount ?? "有积分")
+                        .font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit()
+                        .foregroundStyle(Palette.ink).lineLimit(1).minimumScaleFactor(0.6)
+                    if credits.amount != nil {
+                        Text("可用积分").font(.system(size: 12)).foregroundStyle(Palette.ink3).fixedSize()
+                    }
+                }
+                if let index = windows.indexRefillingLast(below: 0) {
+                    let window = windows[index]
+                    trailingRow(text: "\(window.shortLabel)额度已用完 · \(window.refill(exact: exact))")
+                } else {
+                    // A desktop event can be ahead of the window times from the latest full query.
+                    trailingRow(text: credits.subscriptionExhausted ? "套餐额度已用完" : nil)
+                }
+                extraRows
+            } else if windows.isEmpty {
                 Figure(value: nil, size: size)
                 Text(account.quotaCaption ?? "额度暂不可查").font(.system(size: 12)).foregroundStyle(Palette.ink3)
                 trailingRow(text: nil)
@@ -76,6 +93,12 @@ struct QuotaFigures<Trailing: View>: View {
                 }
                 if let caption = account.quotaCaption { Text(caption).font(.system(size: 11)).foregroundStyle(Palette.ink3) }
                 HStack(spacing: 7) { trailing }
+            }
+            if let credits = account.usageCredits, account.prominentCredits == nil {
+                Label(credits.summary, systemImage: "diamond")
+                    .font(.system(size: 12, weight: .medium)).monospacedDigit()
+                    .foregroundStyle(credits.state == .available ? Palette.deep : Palette.ink2)
+                    .help("套餐额度用完后，Codex 会自动使用可用积分。积分和重置卡分别计算。")
             }
         }
     }

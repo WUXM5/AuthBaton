@@ -21,6 +21,7 @@ fn active(id: &str) -> Value {
 }
 
 struct Server {
+    notify: Vec<Value>,
     owner: &'static str,
     threads: Vec<Value>,
     requests: Vec<String>,
@@ -54,6 +55,13 @@ impl Server {
             }
             "getAuthStatus" => {
                 assert_eq!(p["refreshToken"], false);
+                for params in self.notify.drain(..) {
+                    send(
+                        socket,
+                        json!({"method":"account/rateLimits/updated","params":params}),
+                    )
+                    .unwrap();
+                }
                 if self.owner.is_empty() {
                     json!({"authMethod":null,"requiresOpenaiAuth":true})
                 } else {
@@ -140,6 +148,7 @@ impl Fixture {
             let _ = serve(client, rx, tx);
         });
         let state = Arc::new(Mutex::new(Server {
+            notify: vec![],
             owner: "a",
             threads,
             refuse: None,
@@ -404,7 +413,28 @@ fn connection_identity_and_batch_id_are_both_required() {
 }
 
 #[test]
+fn credit_only_desktop_updates_keep_their_owner_and_ignore_other_limits() {
+    let f = Fixture::new(vec![]);
+    f.server.lock().unwrap().notify = vec![
+        json!({"rateLimits":{"limitId":"codex","credits":{"hasCredits":true,
+            "unlimited":false,"balance":"5.2500","extra":"never-forward"}}}),
+        json!({"rateLimits":{"limitId":"review","credits":{"hasCredits":false,"unlimited":false}}}),
+        json!({"rateLimits":{"limitId":"codex","credits":null,"spendControlReached":false}}),
+    ];
+    let value = f.call("poll", Value::Null);
+    assert!(!value.to_string().contains("never-forward"));
+    let credits: crate::quota::CreditReadings =
+        serde_json::from_value(value["creditObservation"].clone()).unwrap();
+    let status = credits.status(crate::status::now()).unwrap();
+    assert_eq!(json!(status)["balance"], "5.25");
+    assert!(value["usageObservation"].is_null());
+    f.server.lock().unwrap().owner = "b";
+    assert!(f.call("poll", Value::Null)["creditObservation"]["funds"].is_null());
+}
+
+#[test]
 fn quota_uses_only_current_valid_codex_windows() {
+    let usage = |owner: &str, params: &Value, now| usage(owner, codex_bucket(params)?, now);
     let mut p = json!({"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":30,"resetsAt":250},"secondary":{"usedPercent":97,"resetsAt":350}}}});
     let v = usage("a", &p, 100).unwrap();
     assert_eq!(v["remaining"], 3.0);

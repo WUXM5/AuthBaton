@@ -139,6 +139,7 @@ struct Session {
     observed: Option<String>,
     bound: Option<String>,
     usage: Option<Value>,
+    credits: crate::quota::CreditReadings,
     login: Option<bool>,
     updated: bool,
     batch: Option<tasks::Batch>,
@@ -164,6 +165,7 @@ fn serve(stream: UnixStream, jobs: Receiver<Job>, refresh: SyncSender<Request>) 
         observed: None,
         bound: None,
         usage: None,
+        credits: Default::default(),
         login: None,
         updated: false,
         batch: None,
@@ -219,12 +221,17 @@ impl Session {
                 self.observed = None;
                 self.bound = None;
                 self.usage = None;
+                self.credits = Default::default();
             }
             Some("account/rateLimits/updated") => {
                 if let Some(owner) = &self.observed
-                    && let Some(usage) = usage(owner, p, crate::status::now())
+                    && let Some(bucket) = codex_bucket(p)
                 {
-                    self.usage = Some(usage);
+                    let now = crate::status::now();
+                    self.credits.observe(bucket, now);
+                    if let Some(usage) = usage(owner, bucket, now) {
+                        self.usage = Some(usage);
+                    }
                 }
             }
             _ => {}
@@ -295,11 +302,15 @@ impl Session {
         };
         if owner != self.observed {
             self.usage = None;
+            self.credits = Default::default();
             self.bound = None;
             self.observed = owner;
         }
         value["boundOwner"] = json!(self.bound);
         value["usageObservation"] = json!(self.usage);
+        if self.observed.is_some() {
+            value["creditObservation"] = json!(self.credits);
+        }
         Ok(value)
     }
     fn identity(&mut self, owner: &str) -> Result<Value> {
@@ -400,14 +411,16 @@ impl Session {
     }
 }
 
-fn usage(owner: &str, p: &Value, now: u64) -> Option<Value> {
+fn codex_bucket(p: &Value) -> Option<&Value> {
     let bucket = p["rateLimitsByLimitId"]
         .get("codex")
         .filter(|b| !b.is_null())
         .unwrap_or(&p["rateLimits"]);
-    if !bucket["limitId"].is_null() && bucket["limitId"] != "codex" {
-        return None;
-    }
+    (bucket.is_object() && (bucket["limitId"].is_null() || bucket["limitId"] == "codex"))
+        .then_some(bucket)
+}
+
+fn usage(owner: &str, bucket: &Value, now: u64) -> Option<Value> {
     let mut remaining = 100.0f64;
     let mut expires = u64::MAX;
     for w in [&bucket["primary"], &bucket["secondary"]]

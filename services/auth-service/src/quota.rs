@@ -8,6 +8,9 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::thread::JoinHandle;
 
+mod credits;
+pub(crate) use credits::{CreditReadings, CreditState, CreditStatus};
+
 pub const INTERVAL: u64 = 300;
 /// The wait after a reading: asked for again before it turns stale (`INTERVAL`, as the strategy
 /// reads it), since queries run one at a time and each takes a second or two.
@@ -111,6 +114,7 @@ struct Outcome {
     message: &'static str,
     windows: Vec<Window>,
     delay: u64,
+    credits: CreditReadings,
     reset_credits: Option<crate::resets::Credits>,
     claude_resets: Option<crate::claude_resets::Status>,
 }
@@ -121,6 +125,7 @@ impl Outcome {
             message,
             windows: vec![],
             delay: INTERVAL,
+            credits: CreditReadings::default(),
             reset_credits: None,
             claude_resets: None,
         }
@@ -315,6 +320,7 @@ fn query_claude(
                 message: "额度已检查",
                 windows,
                 delay: INTERVAL,
+                credits: CreditReadings::default(),
                 reset_credits: None,
                 claude_resets: Some(crate::claude_resets::parse(&body)),
             },
@@ -348,19 +354,26 @@ fn query(access: Access, transport: Transport, time: u64) -> Outcome {
                     .map(|result| result.body)
                     .unwrap_or(Value::Null);
                 let reset_credits = crate::resets::Credits::parse(&details, &response.body);
-                match windows(&response.body) {
-                    Ok(windows) => Outcome {
-                        state: "ready",
-                        message: "额度已更新",
-                        windows,
-                        delay: INTERVAL,
-                        reset_credits,
-                        claude_resets: None,
-                    },
-                    Err(_) => Outcome::failure(
-                        "unavailable",
-                        "额度响应缺少有效窗口，未知额度不当作可用",
-                    ),
+                let credits = CreditReadings::from_usage(&response.body, time);
+                let windows = match windows(&response.body) {
+                    Ok(windows) => windows,
+                    // Credit-only accounts have no subscription window to rank or relay on.
+                    Err(_) if credits.status(time).is_some() => vec![],
+                    Err(_) => {
+                        return Outcome::failure(
+                            "unavailable",
+                            "额度响应缺少有效窗口，未知额度不当作可用",
+                        );
+                    }
+                };
+                Outcome {
+                    state: "ready",
+                    message: "额度已更新",
+                    windows,
+                    delay: INTERVAL,
+                    credits,
+                    reset_credits,
+                    claude_resets: None,
                 }
             }
             401 => Outcome::failure(
@@ -376,6 +389,14 @@ fn query(access: Access, transport: Transport, time: u64) -> Outcome {
         },
         Err(_) => Outcome::failure("retry", "额度查询网络异常或超时，稍后自动重试"),
     }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum CreditCheck {
+    #[default]
+    Idle,
+    Requested,
+    Verified,
 }
 
 #[derive(Clone, Serialize)]
@@ -397,6 +418,10 @@ pub struct Snapshot {
     /// Successful readings (time, remaining %) of the last `LOOKBACK` seconds while quota fell.
     #[serde(skip)]
     readings: Vec<(u64, f64)>,
+    #[serde(skip)]
+    credits: CreditReadings,
+    #[serde(skip)]
+    credit_check: CreditCheck,
     reset_credits: Option<crate::resets::Credits>,
     claude_resets: Option<crate::claude_resets::Status>,
 }
@@ -413,6 +438,8 @@ impl Default for Snapshot {
             queued: false,
             line: None,
             readings: vec![],
+            credits: CreditReadings::default(),
+            credit_check: CreditCheck::Idle,
             reset_credits: None,
             claude_resets: None,
         }
@@ -487,6 +514,41 @@ pub struct Runtime {
     pub claude_transport: Option<crate::maintenance::Transport>,
 }
 impl Runtime {
+    pub fn observe_credits(&mut self, id: &str, update: &CreditReadings, time: u64) {
+        let entry = self.entries.entry(id.to_owned()).or_default();
+        entry
+            .credits
+            .merge(update, entry.attempted_at.unwrap_or_default());
+        if entry.credits.status(time).is_some() {
+            entry.credit_check = CreditCheck::Idle;
+        }
+    }
+
+    pub fn codex_credits(&self, id: &str, time: u64) -> Option<CreditStatus<'_>> {
+        let entry = self.entries.get(id)?;
+        if matches!(entry.state, "unauthorized" | "forbidden" | "expired") {
+            return None;
+        }
+        entry.credits.status(time)
+    }
+
+    /// Missing metadata at the line defers a switch for one successful full reading.
+    /// Never shorten a rate-limit or failure wait. A missing field on the retry cannot
+    /// lock this login in place forever.
+    pub fn needs_credit_check(&self, id: &str) -> bool {
+        self.entries.get(id).is_none_or(|entry| {
+            entry.credit_check != CreditCheck::Verified || entry.state != "ready"
+        })
+    }
+
+    pub fn verify_credits(&mut self, id: &str, time: u64) {
+        let entry = self.entries.entry(id.to_owned()).or_default();
+        if entry.credit_check == CreditCheck::Idle {
+            entry.credit_check = CreditCheck::Requested;
+            self.sooner(time, |key, state| key == id && state == "ready");
+        }
+    }
+
     pub fn automation_observation(
         &self,
         id: &str,
@@ -771,8 +833,21 @@ impl Runtime {
         if outcome.state == "ready" {
             entry.checked_at = Some(time);
             entry.windows = outcome.windows;
+            let mut credits = outcome.credits;
+            credits.merge(&entry.credits, entry.attempted_at.unwrap_or(time));
+            entry.credits = credits;
+            entry.credit_check = if entry.credit_check == CreditCheck::Requested
+                && entry.credits.status(time).is_none()
+            {
+                CreditCheck::Verified
+            } else {
+                CreditCheck::Idle
+            };
             entry.reset_credits = outcome.reset_credits;
             entry.claude_resets = outcome.claude_resets;
+        } else if matches!(outcome.state, "unauthorized" | "forbidden" | "expired") {
+            entry.credits = CreditReadings::default();
+            entry.credit_check = CreditCheck::Idle;
         }
         entry.state = outcome.state;
         entry.message = outcome.message;
@@ -874,6 +949,7 @@ impl Runtime {
                 window("7 天窗口", weekly_used, None),
             ],
             delay: INTERVAL,
+            credits: CreditReadings::default(),
             reset_credits: None,
             claude_resets: None,
         };
@@ -913,6 +989,7 @@ impl Runtime {
             windows,
             delay: INTERVAL,
             // Codex reset credits as their endpoint lists them, else Claude's usage body.
+            credits: CreditReadings::default(),
             reset_credits: resets
                 .filter(|r| r.get("credits").is_some())
                 .and_then(|r| crate::resets::Credits::parse(r, &Value::Null)),
@@ -989,6 +1066,7 @@ mod tests {
                 message: "额度已检查",
                 windows: claude_windows(&body).unwrap(),
                 delay: INTERVAL,
+                credits: CreditReadings::default(),
                 reset_credits: None,
                 claude_resets: None,
             };
@@ -1055,6 +1133,7 @@ mod tests {
             message: "synthetic",
             windows: vec![Window::default()],
             delay: INTERVAL,
+            credits: CreditReadings::default(),
             reset_credits: None,
             claude_resets: Some(crate::claude_resets::parse(
                 &json!({"cedar_ember":{"eligible":true,"grants":[{"resets_left":2}]}}),
@@ -1104,6 +1183,71 @@ mod tests {
     }
 
     #[test]
+    fn credit_only_response_never_invents_a_subscription_or_a_reset_card() {
+        let result = query(
+            access(),
+            |_, request| {
+                let body = match request {
+                    Request::Usage => {
+                        json!({"credits":{"has_credits":true, "unlimited":false,"balance":"8.15"}})
+                    }
+                    Request::ResetCredits => Value::Null,
+                    Request::Consume { .. } => panic!("a balance must never be redeemed"),
+                };
+                Ok(Response {
+                    status: 200,
+                    body,
+                    retry_after: None,
+                })
+            },
+            1,
+        );
+        let mut runtime = Runtime::default();
+        runtime.complete("a", result, 2);
+        assert_eq!(
+            runtime.codex_credits("a", 2).unwrap().state,
+            CreditState::Available
+        );
+        assert!(runtime.automation_observation("a", 2).is_none());
+        assert!(runtime.automatic_credit("a", 2).is_none());
+        assert!(runtime.order_reading("a", 2).is_none());
+        runtime.complete("a", query(access(), rejected, 3), 4);
+        assert!(runtime.codex_credits("a", 4).is_none());
+    }
+
+    #[test]
+    fn credit_recheck_respects_backoff_and_an_inflight_get_cannot_revive_spent_funds() {
+        let mut runtime = Runtime::default();
+        runtime.complete("a", query(access(), limited, 1), 1);
+        runtime.verify_credits("a", 2);
+        assert!(!runtime.due("a", 1800));
+        assert!(runtime.needs_credit_check("a"));
+        assert!(runtime.due("a", 1801));
+        runtime.admit("a", Ok(()), None, 1801);
+        let mut get = reading(100.);
+        get.credits = CreditReadings::from_usage(
+            &json!({"credits":{
+                "has_credits":true,"unlimited":false,"balance":"19.99"
+            }}),
+            1801,
+        );
+        let mut event = CreditReadings::default();
+        event.observe(
+            &json!({"credits":{"hasCredits":false,"unlimited":false,"balance":"0"}}),
+            1802,
+        );
+        runtime.observe_credits("a", &event, 1803);
+        runtime.complete("a", get, 1804);
+        assert_eq!(
+            runtime.codex_credits("a", 1804).unwrap().state,
+            CreditState::Empty
+        );
+        assert!(runtime.codex_credits("a", 2103).is_none());
+        runtime.forget("a");
+        assert!(runtime.codex_credits("a", 1804).is_none());
+    }
+
+    #[test]
     fn expired_access_never_calls_transport_and_401_never_refreshes() {
         fn never(_: &Access, _: &Request) -> Result<Response> {
             panic!("expired access must not make an HTTP request")
@@ -1131,6 +1275,7 @@ mod tests {
             Outcome {
                 state: "ready",
                 message: "ok",
+                credits: CreditReadings::default(),
                 reset_credits: None,
                 claude_resets: None,
                 windows: vec![Window {
@@ -1195,6 +1340,7 @@ mod tests {
                 ..Window::default()
             }],
             delay: INTERVAL,
+            credits: CreditReadings::default(),
             reset_credits: None,
             claude_resets: None,
         }
