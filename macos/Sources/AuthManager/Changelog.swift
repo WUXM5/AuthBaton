@@ -21,6 +21,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.49.0", month: 12, day: 14, items: [
+            .init(title: "Codex 账号能看积分余额了",
+                  detail: "账号卡片和菜单栏面板分开显示积分和套餐额度。套餐用完后，有可用积分就把余额放大显示。"),
+            .init(title: "换号前先用积分",
+                  detail: "在自动接力队列里点开账号的见底规则，打开「换号前优先使用积分」。每个账号都能单独设置，默认关闭。"),
+            .init(title: "想留着重置卡就选「只换号」",
+                  detail: "开启积分优先后，选「只换号」就会在积分用完后再换号。这个开关只管换号，关闭后继续使用仍可能扣积分。"),
+        ]),
         ReleaseNote(version: "0.48.3", month: 12, day: 12, items: [
             .init(title: "Dock 里不再多出 CodexCLI",
                   detail: "开启热切换后，Codex 服务在后台运行，Dock 里只显示桌面应用的图标。"),
