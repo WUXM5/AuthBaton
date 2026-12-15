@@ -47,8 +47,8 @@ struct LoginView: View {
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.ring, lineWidth: 1))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.system(size: 14, weight: .bold)).lineLimit(1)
-                    Text(provider == "codex" ? "官方设备授权 · 登录信息由 Codex 保存" : "官方 Claude CLI 登录 · 认证保存在本机")
-                        .font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                    Text(verbatim: subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if let attempt {
@@ -91,8 +91,22 @@ struct LoginView: View {
         Binding(get: { text.wrappedValue }, set: { text.wrappedValue = $0; flag.wrappedValue = true })
     }
 
+    // Keep the target visible while the browser is open and when the result comes back.
+    private var claudeRelogin: ManagedAccount? {
+        provider == "claude" && cloudAccountID == nil ? account : nil
+    }
+
+    private var subtitle: String {
+        if let target = claudeRelogin {
+            let email = target.identity.flatMap { $0.contains("@") ? $0 : nil }
+            return [email ?? target.displayName, target.plan?.uppercased()].compactMap { $0 }.joined(separator: " · ")
+        }
+        return provider == "codex" ? "官方设备授权 · 登录信息由 Codex 保存" : "官方 Claude CLI 登录 · 认证保存在本机"
+    }
+
     private var title: String {
         if let expect, adding { return "用 \(expect) 登 Code" }
+        if claudeRelogin != nil { return "重新登录 Claude Code" }
         if attempt != nil { return "登录 \(name)" }
         if cloudAccountID != nil { return account.map { "更新「\($0.displayName)」的云端登录" } ?? "重新登录并更新云端" }
         if let account { return "重新登录「\(account.displayName)」" }
@@ -222,8 +236,10 @@ struct LoginView: View {
                     }
                     .buttonStyle(.pill(.secondary, height: 32))
                 }
-                Text("复制后可以在别的浏览器或浏览器身份里登录")
+                Text(claudeRelogin == nil ? "复制后可以在别的浏览器或浏览器身份里登录"
+                     : "请用原账号授权，选回原来的团队或个人空间。\n浏览器里登录了别的账号？请复制链接到无痕窗口。")
                     .font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity)
             .padding(17)
@@ -273,7 +289,8 @@ struct LoginView: View {
                 } else {
                     Icon(attempt.phase == "succeeded" ? .check : .info, size: 15, color: attempt.phase == "succeeded" ? Palette.solid : Palette.attention)
                 }
-                Text(attempt.phaseLabel).font(.system(size: 12, weight: .semibold))
+                Text(claudeRelogin != nil && attempt.phase == "failed" ? "未完成重新登录" : attempt.phaseLabel)
+                    .font(.system(size: 12, weight: .semibold))
             }
             .padding(.top, 19)
             Text(attempt.message).font(.system(size: 11)).foregroundStyle(Palette.ink3)

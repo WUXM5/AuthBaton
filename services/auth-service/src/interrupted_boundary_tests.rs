@@ -373,6 +373,48 @@ fn a_login_that_ends_without_a_result_leaves_the_account_maintained() {
 }
 
 #[test]
+fn claude_relogin_explains_which_identity_changed_and_keeps_both_logins() {
+    let fixture = Fixture::new();
+    let mut manager = fixture.manager();
+    let a = claude("a", "SYNTHETIC_A_REFRESH");
+    let b = claude("b", "SYNTHETIC_B_REFRESH");
+    for (id, login) in [("a", &a), ("b", &b)] {
+        manager.db.accounts.push(account(id, login, false));
+        fixture.platform.vault_write(id, &login.encoded()).unwrap();
+    }
+    for (user, org, reason) in [
+        ("a", "other-org", "授权的组织不同"),
+        ("b", "synthetic-org", "列表中的另一个"),
+        ("c", "synthetic-org", "与原账号不同"),
+        ("c", "other-org", "与原账号不同"),
+    ] {
+        manager.db.accounts[0].pending_profile = Some("relogin-a".into());
+        let staged = manager.staging("claude", "relogin-a").unwrap();
+        let mut fresh = claude(user, "SYNTHETIC_FRESH");
+        fresh.identity["organizationUuid"] = json!(org);
+        // A matching email alone must never authorize an overwrite.
+        fresh.identity["emailAddress"] = a.identity["emailAddress"].clone();
+        write_json(
+            &staged.directory.join(".credentials.json"),
+            &json!({"claudeAiOauth":fresh.credential}),
+        )
+        .unwrap();
+        write_json(&staged.config, &json!({"oauthAccount":fresh.identity})).unwrap();
+        let result = ended_login(&mut manager, "a", "succeeded").state.unwrap();
+        assert_eq!(result.phase, "failed");
+        assert!(result.message.contains(reason), "{}", result.message);
+        assert!(!result.message.contains("新账号添加"));
+        assert!(!result.message.contains('@') && !result.message.contains(org));
+        assert_eq!(manager.db.accounts.len(), 2);
+        assert_eq!(manager.db.accounts[0].state, "saved");
+        assert!(manager.db.accounts[0].pending_profile.is_none());
+        assert!(!staged.directory.exists());
+        assert_eq!(fixture.platform.vault_read("a").unwrap(), a.encoded());
+        assert_eq!(fixture.platform.vault_read("b").unwrap(), b.encoded());
+    }
+}
+
+#[test]
 fn a_saved_login_takes_its_staging_directory_with_it() {
     let fixture = Fixture::new();
     let mut manager = fixture.manager();
@@ -382,7 +424,9 @@ fn a_saved_login_takes_its_staging_directory_with_it() {
     entry.pending_profile = Some("relogin-a".into());
     manager.db.accounts.push(entry);
     let staged = manager.staging("claude", "relogin-a").unwrap();
-    let fresh = claude("a", "SYNTHETIC_A_FRESH_LOGIN");
+    let mut fresh = claude("a", "SYNTHETIC_A_FRESH_LOGIN");
+    // A display email may change without changing the account or its organization.
+    fresh.identity["emailAddress"] = json!("updated@example.invalid");
     write_json(
         &staged.directory.join(".credentials.json"),
         &json!({"claudeAiOauth":fresh.credential}),

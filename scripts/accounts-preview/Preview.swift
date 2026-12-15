@@ -62,7 +62,7 @@ import Vision
         let order = try Fixture.decoder.decode(ResetHistoryPage.self, from: Data(#"{"entries":[{"id":"s-5:0","account_id":"c-a","account_label":"a***@team.dev","source":"automatic","started_at":1790389804,"finished_at":1790389806,"outcome":"switch_back","message":"换回 a***@team.dev：周额度明天 14:00 重置，还剩 45%","trigger":null,"retry":false,"provider":"claude"},{"id":"s-4:0","account_id":"synthetic-p","account_label":"Codex · 12345678（个人）","source":"automatic","started_at":1790349322,"finished_at":1790349324,"outcome":"card_kept","message":"没用重置卡：周额度明天 11:00 自然重置，换到 Codex · nova","trigger":null,"retry":false,"provider":"codex"}],"next_cursor":null,"total":2}"#.utf8))
         return ResetHistoryPage(entries: order.entries + page.entries, nextCursor: nil, total: page.total + order.total)
     }
-    func clearLogin() {}
+    func clearLogin() { login = nil; loginTarget = nil }
     func cancelLogin() async {}
     func startLogin(provider: String, label: String, accountID: String? = nil, cloudAccountID: String? = nil) async { calls.append("accounts.login \(provider)") }
     func readClientSignIns() async {}
@@ -2398,6 +2398,39 @@ extension NSWindow {
         Driver.press("在后台等待", .exact)
         state.login = nil
         state.loginTarget = nil
+    }
+    section(75, "Claude Code 重新登录时一直显示目标账号，授权组织不同时可重试") {
+        let target = state.directory!.accounts.first { $0.id == "synthetic-claude" }!
+        ClaudeLogin.waiting(state)
+        state.loginTarget = LoginTarget(accountID: target.id)
+        let view = LoginView(provider: "claude", account: target).environmentObject(state)
+        let (window, host) = makeWindow(view, size: NSHostingView(rootView: view).fittingSize, chrome: false)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        // The dashboard behind the sheet also shows the same email and plan.
+        @MainActor func sheetText() -> String { Driver.normalize(Driver.read(window).map(\.text).joined()) }
+        Driver.settle()
+        check.visible("重新登录 Claude Code", "标题区分重新登录和添加账号")
+        check.visible("团队或个人空间", "授权前提醒核对组织")
+        check.visible("无痕窗口", "浏览器登录了别的账号时提示复制链接")
+        let waiting = sheetText()
+        check.expect(waiting.contains("example.invalid") && waiting.contains("team"), "等待时显示目标邮箱和套餐")
+        snap("claude-relogin-waiting")
+        state.login = LoginAttempt(attemptId: "synthetic-claude-login", provider: "claude", phase: "failed",
+                                   message: "Claude 账号相同，但授权的组织不同。原登录未更改。请重试并选回原来的团队或个人空间。",
+                                   verificationUrl: nil, userCode: nil)
+        Driver.settle()
+        window.setContentSize(host.fittingSize)
+        Driver.settle()
+        check.visible("未完成重新登录", "失败后仍在重新登录流程")
+        check.visible("授权的组织不同", "显示服务给出的原因")
+        let failed = sheetText()
+        check.expect(failed.contains("example.invalid") && failed.contains("team"), "失败后保留目标邮箱和套餐")
+        check.expect(!failed.contains("复制链接") && !failed.contains("打开浏览器"), "失败后不再展示旧授权链接")
+        snap("claude-relogin-organization")
+        Driver.press("重试", .exact)
+        check.visible("开始官方登录", "重试回到原账号的授权入口")
+        check.expect(state.calls.isEmpty, "重试前不自动发起授权")
     }
     section(25, "Claude 页（两边都用）：桌面对话一条写会话同步；换号与设置里有同步开关和三种挑法，换桌面号都要确认并按 handle 发送，Code 在用的账号只把桌面换过来") {
         main.setContentSize(NSSize(width: 1020, height: 900))

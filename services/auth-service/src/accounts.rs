@@ -1076,14 +1076,7 @@ impl Accounts {
             return Ok(None);
         };
         let metadata = bundle.metadata()?;
-        if account
-            .metadata
-            .as_ref()
-            .is_some_and(|m| m.owner != metadata.owner)
-        {
-            return Err("登录身份与所选账号不同；未覆盖原账号，请按新账号添加");
-        }
-        if self.db.accounts.iter().any(|a| {
+        let already_listed = self.db.accounts.iter().any(|a| {
             a.id != id
                 && a.metadata
                     .as_ref()
@@ -1101,7 +1094,28 @@ impl Accounts {
                             .and_then(|b| b.cloud_id.as_ref())
                             == Some(cloud_id)
                     })
-        }) {
+        });
+        if let Some(expected) = account
+            .metadata
+            .as_ref()
+            .filter(|m| m.owner != metadata.owner)
+        {
+            // The full owner must match. Only the guidance depends on which part differs.
+            if let (Some((before, _)), Some((after, _))) = (
+                parse_claude_owner(&expected.owner),
+                parse_claude_owner(&metadata.owner),
+            ) {
+                return Err(if before == after {
+                    "Claude 账号相同，但授权的组织不同。原登录未更改。请重试并选回原来的团队或个人空间。"
+                } else if already_listed {
+                    "这次授权的是列表中的另一个 Claude 账号。原登录未更改。请重试并在浏览器里选回原账号。"
+                } else {
+                    "这次授权的 Claude 账号与原账号不同。原登录未更改。请重试，复制链接到无痕窗口，用原账号授权。"
+                });
+            }
+            return Err("登录身份与所选账号不同；未覆盖原账号，请按新账号添加");
+        }
+        if already_listed {
             return Err("该身份已在列表中，请在原账号上重新登录");
         }
         Ok(Some(bundle))
