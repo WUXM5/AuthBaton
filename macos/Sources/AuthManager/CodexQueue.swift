@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 // Codex laid out as the Claude page is (11-25, Gemini 稿): 在用 with the account the rules would switch to beside it,
 // the relay queue, and a drawer of the accounts outside it. Codex has one login for the CLI, Codex 桌面 and pi,
@@ -57,7 +56,6 @@ struct CodexRelayDeck: View {
     // 紧凑 / 展开 is kept for each tool's page.
     @AppStorage private var expanded: Bool
     @State private var draft: [String]?
-    @State private var dragging: String?
     @State private var openRow: String?
     @State private var editing: String? = CodexRelayDeck.previewEditing
     // Preview renders only: a row's rule line drawn open.
@@ -97,7 +95,9 @@ struct CodexRelayDeck: View {
                     .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.dash, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
             } else if expanded {
-                VStack(spacing: 6) { ForEach(queue.filter(\.native)) { row($0) } }
+                QueueRows(enabled: movable, move: commit) { drag in
+                    ForEach(queue.filter(\.native)) { row($0, drag: drag) }
+                }
                 CardGrid {
                     ForEach(queue.filter { !$0.native }) { account in
                         CodexCard(account: account, directory: directory, selected: nav.selection == account.id, open: open)
@@ -105,14 +105,14 @@ struct CodexRelayDeck: View {
                     }
                 }
             } else {
-                VStack(spacing: 6) { ForEach(queue) { row($0) } }
+                QueueRows(enabled: movable, move: commit) { drag in
+                    ForEach(queue) { row($0, drag: drag) }
+                }
             }
             if let note, !queue.isEmpty { Text(note).font(.system(size: 11)).foregroundStyle(Palette.ink3).padding(.horizontal, 3.5) }
         }
         .onChange(of: saved) { _, _ in draft = nil }
-        // A reordering by the service lands on the rows unless a drag is under way.
-        .onChange(of: shown) { _, _ in if dragging == nil { draft = nil } }
-        .modifier(DragEnd(dragging: $dragging, ended: commit))
+        .onChange(of: shown) { _, _ in draft = nil }
         .onAppear { openRequestedRule() }
         .onChange(of: nav.ruleEditor) { _, _ in openRequestedRule() }
         // A row's reason hangs below it, over what follows the queue on the page.
@@ -125,7 +125,7 @@ struct CodexRelayDeck: View {
         editing = id
     }
 
-    @ViewBuilder private func row(_ account: ManagedAccount) -> some View {
+    @ViewBuilder private func row(_ account: ManagedAccount, drag: QueueDrag?) -> some View {
         let rank = order.firstIndex(of: account.id).map { $0 + 1 }
         let rule = directory.rule(for: account.id)
         let editingRow = Binding(get: { editing == account.id }, set: { editing = $0 ? account.id : nil })
@@ -141,20 +141,17 @@ struct CodexRelayDeck: View {
                               order: placed, wideRank: directory.autoOrdering(provider))
             }
         }
-        .opacity(dragging == account.id ? 0.4 : 1)
-        .modifier(RowDrag(id: account.id, enabled: movable, dragging: $dragging))
-        .onDrop(of: [UTType.text], delegate: RowDrop(target: account.id, dragging: $dragging, move: { from, to in
-            withAnimation(.easeOut(duration: 0.18)) { if let ids = moved(from, to: to, in: order) { draft = ids } }
-        }, dropped: commit))
-        .modifier(RelayReason(id: account.id, place: dragging == nil && openRow != account.id ? placed : nil))
+        .queueRow(account.id, drag: drag)
+        .modifier(RelayReason(id: account.id, place: drag == nil && openRow != account.id ? placed : nil))
     }
 
     // Let go: the order on screen takes effect at once and holds for 10 hours while auto order is on, with three seconds
     // to put both back. A drag onto the order saved before still holds it: the service is told it was a drag.
-    private func commit(_ id: String) {
-        guard let draft, draft != shown, let config = directory.relayConfig(provider, order: draft) else { self.draft = nil; return }
+    private func commit(_ id: String, to target: String) {
+        guard let result = moved(id, to: target, in: order), let config = directory.relayConfig(provider, order: result) else { return }
+        draft = result
         let name = directory.accounts.first { $0.id == id }?.displayName ?? "账号"
-        RelayUndo.shared.offer("\(name) 已移到第 \((draft.firstIndex(of: id) ?? 0) + 1) 位", provider: provider, order: saved,
+        RelayUndo.shared.offer("\(name) 已移到第 \((result.firstIndex(of: id) ?? 0) + 1) 位", provider: provider, order: saved,
                                holdUntil: directory.queue(provider)?.holdUntil)
         service.clearAccountError()
         Task {

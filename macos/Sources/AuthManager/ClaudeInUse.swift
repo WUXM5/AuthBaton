@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 // The Claude page in three layers (11-22, Gemini 稿 A). On top, who is in use: one slot per client, Claude 桌面's
 // chat / work and Code (the desktop's Code tab and the CLI), or one card when both use the same account. Below,
@@ -237,7 +236,6 @@ struct ClaudeRelayDeck: View {
     @ObservedObject private var nav = AppNavigation.shared
     @AppStorage(ClaudeRelayDeck.expandedKey) private var expanded = false
     @State private var draft: [String]?
-    @State private var dragging: String?
     @State private var openRow: String?
     // The row whose rule line is open.
     @State private var editing: String? = ClaudeRelayDeck.previewEditing
@@ -275,8 +273,8 @@ struct ClaudeRelayDeck: View {
                     .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.dash, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
             } else if expanded {
-                VStack(spacing: 6) {
-                    ForEach(queue.filter { anchor($0) != nil }) { row($0) }
+                QueueRows(enabled: movable, move: commit) { drag in
+                    ForEach(queue.filter { anchor($0) != nil }) { row($0, drag: drag) }
                 }
                 CardGrid {
                     ForEach(queue.filter { anchor($0) == nil }) { entry in
@@ -286,15 +284,13 @@ struct ClaudeRelayDeck: View {
                     }
                 }
             } else {
-                VStack(spacing: 6) {
-                    ForEach(queue) { row($0) }
+                QueueRows(enabled: movable, move: commit) { drag in
+                    ForEach(queue) { row($0, drag: drag) }
                 }
             }
         }
         .onChange(of: saved) { _, _ in draft = nil }
-        // A reordering by the service lands on the rows unless a drag is under way.
-        .onChange(of: shown) { _, _ in if dragging == nil { draft = nil } }
-        .modifier(DragEnd(dragging: $dragging, ended: commit))
+        .onChange(of: shown) { _, _ in draft = nil }
         .onAppear { openRequestedRule() }
         .onChange(of: nav.ruleEditor) { _, _ in openRequestedRule() }
         // A row's reason hangs below it, over what follows the queue on the page.
@@ -327,7 +323,7 @@ struct ClaudeRelayDeck: View {
         return directory.claudeDesktop?.codeRelay?.enabled == true ? "Chat 在用" : "桌面在用"
     }
 
-    @ViewBuilder private func row(_ entry: ClaudeEntry) -> some View {
+    @ViewBuilder private func row(_ entry: ClaudeEntry, drag: QueueDrag?) -> some View {
         let id = entry.cli?.id ?? entry.id
         let rank = order.firstIndex(of: id).map { $0 + 1 }
         let rule = directory.rule(for: id)
@@ -349,74 +345,23 @@ struct ClaudeRelayDeck: View {
                                order: placed, wideRank: wide, warmColumn: queue.contains { $0.cli?.warmup?.enabled == true })
             }
         }
-        .opacity(dragging == id ? 0.4 : 1)
-        .modifier(RowDrag(id: id, enabled: movable, dragging: $dragging))
-        .onDrop(of: [UTType.text], delegate: RowDrop(target: id, dragging: $dragging, move: { from, to in
-            withAnimation(.easeOut(duration: 0.18)) { if let ids = moved(from, to: to, in: order) { draft = ids } }
-        }, dropped: commit))
-        .modifier(RelayReason(id: id, place: dragging == nil && openRow != id ? placed : nil))
+        .queueRow(id, drag: drag)
+        .modifier(RelayReason(id: id, place: drag == nil && openRow != id ? placed : nil))
     }
 
     // Let go: the order on screen takes effect at once and holds for 10 hours while auto order is on, with three seconds
     // to put both back. A drag onto the order saved before still holds it: the service is told it was a drag.
-    private func commit(_ id: String) {
-        guard let draft, draft != shown, let config = directory.relayConfig("claude", order: draft) else { self.draft = nil; return }
+    private func commit(_ id: String, to target: String) {
+        guard let result = moved(id, to: target, in: order), let config = directory.relayConfig("claude", order: result) else { return }
+        draft = result
         let before = saved
         let name = entries.first { $0.cli?.id == id }?.name ?? "账号"
-        RelayUndo.shared.offer("\(name) 已移到第 \((draft.firstIndex(of: id) ?? 0) + 1) 位", provider: "claude", order: before,
+        RelayUndo.shared.offer("\(name) 已移到第 \((result.firstIndex(of: id) ?? 0) + 1) 位", provider: "claude", order: before,
                                holdUntil: directory.queue("claude")?.holdUntil)
         service.clearAccountError()
         Task {
             await RelayRules.save(config, service, provider: "claude", drag: true)
             if service.accountError != nil { self.draft = nil }
-        }
-    }
-}
-
-// A list with the dragged row in the place of the one it is over; nil when that moves nothing.
-func moved(_ id: String, to target: String, in ids: [String]) -> [String]? {
-    guard id != target, let from = ids.firstIndex(of: id), let to = ids.firstIndex(of: target) else { return nil }
-    var ids = ids
-    ids.remove(at: from)
-    ids.insert(id, at: to)
-    return ids
-}
-
-// Dragging over a row moves the dragged one into its place; the drop only ends the drag.
-struct RowDrop: DropDelegate {
-    let target: String
-    @Binding var dragging: String?
-    let move: (String, String) -> Void
-    // The drop ends the drag; the order it left takes effect.
-    var dropped: (String) -> Void = { _ in }
-
-    func validateDrop(info: DropInfo) -> Bool { dragging != nil }
-    func dropEntered(info: DropInfo) {
-        guard let dragging, dragging != target else { return }
-        move(dragging, target)
-    }
-    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
-    func performDrop(info: DropInfo) -> Bool {
-        if let dragging { dropped(dragging) }
-        dragging = nil
-        return true
-    }
-}
-
-// A whole row picks up for dragging.
-struct RowDrag: ViewModifier {
-    let id: String
-    let enabled: Bool
-    @Binding var dragging: String?
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content.onDrag {
-                dragging = id
-                return NSItemProvider(object: id as NSString)
-            }
-        } else {
-            content
         }
     }
 }
@@ -947,7 +892,6 @@ struct ClaudeDrawer: View {
 // reorders on the spot as 移到第几位 does.
 struct ClaudeDeskRotation: View {
     @EnvironmentObject private var service: ServiceController
-    @State private var dragging: String?
     @State private var draft: [String]?
     let entries: [ClaudeEntry]
     let use: ClaudeUse
@@ -975,7 +919,7 @@ struct ClaudeDeskRotation: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 3.5)
-            VStack(spacing: 6) {
+            QueueRows(enabled: movable, move: commit) { drag in
                 ForEach(shown) { entry in
                     let handle = entry.desk?.handle ?? entry.id
                     Group {
@@ -988,23 +932,19 @@ struct ClaudeDeskRotation: View {
                                            switchTo: { switchTo(entry, $0) })
                         }
                     }
-                    .opacity(dragging == handle ? 0.4 : 1)
-                    .modifier(RowDrag(id: handle, enabled: movable, dragging: $dragging))
-                    .onDrop(of: [UTType.text], delegate: RowDrop(target: handle, dragging: $dragging, move: { from, to in
-                        withAnimation(.easeOut(duration: 0.18)) { if let ids = moved(from, to: to, in: shown.compactMap { $0.desk?.handle }) { draft = ids } }
-                    }, dropped: commit))
+                    .queueRow(handle, drag: drag)
                 }
             }
         }
         .onChange(of: listed.map(\.id)) { _, _ in draft = nil }
-        // Let go off the rows: the order on screen is kept, as a drop would keep it.
-        .modifier(DragEnd(dragging: $dragging, ended: commit))
     }
 
     // Dropped: the desktop's number of the place it landed on, kept by the service as 移到第几位 keeps it.
-    private func commit(_ handle: String) {
-        guard let draft, let offset = draft.firstIndex(of: handle), let number = listed[offset].desk?.number,
+    private func commit(_ handle: String, to target: String) {
+        guard let result = moved(handle, to: target, in: shown.compactMap { $0.desk?.handle }),
+              let offset = result.firstIndex(of: handle), let number = listed[offset].desk?.number,
               listed[offset].desk?.handle != handle else { self.draft = nil; return }
+        draft = result
         Task {
             await service.claudeDesktop("move", account: handle, number: number)
             // A move the service did not take leaves its numbers; the list goes back to them, as the queues do.

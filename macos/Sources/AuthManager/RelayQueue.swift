@@ -1254,26 +1254,3 @@ struct RelayStatusSlot: View {
         }
     }
 }
-
-// MARK: 拖动
-
-// A drag let go between rows or outside the list ends without a drop, and no row hears of it. The mouse coming
-// up ends it: the order on screen is kept, as a drop would keep it.
-struct DragEnd: ViewModifier {
-    @Binding var dragging: String?
-    var ended: (String) -> Void = { _ in }
-
-    func body(content: Content) -> some View {
-        content.task(id: dragging) {
-            guard dragging != nil else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                if NSEvent.pressedMouseButtons == 0, let id = dragging {
-                    dragging = nil
-                    ended(id)
-                    break
-                }
-            }
-        }
-    }
-}
