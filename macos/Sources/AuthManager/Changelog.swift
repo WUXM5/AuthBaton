@@ -21,6 +21,12 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.49.1", month: 12, day: 15, items: [
+            .init(title: "重新登录 Claude Code 时核对账号",
+                  detail: "在本机重新登录时，窗口会显示目标账号的邮箱和套餐，方便你在浏览器里核对。"),
+            .init(title: "选错账号或组织时有提示",
+                  detail: "原登录不会被覆盖。如果授权的是列表中的另一个账号，也不会再提示你重复添加。"),
+        ]),
         ReleaseNote(version: "0.49.0", month: 12, day: 14, items: [
             .init(title: "Codex 账号能看积分余额了",
                   detail: "账号卡片和菜单栏面板分开显示积分和套餐额度。套餐用完后，有可用积分就把余额放大显示。"),
