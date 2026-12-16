@@ -376,11 +376,11 @@ struct ClaudeHomePage: View {
             ClaudeSecondAccount { sheet = .account(.login(provider: "claude", accountID: nil)) }
         } else {
             ClaudeRelayDeck(entries: entries, use: use, directory: directory, present: present, switchTo: switchTo)
-            // Outside the relay: by choice, or with no Code login yet (only signed in to Claude 桌面). An external
-            // source's accounts outside it are in their own group below.
+            // The drawer and the queue partition this Mac's accounts by membership. Which account
+            // Code or Chat is using only affects its badge. External accounts have their own group.
             let out = entries.filter { entry in
-                if let cli = entry.cli { return cli.external == nil && !entry.inUse && directory.rule(for: cli.id)?.participate != true }
-                return sides.desk && !entry.inDesk
+                guard let cli = entry.cli else { return sides.desk }
+                return cli.external == nil && directory.rule(for: cli.id)?.participate != true
             }
             if !out.isEmpty {
                 ClaudeDrawer(title: "不参与自动接力", entries: out, use: use, directory: directory, present: present, switchTo: switchTo) { entry in

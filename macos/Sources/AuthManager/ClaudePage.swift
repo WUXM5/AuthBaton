@@ -531,8 +531,8 @@ private struct ClaudeSide: View {
                 HStack {
                     Text("自动接力").font(.system(size: 13, weight: .semibold))
                     Spacer()
-                    if rule != nil {
-                        // Back to the queue with this account's line open.
+                    if joined {
+                        // A saved rule only has an editor in the queue while the account participates.
                         Button("编辑规则 ›") {
                             AppNavigation.shared.show(.claude)
                             AppNavigation.shared.ruleEditor = account.id

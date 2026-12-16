@@ -1,8 +1,7 @@
 import SwiftUI
 
-// The Claude page in three layers (11-22, Gemini 稿 A). On top, who is in use: one slot per client, Claude 桌面's
-// chat / work and Code (the desktop's Code tab and the CLI), or one card when both use the same account. Below,
-// the accounts the rules relay Code to, in relay order. At the bottom, a drawer of the ones they never switch to.
+// With a Code queue, the top card shows Code and the bar above it shows the desktop login.
+// Each account also has a place in the queue or in the drawer below it.
 
 // MARK: 规则与数据
 
@@ -13,6 +12,15 @@ extension ClaudeUse {
     static func sides(_ use: ClaudeUse, _ directory: AccountDirectory) -> (desk: Bool, code: Bool) {
         let relayOn = directory.claudeDesktop?.codeRelay?.enabled == true
         return (use.desk && directory.claudeDesktop != nil, use.code || relayOn)
+    }
+}
+
+extension ClaudeEntry {
+    // Queue and drawer rows describe the same two logins, even when only one takes part.
+    func relayUseLabel(_ directory: AccountDirectory) -> String? {
+        let desktop = directory.claudeDesktop?.codeRelay?.enabled == true ? "Chat" : "桌面"
+        if inCode { return inDesk ? "\(desktop) + Code 在用" : "Code 在用" }
+        return inDesk ? "\(desktop) 在用" : nil
     }
 }
 
@@ -302,23 +310,9 @@ struct ClaudeRelayDeck: View {
         editing = id
     }
 
-    // Which slot above shows this account; nil when it waits in the queue.
+    // Only the Code account already has a card with its quota above the queue.
     private func anchor(_ entry: ClaudeEntry) -> String? {
-        let sides = ClaudeUse.sides(use, directory)
-        let code = sides.code && entry.inCode
-        let desk = sides.desk && entry.inDesk
-        // With 无感换号 on, the desktop's login is only Chat / Cowork's (11-26).
-        let chat = directory.claudeDesktop?.codeRelay?.enabled == true
-        if code { return desk ? (chat ? "Chat + Code 在用" : "桌面 + Code 在用") : "Code 在用" }
-        // Beside Code the desktop's account is only a line under the page header, without its quota (11-28).
-        return desk && !sides.code ? (chat ? "Chat 在用" : "桌面在用") : nil
-    }
-
-    // The desktop's account when 在用 does not show it: a full row with its quota, marked as the desktop's.
-    private func deskTag(_ entry: ClaudeEntry) -> String? {
-        let sides = ClaudeUse.sides(use, directory)
-        guard sides.code, sides.desk, entry.inDesk, !entry.inCode else { return nil }
-        return directory.claudeDesktop?.codeRelay?.enabled == true ? "Chat 在用" : "桌面在用"
+        entry.inCode ? entry.relayUseLabel(directory) : nil
     }
 
     @ViewBuilder private func row(_ entry: ClaudeEntry, drag: QueueDrag?) -> some View {
@@ -338,7 +332,7 @@ struct ClaudeRelayDeck: View {
                                 next: id == next, collapse: { withAnimation(.easeOut(duration: 0.18)) { openRow = nil } })
             } else {
                 ClaudeRelayRow(entry: entry, kind: .queue(rank: rank, movable: movable), use: use, directory: directory,
-                               tag: deskTag(entry), next: id == next, present: present, switchTo: { switchTo(entry, $0) },
+                               tag: entry.relayUseLabel(directory), next: id == next, present: present, switchTo: { switchTo(entry, $0) },
                                expand: { withAnimation(.easeOut(duration: 0.18)) { openRow = id } }, rule: rule, editing: open,
                                order: placed, wideRank: wide, warmColumn: queue.contains { $0.cli?.warmup?.enabled == true })
             }
@@ -872,9 +866,11 @@ struct ClaudeDrawer: View {
     let join: (ClaudeEntry) -> (title: String, action: () -> Void)?
 
     var body: some View {
+        let code = ClaudeUse.sides(use, directory).code
         RelayDrawer(title: title, names: entries.map(\.name), open: $opened) {
             ForEach(entries) { entry in
-                ClaudeRelayRow(entry: entry, kind: .drawer, use: use, directory: directory, present: present,
+                ClaudeRelayRow(entry: entry, kind: .drawer, use: use, directory: directory,
+                               tag: code ? entry.relayUseLabel(directory) : nil, present: present,
                                switchTo: { switchTo(entry, $0) }, join: join(entry))
             }
         }

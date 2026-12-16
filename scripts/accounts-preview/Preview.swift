@@ -4339,6 +4339,76 @@ extension NSWindow {
             check.expect(false, "找到「下一个」开关")
         }
     }
+    section(78, "Claude 移出自动接力后，在用的账号仍能从不参与列表加入接力") {
+        main.setContentSize(NSSize(width: 1136, height: 1010))
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
+        let chat = "chat@example.dev"
+        // Five accounts. Chat uses #2 and Code uses #3. Only #2, #3 and #5 participate.
+        var data = Fixture.directory("inuse")
+        data["accounts"] = (data["accounts"] as! [[String: Any]]).filter { $0["id"] as? String != "c-lab" }
+        Fixture.change(&data, "c-a") { $0["label"] = chat; $0["identity"] = chat }
+        var desktop = data["claude_desktop"] as! [String: Any]
+        desktop["accounts"] = (desktop["accounts"] as! [[String: Any]]).filter { $0["handle"] as? String == "h-a" }
+        data["claude_desktop"] = desktop
+        Fixture.config(&data) { config in
+            let others = (config["accounts"] as! [[String: Any]]).filter { !($0["id"] as! String).hasPrefix("c-") }
+            config["accounts"] = others + ["c-b2", "c-a", "c-b3", "c-b1", "c-b4"].map { id -> [String: Any] in
+                ["id": id, "order": "switch_only", "participate": id != "c-b2" && id != "c-b1", "below": 2]
+            }
+        }
+        state.directory = try! Fixture.decoder.decode(AccountDirectory.self, from: JSONSerialization.data(withJSONObject: data))
+        select(.claude)
+        let original = state.directory!.strategy!.config.accounts
+        let chatIndex = original.firstIndex { $0.id == "c-a" }!
+        // Replay the rules actually sent, as the next service snapshot. The preview service only records calls.
+        @MainActor func applyMembership(_ joined: Bool) -> Bool {
+            let rules = sentRules(check.lastCall("accounts.strategy"))
+            var expected = original
+            expected[chatIndex].participate = joined
+            let sent = try! Fixture.decoder.decode([CodexStrategyConfig.Rule].self, from: JSONSerialization.data(withJSONObject: rules))
+            let valid = sent == expected && state.calls.count == 1
+            check.expect(valid, "只改 Chat 账号的参与状态为 \(joined)，保留顺序和其他规则")
+            guard valid else { return false }
+            var strategy = data["strategy"] as! [String: Any]
+            strategy["next_claude"] = joined ? "c-a" : NSNull()
+            strategy["depleted_claude"] = !joined
+            data["strategy"] = strategy
+            Fixture.config(&data) { $0["accounts"] = rules }
+            state.directory = try! Fixture.decoder.decode(AccountDirectory.self, from: JSONSerialization.data(withJSONObject: data))
+            state.calls.removeAll()
+            Driver.settle()
+            return true
+        }
+        check.expect(sameRow("第2位", chat) && Driver.visible("3个参与"), "移出前，Chat 账号在第 2 位")
+        more("Claude Chat", choose: "移出自动接力")
+        guard applyMembership(false) else { return }
+        check.expect(Driver.visible("5个账号") && Driver.visible("2个参与") && Driver.visible("3个账号"),
+                     "移出后共 5 个账号，2 个参与、3 个不参与")
+        check.expect(sameRow(chat, "Chat在用") && Driver.count("加入接力") == 3, "Chat 账号有在用标记和加入接力入口")
+        snap("claude-left-relay")
+        guard Driver.pressBeside(chat, "加入接力") else { check.expect(false, "在不参与列表找到 Chat 账号的加入接力按钮"); return }
+        guard applyMembership(true) else { return }
+        check.expect(sameRow("第2位", chat) && Driver.visible("3个参与") && Driver.count("加入接力") == 2,
+                     "重新加入回到原位，不参与列表不残留该行")
+        snap("claude-rejoined-relay")
+
+        select(.claude, "c-a")
+        check.visible("编辑规则", "重新加入后可以从详情页编辑队列规则")
+        guard let relay = toggle(beside: Driver.hits("动接力").filter { $0.text.contains("参与") }) else {
+            check.expect(false, "在用账号的详情页能切换参与状态"); return
+        }
+        Driver.click(relay)
+        guard applyMembership(false) else { return }
+        check.expect(!Driver.visible("编辑规则", wait: 0.3) && Driver.visible("参与自动接力"),
+                     "移出后保留参与开关，不再跳转到不存在的队列行")
+        // Even when Chat and Code are using the same account it has exactly one way back in.
+        Fixture.change(&data, "c-b3") { $0["native"] = false }
+        Fixture.change(&data, "c-a") { $0["native"] = true }
+        state.directory = try! Fixture.decoder.decode(AccountDirectory.self, from: JSONSerialization.data(withJSONObject: data))
+        select(.claude)
+        check.expect(sameRow(chat, "Chat + Code 在用") && Driver.count("加入接力") == 3,
+                     "两端同号时，不参与列表只留一行并标出两端都在用")
+    }
     section(70, "Antigravity 个人云端（12-09）：没同步的号右键有「同步到云端…」，确认框写明云端只保存、收不回，确认后发带 confirm 的 cloud_put；同步过的号「移除」换成「从认证中心移除…」，确认框写明别的 Mac 也会删掉自己的这份，确认后发 cloud_remove") {
         main.setContentSize(NSSize(width: 1020, height: 1500))
         defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
