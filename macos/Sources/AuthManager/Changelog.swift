@@ -21,6 +21,16 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.49.3", month: 12, day: 16, items: [
+            .init(title: "移出接力后仍能找到账号",
+                  detail: "Claude Chat 或 Code 正在用的账号移出接力后，也会列在「不参与自动接力」里。点「加入接力」即可重新加入。"),
+            .init(title: "排序说明不再被遮挡",
+                  detail: "自动排序时，把鼠标停在账号上就能看全排序说明。下方空间不足时，说明会显示在账号上方。"),
+            .init(title: "小窗口里也能看全操作",
+                  detail: "接力队列较窄时，额度另起一行。在 Claude 账号详情页顶部，可以左右滚动查看其他账号。"),
+            .init(title: "用量图的提示不会被裁掉",
+                  detail: "滚动页面后，把鼠标停在用量图上仍能看全各项用量和合计。"),
+        ]),
         ReleaseNote(version: "0.49.2", month: 12, day: 16, items: [
             .init(title: "账号邮箱可以直接复制了",
                   detail: "在账号卡片或 Claude Code 重新登录窗口里拖选邮箱，按 ⌘C 复制。邮箱用作账号名称时也能拖选。"),
