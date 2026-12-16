@@ -23,13 +23,15 @@ enum Changelog {
     static let notes: [ReleaseNote] = [
         ReleaseNote(version: "0.50.0", month: 12, day: 16, items: [
             .init(title: "账号卡片原地展开",
-                  detail: "点接力队列里账号右侧的箭头，卡片就在这一行展开。展开到一半也能收回。"),
+                  detail: "点接力队列里账号右侧的箭头，卡片就在这一行展开。展开到一半也能收起。"),
+            .init(title: "在队列上方查看下一个账号",
+                  detail: "把鼠标移到提示条上，或按 Tab 聚焦，就能查看下一个账号的额度和回满时间，也可以点「提前换」。"),
+            .init(title: "看清哪些账号还能接力",
+                  detail: "界面采用海蓝青配色。见底的额度变灰，整队见底时用琥珀色提示。有可用的队列外账号时，可以点「手动换上」。"),
             .init(title: "拖动时看清新顺位",
                   detail: "在「紧凑」视图里拖动账号，相邻账号会让出位置，松手前就能看清新顺序。"),
             .init(title: "切换选项更连贯",
-                  detail: "切换侧栏、Claude 账号标签或用量指标时，选中项的背景会滑到新位置。"),
-            .init(title: "跟随系统减弱动效",
-                  detail: "在 macOS 开启「减弱动态效果」后，选中项的背景改为淡入淡出，队列直接展开或收起。"),
+                  detail: "切换侧栏、Claude 账号标签或用量指标时，选中项的背景会滑到新位置。在 macOS 开启「减弱动态效果」后，背景改为淡入淡出。"),
         ]),
         ReleaseNote(version: "0.49.3", month: 12, day: 16, items: [
             .init(title: "移出接力后仍能找到账号",
