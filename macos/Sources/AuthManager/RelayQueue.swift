@@ -257,6 +257,41 @@ struct RelayUndoToast: View {
     }
 }
 
+// Keep account names, rules and buttons readable when the window is narrow.
+// In that case the quota gets its own line, with room for the wide bars.
+struct RelayColumns<Identity: View, Quota: View, Actions: View>: View {
+    var wide = false
+    @ViewBuilder let identity: Identity
+    @ViewBuilder let quota: (Bool) -> Quota
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
+        if wide {
+            HStack(spacing: 9) {
+                identity.frame(width: 300, alignment: .leading)
+                quota(true).frame(width: 452, alignment: .leading)
+                Spacer(minLength: 0)
+                actions.fixedSize().frame(minWidth: 186, alignment: .trailing)
+            }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 9) {
+                    identity.frame(minWidth: 160, idealWidth: 160, maxWidth: .infinity, alignment: .leading)
+                    quota(false).frame(width: 298, alignment: .leading)
+                    actions.fixedSize().frame(minWidth: 186, alignment: .trailing)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 9) {
+                        identity.frame(maxWidth: .infinity, alignment: .leading)
+                        actions.fixedSize()
+                    }
+                    quota(true).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+}
+
 // MARK: 队列标题
 
 // 自动接力队列 · N 个参与, and on the right this tool's own switch, the run history and, where rows can open
@@ -271,15 +306,20 @@ struct RelayQueueHeader: View {
 
     var body: some View {
         let enabled = directory.relayOn(provider)
+        let title = Text("自动接力队列").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
+        let participation = Text(enabled ? "\(count) 个参与" : "\(count) 个参与 · 自动接力关着")
+            .font(.system(size: 11)).foregroundStyle(Palette.ink3)
         HStack(spacing: 7) {
             Icon(.relay, size: 13, color: Palette.brand, weight: 1.9)
-            Text("自动接力队列").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
-            Text(enabled ? "\(count) 个参与" : "\(count) 个参与 · 自动接力关着").font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 7) { title; participation }
+                VStack(alignment: .leading, spacing: 1) { title; participation }
+            }
             // Which order the queue follows; with the relay off no order applies, so it is not there (12-01, Gemini 稿).
             if enabled, let queue = directory.queue(provider) { RelayOrderMenu(provider: provider, queue: queue) }
             Spacer(minLength: 8)
             HStack(spacing: 6) {
-                Text("自动接力").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink2)
+                Text("自动接力").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink2).fixedSize()
                 Toggle("自动接力", isOn: Binding(get: { enabled }, set: { on in
                     service.clearAccountError()
                     present(on ? .strategyStart(provider) : .strategyStop(provider))
@@ -299,6 +339,7 @@ struct RelayQueueHeader: View {
                 }
             }
             .buttonStyle(.pill(.secondary, height: 26))
+            .fixedSize()
             if let expanded {
                 PillSegments(segments: [.init(value: false, title: "紧凑"), .init(value: true, title: "展开")],
                              selection: expanded.wrappedValue, select: { expanded.wrappedValue = $0 })
@@ -1021,14 +1062,12 @@ struct BackBadge: View {
 
 // MARK: 排序原因
 
-// The queue row the pointer rests on, whose reason for its place shows under it.
+// The queue row the pointer rests on.
 @MainActor final class RelayHint: ObservableObject {
     static let shared = RelayHint()
     @Published var id: String?
 }
 
-// Why the service put an account where it is, in a bubble under its row once the pointer rests on the row; only while
-// the queue follows the week resets (12-01, Gemini 稿), so a row never carries a sentence of its own.
 struct RelayReason: ViewModifier {
     @ObservedObject private var hint = RelayHint.shared
     let id: String
@@ -1036,7 +1075,7 @@ struct RelayReason: ViewModifier {
     @State private var waiting: Task<Void, Never>?
 
     func body(content: Content) -> some View {
-        let shown = place != nil && hint.id == id
+        let shown = hint.id == id
         content
             .onHover { inside in
                 waiting?.cancel()
@@ -1049,17 +1088,15 @@ struct RelayReason: ViewModifier {
                     hint.id = nil
                 }
             }
-            .overlay(alignment: .bottomLeading) {
+            .overlay {
                 if shown, let place {
-                    // Hung from the row's bottom edge: a frame of no height there, the bubble running down from it.
-                    RelayReasonBubble(place: place)
-                        .padding(.leading, 88).padding(.top, 4)
-                        .frame(height: 0, alignment: .top)
-                        .allowsHitTesting(false)
+                    PageTip(position: .below(leading: 88)) { RelayReasonBubble(place: place) }
                 }
             }
-            .zIndex(shown ? 1 : 0)
-            .onDisappear { if hint.id == id { hint.id = nil } }
+            .onDisappear {
+                waiting?.cancel()
+                if hint.id == id { hint.id = nil }
+            }
     }
 }
 
@@ -1068,12 +1105,12 @@ struct RelayReasonBubble: View {
     let place: QueueStatus.Place
 
     var body: some View {
-        // As narrow as one line, or 400 wide over two.
+        // Keep ordinary reasons on one line. Wrap longer ones over two balanced lines.
         ViewThatFits(in: .horizontal) {
             bubble(lines.fixedSize())
-            bubble(lines.frame(width: 400, alignment: .leading).fixedSize(horizontal: false, vertical: true))
+            bubble(lines.frame(width: 340, alignment: .leading).fixedSize(horizontal: false, vertical: true))
         }
-        .frame(width: 424, alignment: .leading)
+        .frame(width: 474, alignment: .leading)
     }
 
     private var lines: some View {

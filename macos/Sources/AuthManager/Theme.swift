@@ -146,6 +146,75 @@ struct PageHeader<Trailing: View>: View {
     }
 }
 
+// A row's stacking order only applies among siblings. Draw the active tip
+// above the scroll view, using the source's current position in the page.
+struct PageTip<Content: View>: View {
+    let position: PageTipPosition
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        Color.clear
+            .anchorPreference(key: PageTipKey.self, value: .bounds) {
+                PageTipKey.Target(source: $0, position: position, content: AnyView(content))
+            }
+            .allowsHitTesting(false)
+    }
+}
+
+enum PageTipPosition {
+    case below(leading: CGFloat)
+    case inside(x: CGFloat, y: CGFloat)
+
+    func offset(from source: CGRect, size: CGSize, in page: CGSize) -> CGSize {
+        let x: CGFloat, y: CGFloat
+        switch self {
+        case .below(let leading):
+            x = source.minX + leading
+            let below = source.maxY + 4
+            y = below + size.height <= page.height - 8 ? below : source.minY - 4 - size.height
+        case .inside(let dx, let dy):
+            x = source.minX + dx
+            y = source.minY + dy
+        }
+        return CGSize(width: max(8, min(x, page.width - size.width - 8)),
+                      height: max(8, min(y, page.height - size.height - 8)))
+    }
+}
+
+private enum PageTipKey: PreferenceKey {
+    struct Target {
+        let source: Anchor<CGRect>
+        let position: PageTipPosition
+        let content: AnyView
+    }
+
+    static var defaultValue: Target? { nil }
+    static func reduce(value: inout Target?, nextValue: () -> Target?) {
+        value = nextValue() ?? value
+    }
+}
+
+extension View {
+    func pageTipOverlay() -> some View {
+        overlayPreferenceValue(PageTipKey.self) { tip in
+            if let tip {
+                GeometryReader { page in
+                    let source = page[tip.source]
+                    let bounds = CGRect(origin: .zero, size: page.size)
+                    let position = tip.position
+                    if bounds.intersects(source) {
+                        tip.content.fixedSize(horizontal: false, vertical: true)
+                            .visualEffect { content, bubble in
+                                content.offset(position.offset(from: source, size: bubble.size, in: bounds.size))
+                            }
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
 // Every page: a header, then its content in the page column.
 struct PageScaffold<Trailing: View, Content: View>: View {
     let title: String

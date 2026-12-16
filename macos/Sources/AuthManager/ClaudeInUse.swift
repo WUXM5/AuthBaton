@@ -293,8 +293,6 @@ struct ClaudeRelayDeck: View {
         .onChange(of: shown) { _, _ in draft = nil }
         .onAppear { openRequestedRule() }
         .onChange(of: nav.ruleEditor) { _, _ in openRequestedRule() }
-        // A row's reason hangs below it, over what follows the queue on the page.
-        .zIndex(1)
     }
 
     // Another page asked for an account's rule line.
@@ -504,8 +502,6 @@ struct ClaudeRelayRow: View {
     private var spent: Bool { cli?.weekSpent != nil }
 
     var body: some View {
-        // Two fixed layouts, so every row's numbers line up: a wide window (rows over 1080) gives the name 300
-        // and the bars 452 and leaves the rest before the buttons; otherwise the name takes what is left.
         VStack(spacing: 0) {
             // The warmup's start (12-01) is the first thing to go. A narrow row keeps a column for it in every row of the
             // queue, so the numbers still line up, and only while the name keeps 280.
@@ -554,14 +550,14 @@ struct ClaudeRelayRow: View {
                 } else {
                     Spacer(minLength: 0)
                 }
-            } else {
-                // With the warmup's column the name asks for 280 whatever it holds: every row chooses alike.
-                identity.frame(minWidth: 116, idealWidth: warm ? 280 : nil, maxWidth: .infinity, alignment: .leading)
+            } else if warm {
+                identity.frame(minWidth: 280, idealWidth: 280, maxWidth: .infinity, alignment: .leading)
                 telemetry(wide: false).frame(width: 298, alignment: .leading)
-                if warm { Group { if let warmMark { warmMark } }.frame(width: 76, alignment: .leading) }
+                Group { if let warmMark { warmMark } }.frame(width: 76, alignment: .leading)
+            } else {
+                RelayColumns { identity } quota: { telemetry(wide: $0) } actions: { actions }
             }
-            // Most rows' buttons fit 186, so their numbers line up; a longer set just takes more.
-            actions.fixedSize().frame(minWidth: 186, alignment: .trailing)
+            if wide || warm { actions.fixedSize().frame(minWidth: 186, alignment: .trailing) }
         }
     }
 

@@ -115,8 +115,6 @@ struct CodexRelayDeck: View {
         .onChange(of: shown) { _, _ in draft = nil }
         .onAppear { openRequestedRule() }
         .onChange(of: nav.ruleEditor) { _, _ in openRequestedRule() }
-        // A row's reason hangs below it, over what follows the queue on the page.
-        .zIndex(1)
     }
 
     private func openRequestedRule() {
@@ -241,26 +239,23 @@ struct CodexRelayRow: View {
         HStack(spacing: 9) {
             DragGrip(active: movable)
             RankMark(place: place, next: next, order: order, wide: wideRank)
-            if wide {
-                identity.frame(width: 300, alignment: .leading)
-                CodexRowQuota(account: account, directory: directory, wide: true).frame(width: 452, alignment: .leading)
-                Spacer(minLength: 0)
-            } else {
-                identity.frame(minWidth: 116, maxWidth: .infinity, alignment: .leading)
-                CodexRowQuota(account: account, directory: directory, wide: false).frame(width: 298, alignment: .leading)
-            }
-            HStack(spacing: 6) {
-                if account.external?.trouble == true {
-                    // Its source does not answer: nothing to switch to until it does.
-                    Button("换上") {}.buttonStyle(.pill(.secondary)).disabled(true)
-                        .help("连不上 \(account.external?.name ?? "来源")，现在换不过去")
-                } else {
-                    CodexRowActions(account: account, directory: directory, open: open)
+            RelayColumns(wide: wide) {
+                identity
+            } quota: {
+                CodexRowQuota(account: account, directory: directory, wide: $0)
+            } actions: {
+                HStack(spacing: 6) {
+                    if account.external?.trouble == true {
+                        // Its source does not answer: nothing to switch to until it does.
+                        Button("换上") {}.buttonStyle(.pill(.secondary)).disabled(true)
+                            .help("连不上 \(account.external?.name ?? "来源")，现在换不过去")
+                    } else {
+                        CodexRowActions(account: account, directory: directory, open: open)
+                    }
+                    AccountMenu(account: account, directory: directory, open: open)
+                    if let expand { FoldButton(open: false, label: account.displayName, action: expand) }
                 }
-                AccountMenu(account: account, directory: directory, open: open)
-                if let expand { FoldButton(open: false, label: account.displayName, action: expand) }
             }
-            .fixedSize().frame(minWidth: 186, alignment: .trailing)
         }
     }
 
@@ -438,7 +433,7 @@ struct CodexDrawer: View {
     private func line(_ account: ManagedAccount, rules: Int, wide: Bool) -> some View {
         let rule = directory.rule(for: account.id)
         let full = rule == nil && rules >= RelayRules.limit
-        return HStack(spacing: 9) {
+        return RelayColumns(wide: wide) {
             HStack(spacing: 8) {
                 Seal(account.displayName, style: .out, size: 24)
                 VStack(alignment: .leading, spacing: 2) {
@@ -452,9 +447,9 @@ struct CodexDrawer: View {
                     AccountText(account.subtitle.isEmpty ? " " : account.subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                 }
             }
-            .frame(minWidth: 116, maxWidth: wide ? 300 : .infinity, alignment: .leading)
-            CodexRowQuota(account: account, directory: directory, wide: wide).frame(width: wide ? 452 : 298, alignment: .leading)
-            if wide { Spacer(minLength: 0) }
+        } quota: {
+            CodexRowQuota(account: account, directory: directory, wide: $0)
+        } actions: {
             HStack(spacing: 6) {
                 Button("加入接力") { RelayRules.join(account.id, directory, service) }
                 .buttonStyle(.pill(.link))
@@ -463,7 +458,6 @@ struct CodexDrawer: View {
                 CodexRowActions(account: account, directory: directory, open: open)
                 AccountMenu(account: account, directory: directory, open: open)
             }
-            .fixedSize().frame(minWidth: 186, alignment: .trailing)
         }
     }
 }

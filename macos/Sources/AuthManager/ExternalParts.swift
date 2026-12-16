@@ -482,17 +482,7 @@ struct ExternalRow: View {
     }
 
     private func line(wide: Bool) -> some View {
-        HStack(spacing: 9) {
-            if wide {
-                identity.frame(width: 300, alignment: .leading)
-                quota(wide: true).frame(width: 452, alignment: .leading)
-                Spacer(minLength: 0)
-            } else {
-                identity.frame(minWidth: 116, maxWidth: .infinity, alignment: .leading)
-                quota(wide: false).frame(width: 298, alignment: .leading)
-            }
-            actions.fixedSize().frame(minWidth: 186, alignment: .trailing)
-        }
+        RelayColumns(wide: wide) { identity } quota: { quota(wide: $0) } actions: { actions }
     }
 
     private var identity: some View {

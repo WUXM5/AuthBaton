@@ -2482,7 +2482,8 @@ extension NSWindow {
         check.expect(codex == codexEmail, "Codex 在用卡可拖选邮箱")
         snap("codex-email-selection")
         if codex != codexEmail { print("    \(Driver.read(main).prefix(28).map(\.text)) → \(codex ?? "无选区")") }
-        select(.claude)
+        // Leave the selection through the sidebar, as a user would, so AppKit transfers focus.
+        Driver.press("Claude", .exact)
         guard let row = Driver.hits(email).last else { check.expect(false, "在队列里找到邮箱"); return }
         Driver.click(main, row.center)
         check.expect(AppNavigation.shared.claudeDetail == "c-b2", "单击账号名称仍然打开详情")
@@ -3633,6 +3634,8 @@ extension NSWindow {
         check.expect(!Driver.visible("照平时的用法", wait: 0.3), "平时不显示原因")
         RelayHint.shared.id = "c-a"
         check.expect(Driver.visible("回满后接着用它") && Driver.visible("5小时额度"), "悬停第 1 位：气泡写服务给的原因，琥珀一行写 5 小时额度几点回满")
+        RelayHint.shared.id = "c-b1"
+        check.visible("富余约4天", "紧凑队列里下一行的已见底账号不会挡住排序说明")
         RelayHint.shared.id = "c-b4"
         check.visible("周额度见底", "悬停 beta-4：写周额度见底")
         RelayHint.shared.id = nil
@@ -3675,6 +3678,71 @@ extension NSWindow {
         let on = check.lastCall("accounts.auto_order") ?? ""
         check.expect(on.contains("\"order_action\":\"on\"") && on.contains("\"provider\":\"codex\""), "打开 Codex 的自动排序发 accounts.auto_order(codex, on)")
         _ = pressOrderChip("固定顺序")
+    }
+    section(77, "悬停提示在列表和卡片上方，靠近窗口边缘时仍能看全") {
+        defer {
+            RelayHint.shared.id = nil
+            UsageChart.previewHover = nil
+            main.setContentSize(NSSize(width: 1020, height: 765))
+        }
+        main.setContentSize(NSSize(width: 833, height: 916))
+        Fixture.load("order", into: state)
+        select(.claude)
+        let initial = Driver.read(main)
+        check.expect(initial.contains { $0.text.contains("添加账号") } && initial.contains { $0.text.contains("执行记录") },
+                     "最窄窗口仍能看到页头和队列右侧操作")
+        // beta-1 is just above the bottom of the viewport. Its reason must flip above it.
+        RelayHint.shared.id = "c-b1"
+        Driver.settle()
+        let lines = Driver.read(main)
+        if let reason = lines.first(where: { Driver.normalize($0.text).contains("富余约4天") }),
+           let row = lines.first(where: { $0.text.contains("beta-1") }) {
+            check.expect(reason.rect.minY > row.rect.maxY && reason.rect.maxX < main.frame.width,
+                         "窗口底部的说明在当前行上方，末尾的时间单位完整")
+        } else { check.expect(false, "最窄窗口能读到第 4 位账号及其完整排序说明") }
+        snap("order-hint-bottom")
+        RelayHint.shared.id = nil
+        select(.claude, "c-b4")
+        check.expect(Driver.count("beta-4") == 2 && Driver.visible("换到Code"),
+                     "最窄窗口能看到当前账号的完整标签、详情标题和右侧换号操作")
+        snap("claude-narrow-detail")
+
+        Fixture.load("orderhold", into: state)
+        select(.claude)
+        check.expect(Driver.visible("自动接力队列") && Driver.visible("执行记录") && Driver.visible("现在恢复"),
+                     "最窄窗口显示暂停状态时，队列标题和操作名称都能读全")
+
+        main.setContentSize(NSSize(width: 1020, height: 975))
+        Fixture.load("codexorder", into: state)
+        UserDefaults.standard.set(true, forKey: CodexRelayDeck.expandedKey)
+        select(.codex)
+        RelayHint.shared.id = "synthetic-orbit"
+        check.visible("富余约2天", "展开卡片不会遮住上方在用账号的排序说明")
+        snap("order-hint-cards")
+        RelayHint.shared.id = nil
+
+        // Only the foot of the chart is still on screen. The last column's tip must keep
+        // the first tool and the total visible together above the account table.
+        main.setContentSize(NSSize(width: 833, height: 527))
+        UsageChart.previewHover = 6
+        let store = UsageStore.shared
+        store.range = .week
+        store.tab = .accounts
+        store.tool = nil
+        store.account = nil
+        select(.usage)
+        guard let scroll = Driver.views(NSScrollView.self).first(where: {
+            $0.window == main && ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height + 480
+        }), let document = scroll.documentView else { check.expect(false, "找到用量页滚动区域"); return }
+        let y = document.isFlipped ? 480 : document.frame.height - scroll.contentView.bounds.height - 480
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        Driver.settle()
+        let chart = Driver.read(main)
+        check.expect(chart.contains { $0.text.contains("Codex") && $0.rect.minX > 420 }
+                     && chart.contains { $0.text.contains("合计") && $0.rect.minX > 420 },
+                     "滚动后用量图提示的首项和合计都在可见区域")
+        snap("usage-hint-scrolled")
     }
     section(53, "换回在等（12-01 Gemini 稿）：卡套 ▶ 变 ↺ 加倒计时，浮起顶栏写多久后换回、原因和「提前换」；第 1 位还在等 5 小时回满时卡套仍是见底接手的 ▶ 第 N 位；Codex 等任务结束") {
         main.setContentSize(NSSize(width: 1020, height: 1300))

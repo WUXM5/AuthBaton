@@ -24,7 +24,15 @@ struct ClaudeAccountPage: View {
                     }
                     .buttonStyle(.pill(.secondary, height: 27))
                     .keyboardShortcut("[", modifiers: .command)
-                    if entries.count > 1 { picker }
+                    if entries.count > 1 {
+                        ScrollViewReader { reader in
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                picker.fixedSize()
+                            }
+                            .frame(height: 33)
+                            .onChange(of: entry.id, initial: true) { _, id in reader.scrollTo(id, anchor: .center) }
+                        }
+                    }
                     Spacer(minLength: 7)
                     RefreshPill(checkedAt: entry.cli?.usage?.checkedAt, busy: service.isRefreshing) {
                         Task {
@@ -37,7 +45,8 @@ struct ClaudeAccountPage: View {
                 if (use.code || directory.claudeDesktop?.codeRelay?.enabled == true) && directory.recoveryNeeded { RecoveryBanner() }
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: 14) {
-                        main.frame(minWidth: 323, idealWidth: 323, maxWidth: .infinity)
+                        // The label, bar, percentage and refill time need 379 points including padding.
+                        main.frame(minWidth: 379, idealWidth: 379, maxWidth: .infinity)
                         side.frame(minWidth: 255, idealWidth: 255, maxWidth: 306)
                     }
                     VStack(spacing: 14) {

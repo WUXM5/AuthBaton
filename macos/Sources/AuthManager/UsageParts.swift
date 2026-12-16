@@ -82,9 +82,9 @@ struct UsageChart: View {
                         .frame(width: width - left, height: base - top).offset(x: left, y: top)
                 }
                 if let hovered, columns.indices.contains(hovered), columns[hovered].total > 0 {
-                    tooltip(columns[hovered])
-                        .offset(x: tipX(hovered, left: left, slot: slot, width: width), y: 34)
-                        .allowsHitTesting(false)
+                    PageTip(position: .inside(x: tipX(hovered, left: left, slot: slot, width: width), y: 34)) {
+                        tooltip(columns[hovered])
+                    }
                 }
             }
             .contentShape(Rectangle())

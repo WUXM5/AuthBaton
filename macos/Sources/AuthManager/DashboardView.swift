@@ -79,6 +79,7 @@ struct DashboardView: View {
                 }
                 page
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .pageTipOverlay()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Palette.ground)
