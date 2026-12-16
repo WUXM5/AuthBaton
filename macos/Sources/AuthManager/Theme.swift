@@ -4,17 +4,19 @@ import SwiftUI
 // 回环: one brand colour, tool colours only inside small icons, amber only where something needs a hand.
 // Every token has a light and a dark value; dark lifts the brand by one step.
 enum Palette {
-    // 无垠青 #0897B8. solid carries white text (buttons, switches, the in-use seal), deep is brand text on a
-    // tint, soft is tracks and bench seals, wash is tiles and chips.
-    static let brand = dynamic(0x0897B8, 0x46B1CA)
-    static let solid = dynamic(0x07809C, 0x07809C)
-    static let deep = dynamic(0x066A81, 0x7DCBDD)
-    static let soft = dynamic(0xCEEAF1, 0x1D4A57)
-    static let wash = dynamic(0xEBF7F9, 0x15323B)
+    // 海蓝青. Keep the darker solid under white labels, even when the accent lifts in dark mode.
+    static let brand = dynamic(0x327FA3, 0x6DAFD1)
+    static let solid = dynamic(0x276F92, 0x276F92)
+    static let deep = dynamic(0x205F80, 0x91CCE9)
+    static let soft = dynamic(0xD2E6F1, 0x263F55)
+    static let wash = dynamic(0xE8F2FA, 0x1B3245)
+    static let brandLine = dynamic(0xACCEE1, 0x345673)
+    static let quotaTrack = dynamic(0xD9EBF6, 0x263F55)
+    static let miniTrack = dynamic(0xF0F2F5, 0x353940)
 
     static let ink = dynamic(0x15171C, 0xF1F2F4)
     static let ink2 = dynamic(0x484C55, 0xC3C7CE)
-    static let ink3 = dynamic(0x687079, 0x8D939C)
+    static let ink3 = dynamic(0x626A74, 0xA3AAB4)
     static let disabled = dynamic(0x9AA0A9, 0x5D626A)
     static let ring = dynamic(0x15171C, 0xFFFFFF, alpha: (0.06, 0.08))
     static let edge = dynamic(0x15171C, 0xFFFFFF, alpha: (0.11, 0.16))
@@ -29,9 +31,27 @@ enum Palette {
     static let panel = dynamic(0xF6F7F9, 0x25272C)
     static let field = dynamic(0xF4F5F7, 0x2A2C31)
     static let hover = dynamic(0xF8F9FA, 0x23252A)
-    // 在用's wing: the slot the next account sits in, and the light along its frosted sleeve's top.
-    static let slot = dynamic(0xEFF1F5, 0x17181B)
-    static let sheen = dynamic(0xFFFFFF, 0xFFFFFF, alpha: (0.96, 0.10))
+
+    // A single window can run out while the other windows and the rest of the queue are fine.
+    enum Low {
+        static let text = dynamic(0x5A6470, 0xADB5C0)
+        static let time = dynamic(0x505A66, 0xBBC3CE)
+        static let chip = dynamic(0xE8ECF0, 0x30363F)
+        static let track = dynamic(0xDDE2E7, 0x393F48)
+        static let mark = dynamic(0x788492, 0x919AA7)
+        static let seal = dynamic(0xDDE3E9, 0x363D47)
+        static let card = dynamic(0xFAFBFC, 0x1C1E22)
+        static let edge = dynamic(0xE1E5E9, 0x2F333A)
+    }
+
+    // The service has confirmed that no other account in this queue can take over.
+    enum RelayAlert {
+        static let icon = dynamic(0xAC6004, 0xF0A632)
+        static let title = dynamic(0x8F4C00, 0xF5BA64)
+        static let text = dynamic(0x704513, 0xEED0A3)
+        static let fill = dynamic(0xFFF2DC, 0x352819)
+        static let edge = dynamic(0xEABF78, 0x78562B)
+    }
 
     static let attention = dynamic(0xB56200, 0xF0A632)
     static let attentionText = dynamic(0x8F4C00, 0xF4B860)
@@ -49,8 +69,8 @@ enum Palette {
     static let antigravity = dynamic(0x2B7BE4, 0x76A9F5)
     static let antigravityTile = dynamic(0xEEF4FD, 0x1F2A3D)
     // The usage heatmap's middle steps between soft and brand (one hue, light to dark; dark mode runs the other way).
-    static let heat2 = dynamic(0x8DCFE0, 0x23667A)
-    static let heat3 = dynamic(0x43AECA, 0x2F86A0)
+    static let heat2 = dynamic(0x9DC4D7, 0x3E647E)
+    static let heat3 = dynamic(0x67A1BD, 0x5589A8)
 
     private static func dynamic(_ light: UInt32, _ dark: UInt32, alpha: (CGFloat, CGFloat) = (1, 1)) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
@@ -79,24 +99,13 @@ enum Tone {
 extension View {
     // Hero cards are raised; everything else sits flat with a hairline.
     // The shadow belongs to the card's shape; on the whole view SwiftUI would give every child its own.
-    // 在用 with a wing on its right: square on that side, and when joined its shadow is the pair's (joinedShadow).
-    func loopCard(radius: CGFloat = 15, joined: Bool = false, raised: Bool = false) -> some View {
-        let shape = UnevenRoundedRectangle(topLeadingRadius: radius, bottomLeadingRadius: radius, bottomTrailingRadius: joined ? 0 : radius,
-                                           topTrailingRadius: joined ? 0 : radius, style: .continuous)
+    func loopCard(radius: CGFloat = 15, raised: Bool = false, muted: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return self.background {
-            shape.fill(Palette.card)
-                .shadow(color: .black.opacity(raised && !joined ? 0.06 : 0), radius: raised && !joined ? 12 : 0, y: raised && !joined ? 9 : 0)
+            shape.fill(muted ? Palette.Low.card : Palette.card)
+                .shadow(color: .black.opacity(raised ? 0.06 : 0), radius: raised ? 12 : 0, y: raised ? 9 : 0)
         }
-        .overlay(shape.strokeBorder(Palette.ring, lineWidth: 1))
-    }
-
-    // One raised card's shadow under 在用 and its wing together.
-    func joinedShadow(_ joined: Bool, radius: CGFloat) -> some View {
-        self.background {
-            if joined {
-                RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Palette.card).shadow(color: .black.opacity(0.06), radius: 12, y: 9)
-            }
-        }
+        .overlay(shape.strokeBorder(muted ? Palette.Low.edge : Palette.ring, lineWidth: 1))
     }
 
     func loopPanel(radius: CGFloat = 12) -> some View {
@@ -344,8 +353,8 @@ extension PageScaffold where Trailing == EmptyView {
 struct PillButtonStyle: ButtonStyle {
     // danger is red text for a destructive link; destructive is the outlined confirm button in a sheet;
     // soft fills in a missing login (补登, 去桌面登录).
-    // attention fills amber for the one way back from a used-up account (用 1 张重置卡).
-    enum Kind { case primary, secondary, quiet, soft, link, onAttention, danger, destructive, attention }
+    // attention is for actions that need a hand, such as a stalled switch.
+    enum Kind { case primary, secondary, outlined, quiet, soft, link, onAttention, danger, destructive, attention }
     var kind: Kind = .secondary
     var height: CGFloat = 24
 
@@ -368,7 +377,11 @@ private struct PillButtonBody: View {
             .padding(.horizontal, kind == .link || kind == .danger ? 0 : height >= 27 ? 14 : height >= 24 ? 10 : 9)
             .frame(height: kind == .link || kind == .danger ? nil : height)
             .background(background, in: Capsule())
-            .overlay { if kind == .secondary || kind == .destructive { Capsule().strokeBorder(Palette.edge, lineWidth: 1) } }
+            .overlay {
+                if kind == .secondary || kind == .destructive || kind == .outlined {
+                    Capsule().strokeBorder(kind == .outlined ? Palette.brandLine : Palette.edge, lineWidth: 1)
+                }
+            }
             .contentShape(Capsule())
             .opacity(configuration.isPressed ? 0.72 : 1)
     }
@@ -379,7 +392,7 @@ private struct PillButtonBody: View {
         case .primary, .attention: return .white
         case .secondary: return Palette.ink
         case .quiet: return Palette.ink2
-        case .soft, .link: return Palette.solid
+        case .soft, .link, .outlined: return Palette.deep
         case .onAttention: return Palette.attentionText
         case .danger, .destructive: return Palette.danger
         }
@@ -389,7 +402,7 @@ private struct PillButtonBody: View {
         switch kind {
         case .primary: enabled ? Palette.solid : Palette.solid.opacity(0.35)
         case .attention: enabled ? Palette.attention : Palette.attention.opacity(0.35)
-        case .secondary, .onAttention, .destructive: Palette.card
+        case .secondary, .outlined, .onAttention, .destructive: Palette.card
         case .quiet: Palette.field
         case .soft: Palette.wash
         case .link, .danger: .clear
@@ -405,7 +418,7 @@ extension ButtonStyle where Self == PillButtonStyle {
 
 // Rule chips (第 1 位 · ≤ 3% · 先换号), state chips (在用) and their dashed form for what does not take part.
 struct Pill: View {
-    enum Style { case neutral, brand, attention, dashed }
+    enum Style { case neutral, brand, low, attention, dashed }
     let text: String
     var style: Style = .neutral
     var small = false
@@ -418,7 +431,7 @@ struct Pill: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: small ? 10 : 11, weight: style == .brand || style == .attention ? .semibold : .regular))
+            .font(.system(size: small ? 10 : 11, weight: style == .neutral || style == .dashed ? .regular : .semibold))
             .foregroundStyle(foreground)
             .monospacedDigit()
             .lineLimit(1)
@@ -432,6 +445,7 @@ struct Pill: View {
         switch style {
         case .neutral: Palette.ink2
         case .brand: Palette.deep
+        case .low: Palette.Low.text
         case .attention: Palette.attentionText
         case .dashed: Palette.ink3
         }
@@ -441,6 +455,7 @@ struct Pill: View {
         switch style {
         case .neutral: Palette.chip
         case .brand: Palette.wash
+        case .low: Palette.Low.chip
         case .attention: Palette.attentionFill
         case .dashed: .clear
         }

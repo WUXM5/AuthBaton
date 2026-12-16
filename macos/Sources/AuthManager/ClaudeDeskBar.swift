@@ -233,7 +233,7 @@ struct ClaudeDeskPanel: View {
             Seal(target?.name ?? desk.display, style: .standby, size: 20)
             AccountText(name: target?.name ?? desk.display).font(.system(size: 12, weight: .semibold)).lineLimit(1)
             if let cli = target?.cli, cli.weekSpent != nil || (directory.notch(for: cli).map { line in cli.primaryWindows.contains { $0.remaining <= line } } ?? false) {
-                Pill("已见底", style: .attention, small: true)
+                Pill("已见底", style: .low, small: true)
             } else if !desk.participates {
                 Pill("不参与", small: true).help("不参与「下一个」")
             }

@@ -326,7 +326,7 @@ private struct BenchRow: View {
         HStack(spacing: 12) {
             Text(directory.rank(of: account).map(String.init) ?? "").font(.system(size: 11)).foregroundStyle(Palette.ink3).monospacedDigit()
                 .frame(width: 12, alignment: .leading)
-            Seal(account.displayName, style: account.external != nil ? .external : rule?.participate == false ? .out : .standby, size: 26)
+            Seal(account.displayName, style: .relay(account, inUse: false, rule: rule), size: 26)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 4) {
                     AccountText(name: account.displayName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
@@ -337,8 +337,10 @@ private struct BenchRow: View {
             .frame(minWidth: 102, maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 9) {
                 if let lowest = account.lowestPrimary {
-                    QuotaBar(remaining: lowest, height: 4.5)
+                    let notch = directory.notch(for: account)
+                    QuotaBar(remaining: lowest, below: notch, height: 4.5, showNotch: false)
                     Text("\(lowest)%").font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit()
+                        .foregroundStyle(QuotaTint(lowest, below: notch).number)
                         .lineLimit(1).frame(width: 40, alignment: .trailing)
                 } else {
                     Text(account.quotaCaption ?? "—").font(.system(size: 11)).foregroundStyle(Palette.ink3)

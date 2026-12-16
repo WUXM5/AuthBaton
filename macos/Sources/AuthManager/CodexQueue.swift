@@ -1,8 +1,6 @@
 import SwiftUI
 
-// Codex laid out as the Claude page is (11-25, Gemini 稿): 在用 with the account the rules would switch to beside it,
-// the relay queue, and a drawer of the accounts outside it. Codex has one login for the CLI, Codex 桌面 and pi,
-// so 在用 is one card.
+// Codex and Antigravity share the current card, relay preview, queue and spare drawer.
 
 // MARK: 在用
 
@@ -16,35 +14,18 @@ struct CodexStage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("在用").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink).padding(.horizontal, 3.5)
-            let wing = self.wing
-            // One card: the account in use, and the wing it closes on the right.
-            HStack(alignment: .top, spacing: -1) {
-                if let current = directory.current(provider) {
-                    CodexCard(account: current, directory: directory, selected: selection == current.id, open: open, joined: wing != nil)
-                        .frame(maxWidth: .infinity)
-                } else {
-                    Text("还没有在用的 \(GlyphTile.name(provider)) 账号").font(.system(size: 12)).foregroundStyle(Palette.ink3)
-                        .frame(maxWidth: .infinity, minHeight: 96).loopCard(radius: 19)
-                }
-                if let wing { wingView(wing).frame(width: RelayNextCard.width) }
+            if let current = directory.current(provider) {
+                CodexCard(account: current, directory: directory, selected: selection == current.id, open: open)
+                    .frame(maxWidth: .infinity)
+                    .fixedSize(horizontal: false, vertical: true)
+                RelayStrip(current: current, directory: directory, candidates: directory.accounts.filter { $0.provider == provider },
+                           advance: { open(.switchTo($0.id)) }, useSpare: { open(.switchTo($0.id)) })
+            } else {
+                Text("还没有在用的 \(GlyphTile.name(provider)) 账号").font(.system(size: 12)).foregroundStyle(Palette.ink3)
+                    .frame(maxWidth: .infinity, minHeight: 96).loopCard(radius: 19)
             }
-            .fixedSize(horizontal: false, vertical: true)
-            .joinedShadow(wing != nil, radius: 19)
         }
     }
-
-    private var wing: RelayWingKind? { directory.relayWing(provider, current: directory.current(provider)) }
-
-    @ViewBuilder private func wingView(_ wing: RelayWingKind) -> some View {
-        switch wing {
-        case .next(let account, let rank, let back):
-            RelayNextCard(account: account, rank: rank, directory: directory, back: back, radius: 19) { open(.switchTo(account.id)) }
-        case .empty:
-            RelayNoneCard(directory: directory, provider: provider, spare: spare, radius: 19) { open(.switchTo($0.id)) }
-        }
-    }
-
-    private var spare: ManagedAccount? { directory.relaySpare(among: directory.accounts.filter { $0.provider == provider }) }
 }
 
 // MARK: 自动接力队列
@@ -130,6 +111,7 @@ struct CodexRelayDeck: View {
             }
         }
         .queueRow(account.id, drag: drag)
+        .relayLinked(account.id, radius: card ? 19 : 12)
         .modifier(RelayReason(id: account.id, place: drag == nil && !card ? placed : nil))
     }
 
@@ -165,6 +147,7 @@ struct CodexRelayRow: View {
     // Where the service put it while the queue follows the week resets (12-01).
     var order: QueueStatus.Place? = nil
     var wideRank = false
+    private var muted: Bool { !account.native && account.mutedWeek }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -186,7 +169,7 @@ struct CodexRelayRow: View {
                 ExternalSkipNote(external: external, source: directory.source(of: account))
             }
         }
-        .background(account.native ? (next ? Palette.wash.opacity(0.5) : Color.clear) : Palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(account.native ? (next ? Palette.wash.opacity(0.5) : Color.clear) : muted ? Palette.Low.card : Palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
             let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -195,10 +178,9 @@ struct CodexRelayRow: View {
             } else if account.transferFailed != nil {
                 shape.strokeBorder(Palette.attention, lineWidth: 1.2)
             } else {
-                shape.strokeBorder(next ? Palette.brand.opacity(0.35) : Palette.ring, lineWidth: 1)
+                shape.strokeBorder(muted ? Palette.Low.edge : next ? Palette.brandLine : Palette.ring, lineWidth: 1)
             }
         }
-        .relayLinked(next ? account.id : nil)
         .contentShape(Rectangle())
         .accountMenu(account, directory, open: open)
     }
@@ -228,7 +210,7 @@ struct CodexRelayRow: View {
     private func line(wide: Bool) -> some View {
         HStack(spacing: 9) {
             DragGrip(active: movable)
-            RankMark(place: place, next: next, order: order, wide: wideRank)
+            RankMark(place: place, next: next, order: order, wide: wideRank, muted: muted)
             RelayColumns(wide: wide) {
                 identity
             } quota: {
@@ -251,11 +233,12 @@ struct CodexRelayRow: View {
 
     private var identity: some View {
         HStack(spacing: 8) {
-            Seal(account.displayName, style: account.external != nil ? .external : .standby, size: 24)
+            Seal(account.displayName, style: .relay(account, inUse: false), size: 24)
                 .relayPart(.avatar)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
                     AccountText(name: account.displayName).font(.system(size: 13, weight: .semibold)).lineLimit(1).layoutPriority(1)
+                        .foregroundStyle(muted ? Palette.Low.time : Palette.ink)
                     CloudBadge(account: account, size: 11)
                     if directory.desktop?.managedAccountID == account.id { Pill("桌面在用", style: .brand, small: true).fixedSize() }
                     if account.needsAction { Pill(account.health.title, style: .attention, small: true).fixedSize() }
@@ -265,17 +248,17 @@ struct CodexRelayRow: View {
                     // the rule and the source's link.
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) {
-                            if let rule, rule.participate { RelayRuleChip(rule: rule, open: editing) }
+                            if let rule, rule.participate { RelayRuleChip(rule: rule, open: editing, muted: muted) }
                             ExternalModeButton(account: account, directory: directory, asTag: true)
                         }
                         HStack(spacing: 6) {
-                            if let rule, rule.participate { RelayRuleChip(rule: rule, open: editing) }
+                            if let rule, rule.participate { RelayRuleChip(rule: rule, open: editing, muted: muted) }
                             ExternalModeButton(account: account, directory: directory, asTag: true, iconOnly: true)
                         }
                     }
                 } else {
                     HStack(spacing: 6) {
-                        if let rule, rule.participate { RelayRuleChip(rule: rule, open: editing) }
+                        if let rule, rule.participate { RelayRuleChip(rule: rule, open: editing, muted: muted) }
                         AccountText(account.subtitle.isEmpty ? " " : account.subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                     }
                 }
@@ -330,7 +313,7 @@ struct CodexRowQuota: View {
 }
 
 // A row's buttons: how many reset cards, then the one thing to do now. At its line with a card left, the card
-// is the way back (amber); otherwise 换上, or what keeps it from being switched to.
+// is the way back; otherwise 换上, or what keeps it from being switched to.
 struct CodexRowActions: View {
     @EnvironmentObject private var service: ServiceController
     @ObservedObject private var reminders = ReminderModel.shared
@@ -367,7 +350,7 @@ struct CodexRowActions: View {
                 }
                 .font(.system(size: 12)).foregroundStyle(Palette.ink2)
             case .switchTo where low && (account.nextReset != nil || directory.agRefill(account)):
-                AccountActions(account: account, directory: directory, open: open, showSwitch: false, prominent: true)
+                AccountActions(account: account, directory: directory, open: open, showSwitch: false)
             case .switchTo:
                 Button("换上") { open(.switchTo(account.id)) }
                     .buttonStyle(.pill(.secondary))

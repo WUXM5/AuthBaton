@@ -23,7 +23,7 @@ func save(_ rep:NSBitmapImageRep,_ path:String)throws {
 func image(_ rep:NSBitmapImageRep)->NSImage {
     let value=NSImage(size:NSSize(width:rep.pixelsWide,height:rep.pixelsHigh));value.addRepresentation(rep);return value
 }
-// On the 无垠青 tile the mark is white with its crossing at half strength, as the app draws it;
+// On the 海蓝青 tile the mark is white with its crossing at half strength, as the app draws it;
 // the master paints the crossing opaque grey (171) and the loop near-white (243).
 let tileMark:NSImage = {
     let source=NSBitmapImageRep(data:mark.tiffRepresentation!)!
@@ -51,7 +51,7 @@ func icon(_ size:Int)->NSBitmapImageRep {
         // Shadow geometry is in device pixels, outside the scale transform.
         let shadow=NSShadow();shadow.shadowColor=NSColor(white:0,alpha:0.25)
         shadow.shadowOffset=NSSize(width:0,height:-8*scale);shadow.shadowBlurRadius=31*scale;shadow.set()
-        NSColor(srgbRed:8/255,green:151/255,blue:184/255,alpha:1).setFill();tile.fill()
+        NSColor(srgbRed:50/255,green:127/255,blue:163/255,alpha:1).setFill();tile.fill()
         NSGraphicsContext.restoreGraphicsState()
         NSColor(white:0,alpha:0.12).setStroke();tile.lineWidth=1.5;tile.stroke()
         // The mark keeps its share of the tile: 832 of 928, inset 48.

@@ -31,6 +31,9 @@ extension AccountQuota {
 extension ManagedAccount {
     // A week used up leaves the 5-hour window nothing to give; only when the week is back counts (11-22).
     var weekSpent: AccountQuota? { primaryWindows.first { $0.isWeek && $0.remaining <= 0 } }
+
+    // Presentation only. An actionable issue or usable credits still deserve attention.
+    var mutedWeek: Bool { weekSpent != nil && !needsAction && usageCredits?.state != .available }
 }
 
 extension AccountDirectory {
@@ -51,9 +54,7 @@ extension AccountDirectory {
 
 // MARK: 在用
 
-// 在用. While Code is in use it is the Code slot with, beside it, the account the rules would switch Code to now;
-// Claude 桌面's chat / work stays on one account and sits in the bar above the page (11-25). Only Claude 桌面
-// in use (without 无感换号): its slot alone, as before.
+// With Code in use, Chat stays in the desktop bar above. Desktop alone has no Code relay.
 struct ClaudeStage: View {
     @EnvironmentObject private var service: ServiceController
     let entries: [ClaudeEntry]
@@ -66,43 +67,18 @@ struct ClaudeStage: View {
         let sides = ClaudeUse.sides(use, directory)
         VStack(alignment: .leading, spacing: 8) {
             Text("在用").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink).padding(.horizontal, 3.5)
-            if sides.code {
-                let wing = self.wing
-                // One card: the Code slot, and the wing it closes on the right.
-                HStack(alignment: .top, spacing: -1) {
-                    slot(entries.first { $0.inCode }, [.code], joined: wing != nil).frame(maxWidth: .infinity)
-                    if let wing { wingView(wing).frame(width: RelayNextCard.width) }
-                }
+            let active = entries.first { sides.code ? $0.inCode : $0.inDesk }
+            ClaudeSlotCard(entry: active, sides: [sides.code ? .code : .desk], use: use, directory: directory,
+                           entries: entries, present: present, switchTo: switchTo)
                 .fixedSize(horizontal: false, vertical: true)
-                .joinedShadow(wing != nil, radius: 17)
-            } else {
-                slot(entries.first { $0.inDesk }, [.desk], joined: false)
+            if sides.code, let current = active?.cli {
+                RelayStrip(current: current, directory: directory, candidates: entries.compactMap(\.cli)) { account in
+                    Task { await service.accountOperation("accounts.activate", params: LoginParams(id: account.id, confirm: true)) }
+                } useSpare: { account in
+                    if let spare = entries.first(where: { $0.cli?.id == account.id }) { switchTo(spare, .code) }
+                }
             }
         }
-    }
-
-    private func slot(_ entry: ClaudeEntry?, _ sides: [SlotSide], joined: Bool) -> some View {
-        ClaudeSlotCard(entry: entry, sides: sides, use: use, directory: directory, entries: entries,
-                       present: present, switchTo: switchTo, joined: joined)
-    }
-
-    private var wing: RelayWingKind? { directory.relayWing("claude", current: entries.first(where: { $0.inCode })?.cli) }
-
-    @ViewBuilder private func wingView(_ wing: RelayWingKind) -> some View {
-        switch wing {
-        case .next(let account, let rank, let back):
-            RelayNextCard(account: account, rank: rank, directory: directory, back: back, radius: 17) {
-                Task { await service.accountOperation("accounts.activate", params: LoginParams(id: account.id, confirm: true)) }
-            }
-        case .empty:
-            RelayNoneCard(directory: directory, provider: "claude", spare: spare?.cli, radius: 17) { _ in
-                if let spare { switchTo(spare, .code) }
-            }
-        }
-    }
-
-    private var spare: ClaudeEntry? {
-        directory.relaySpare(among: entries.compactMap(\.cli)).flatMap { spare in entries.first { $0.cli?.id == spare.id } }
     }
 }
 
@@ -138,8 +114,6 @@ struct ClaudeSlotCard: View {
     let entries: [ClaudeEntry]
     let present: (ClaudeSheet) -> Void
     let switchTo: (ClaudeEntry, SwitchScope?) -> Void
-    // The relay's wing closes this card on the right.
-    var joined = false
 
     private var status: ClaudeDesktopStatus? { directory.claudeDesktop }
     private var relayOn: Bool { status?.codeRelay?.enabled == true }
@@ -147,12 +121,13 @@ struct ClaudeSlotCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            head
+            if entry == nil || sides != [.code] { head }
             if let entry {
                 // The relay's pointer is about Code: on a page without it, the desktop's account is nobody's next.
                 ClaudeEntryCard(entry: entry, use: use, directory: directory, open: present, switchTo: { switchTo(entry, $0) },
                                 chrome: false, next: ClaudeUse.sides(use, directory).code && entry.cli != nil
-                                    && directory.relayOn("claude") && directory.strategy?.nextClaude == entry.cli?.id)
+                                    && directory.relayOn("claude") && directory.strategy?.nextClaude == entry.cli?.id,
+                                codeHeader: sides == [.code])
             } else if sides == [.code], let known = directory.claudeChatOnly(use) {
                 // Only Claude 桌面's sign-ins (12-01, Gemini 稿 C1): why Code shows nothing, and each account's way in.
                 ChatOnlyCode(accounts: known, chat: relayOn, present: present)
@@ -174,7 +149,7 @@ struct ClaudeSlotCard: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .loopCard(radius: 17, joined: joined, raised: true)
+        .loopCard(radius: 17, raised: true)
     }
 
     private var head: some View {
@@ -331,6 +306,7 @@ struct ClaudeRelayDeck: View {
             }
         }
         .queueRow(id, drag: drag)
+        .relayLinked(id, radius: card ? 17 : 12)
         .modifier(RelayReason(id: id, place: drag == nil && !card ? placed : nil))
     }
 
@@ -372,17 +348,18 @@ struct DragGrip: View {
 
 // 第 N 位 in the queue's first column; where the relay's pointer stops it carries the pointer. While the queue follows
 // the week resets (12-01, Gemini 稿), an account the last reordering moved has a small ↑ / ↓, and one whose five hours are
-// used up reads ↺ 第 N 位 in amber: the queue goes back to it once they refill.
+// used up reads ↺ 第 N 位: the queue goes back to it once they refill.
 struct RankMark: View {
     let place: String
     let next: Bool
     var order: QueueStatus.Place? = nil
     // Wider while the queue follows the week resets, so every row's arrow fits and the columns still line up.
     var wide = false
+    var muted = false
 
     var body: some View {
         HStack(spacing: 3) {
-            if next { PointerRank(text: place) } else if order?.cooling == true { cooling } else { Pill(place, small: true) }
+            if next { PointerRank(text: place) } else if order?.cooling == true { cooling } else { Pill(place, style: muted ? .low : .neutral, small: true) }
             if let move = order?.move {
                 Text(move == "up" ? "↑" : "↓").font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(move == "up" ? Palette.deep : Palette.ink3)
@@ -394,16 +371,16 @@ struct RankMark: View {
 
     private var cooling: some View {
         HStack(spacing: 3) {
-            Icon(.back, size: 9, color: Palette.attentionText, weight: 2.2)
+            Icon(.back, size: 9, color: Palette.Low.text, weight: 2.2)
             Text(place).font(.system(size: 10, weight: .semibold)).monospacedDigit()
         }
-        .foregroundStyle(Palette.attentionText)
+        .foregroundStyle(Palette.Low.text)
         .lineLimit(1)
         .fixedSize()
         .padding(.horizontal, 6)
         .frame(height: 17)
-        .background(Palette.attentionFill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Palette.attentionDash.opacity(0.55), lineWidth: 1))
+        .background(Palette.Low.chip, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Palette.Low.edge, lineWidth: 1))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(place)，5 小时额度回满后换回它")
     }
@@ -448,7 +425,6 @@ struct ClaudeAnchorRow: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
             .strokeBorder(next ? Palette.brand.opacity(0.35) : Palette.dash, style: StrokeStyle(lineWidth: 1, dash: next ? [] : [4, 3])))
-        .relayLinked(next ? entry.cli?.id : nil)
         .contentShape(Rectangle())
     }
 }
@@ -486,7 +462,7 @@ struct ClaudeRelayRow: View {
 
     private var cli: ManagedAccount? { entry.cli }
     private var notch: Int? { cli.flatMap { directory.notch(for: $0) } }
-    private var spent: Bool { cli?.weekSpent != nil }
+    private var muted: Bool { cli?.mutedWeek == true }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -504,11 +480,10 @@ struct ClaudeRelayRow: View {
                 ExternalSkipNote(external: external, source: cli.flatMap(directory.source(of:)))
             }
         }
-        .background(spent ? Palette.attentionWash.opacity(0.6) : Palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(muted ? Palette.Low.card : Palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(spent ? Palette.attentionDash.opacity(0.55) : tag != nil || next ? Palette.brand.opacity(0.35) : Palette.ring, lineWidth: 1))
-        .relayLinked(next ? cli?.id : nil)
+            .strokeBorder(muted ? Palette.Low.edge : tag != nil || next ? Palette.brandLine : Palette.ring, lineWidth: 1))
         .entryMenu(entry, use, directory, open: present)
     }
 
@@ -517,7 +492,7 @@ struct ClaudeRelayRow: View {
             switch kind {
             case .queue(let rank, let movable):
                 DragGrip(active: movable)
-                RankMark(place: rank.map { "第 \($0) 位" } ?? "–", next: next, order: order, wide: wideRank)
+                RankMark(place: rank.map { "第 \($0) 位" } ?? "–", next: next, order: order, wide: wideRank, muted: muted)
             case .rotation(let movable):
                 DragGrip(active: movable)
                 if let desk = entry.desk { DeskNumber(desk: desk).frame(width: 30, alignment: .leading) }
@@ -566,17 +541,17 @@ struct ClaudeRelayRow: View {
                             // keeps the rule and the source's link.
                             ViewThatFits(in: .horizontal) {
                                 HStack(spacing: 6) {
-                                    RelayRuleChip(rule: rule, open: editing)
+                                    RelayRuleChip(rule: rule, open: editing, muted: muted)
                                     ExternalModeButton(account: cli, directory: directory, asTag: true)
                                 }
                                 HStack(spacing: 6) {
-                                    RelayRuleChip(rule: rule, open: editing)
+                                    RelayRuleChip(rule: rule, open: editing, muted: muted)
                                     ExternalModeButton(account: cli, directory: directory, asTag: true, iconOnly: true)
                                 }
                             }
                         } else {
                             HStack(spacing: 6) {
-                                RelayRuleChip(rule: rule, open: editing)
+                                RelayRuleChip(rule: rule, open: editing, muted: muted)
                                 AccountText(meta).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                             }
                         }
@@ -593,14 +568,14 @@ struct ClaudeRelayRow: View {
 
     private func title(relayPill: Bool) -> some View {
         HStack(spacing: 5) {
-            AccountText(name: entry.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
+            AccountText(name: entry.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(muted ? Palette.Low.time : Palette.ink).lineLimit(1)
                 .layoutPriority(1)
             if let cli { CloudBadge(account: cli, size: 11) }
             if case .rotation = kind {} else if use.desk, let desk = entry.desk, desk.number != nil { DeskNumber(desk: desk).fixedSize() }
             if let tag { Pill(tag, style: .brand, small: true).fixedSize() }
             // Signed in to AuthBaton only, while 无感换号 lends Code logins: the desktop's Code tab can use it.
             if relayPill, use.desk, entry.desk == nil, cli != nil, cli?.external == nil, directory.claudeDesktop?.codeRelay?.state == "active" {
-                Pill("Code 无感可用", style: .brand, small: true)
+                Pill("Code 无感可用", style: muted ? .low : .brand, small: true)
                     .help(entry.inCode ? "已开启 Code 无感换号：桌面 Code 对话已在用这个账号，不用在桌面重复登录"
                           : "已开启 Code 无感换号：同 Team 账号不用在桌面重复登录，点「换到 Code」就能在桌面 Code 对话里直接切换")
             }
@@ -684,11 +659,11 @@ struct ClaudeRelayRow: View {
                 Button("重新登录") { present(.account(.login(provider: "claude", accountID: cli.id))) }
                     .buttonStyle(.pill(.onAttention))
                     .disabled(service.accountBusy)
-            } else if (spent || low), let next = cli.nextReset {
+            } else if (cli.weekSpent != nil || low), let next = cli.nextReset {
                 Button("用 1 张重置卡") {
                     present(.account(.reset(accountID: cli.id, creditID: next.creditID, requestID: UUID().uuidString, expiresAt: next.expiresAt, retry: false)))
                 }
-                .buttonStyle(.pill(.attention))
+                .buttonStyle(.pill(.secondary))
                 .disabled(directory.resetBlocked(cli, busy: service.accountBusy))
             } else {
                 ClaudeSwitchControl(entry: entry, use: use, directory: directory, switchTo: switchTo,
@@ -744,7 +719,7 @@ struct ClaudeMiniQuota: View {
     let skipped: Bool
     // 452 wide instead of 298.
     var wide = false
-    // An external source's account outside the relay: nothing about it is amber, a used-up week included (11-27).
+    // Outside the relay, an external account keeps its individual windows, even with an empty week.
     var plain = false
 
     var body: some View {
@@ -752,16 +727,16 @@ struct ClaudeMiniQuota: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     if let due = RefillDue(week) {
-                        Text(due.label).font(.system(size: 15, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Palette.ink)
-                        Text(due.caption).font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.attentionText)
+                        Text(due.label).font(.system(size: 15, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Palette.Low.time)
+                        Text(due.caption).font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.Low.text)
                     } else {
                         Text(week.refill()).font(.system(size: 11)).foregroundStyle(Palette.ink3)
                     }
                     Spacer(minLength: 6)
                     Text("7 天剩 0%" + (notch.map { " · 见底线 \($0)%" } ?? "") + (skipped ? " · 自动跳过" : ""))
-                        .font(.system(size: 10.5)).foregroundStyle(Palette.attentionText).lineLimit(1)
+                        .font(.system(size: 10.5)).foregroundStyle(Palette.Low.text).lineLimit(1)
                 }
-                MiniBar(remaining: 0, amber: true)
+                MiniBar(remaining: 0)
             }
         } else {
             // Top-aligned: the windows have a third line, Fable has not, and the bars line up.
@@ -775,9 +750,9 @@ struct ClaudeMiniQuota: View {
                             Text("Fable").font(.system(size: 10)).foregroundStyle(Palette.ink3).fixedSize()
                             Spacer(minLength: 2)
                             Text("\(fable.remaining)%").font(.system(size: 11, weight: .semibold)).monospacedDigit().fixedSize()
-                                .foregroundStyle(low(fable) ? Palette.attentionText : Palette.ink2)
+                                .foregroundStyle(QuotaTint(fable.remaining, below: notch).low ? Palette.Low.text : Palette.ink2)
                         }
-                        MiniBar(remaining: fable.remaining, amber: low(fable))
+                        MiniBar(remaining: fable.remaining, below: notch)
                     }
                     .frame(width: wide ? 88 : 58)
                     .help("Fable 周额度" + (low(fable) ? "：到了见底线，用 Fable 时会换号" : ""))
@@ -792,22 +767,22 @@ struct ClaudeMiniQuota: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 if low(window), let due = RefillDue(window) {
-                    // A narrow column keeps the time and lets the amber bar say the rest.
+                    // A narrow column keeps the time and lets the bar say the rest.
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             dueLabel(due)
-                            Text(due.caption).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Palette.attentionText)
+                            Text(due.caption).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Palette.Low.text)
                         }
                         dueLabel(due)
                     }
                 } else {
-                    Text("\(window.remaining)%").font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Palette.ink)
+                    Text("\(window.remaining)%").font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(QuotaTint(window.remaining, below: notch).number)
                     Spacer(minLength: 3)
                     Text(window.shortLabel.trimmingCharacters(in: .whitespaces))
                         .font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1)
                 }
             }
-            MiniBar(remaining: window.remaining, amber: low(window))
+            MiniBar(remaining: window.remaining, below: notch)
             // When it is back sits under the bar (11-26, Gemini 稿): beside the label there is no room for a day and a time.
             Text(refillLine(window)).font(.system(size: 10.5)).monospacedDigit().foregroundStyle(Palette.ink3).lineLimit(1)
         }
@@ -815,7 +790,7 @@ struct ClaudeMiniQuota: View {
     }
 
     private func dueLabel(_ due: RefillDue) -> some View {
-        Text(due.label).font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Palette.ink).lineLimit(1)
+        Text(due.label).font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Palette.Low.time).lineLimit(1)
     }
 
     // The 7-day window always says when it is back, the 5-hour one once it is used; a low one says it above the bar.
@@ -828,13 +803,14 @@ struct ClaudeMiniQuota: View {
 
 struct MiniBar: View {
     let remaining: Int
-    var amber = false
+    var below: Int? = nil
 
     var body: some View {
+        let tint = QuotaTint(remaining, below: below)
         GeometryReader { proxy in
             ZStack(alignment: .leading) {
-                Capsule().fill(amber ? Palette.attentionFill : Palette.chip)
-                Capsule().fill(amber ? Palette.attention : Palette.brand)
+                Capsule().fill(tint.miniTrack)
+                Capsule().fill(tint.fill)
                     .frame(width: max(0, min(1, CGFloat(remaining) / 100)) * proxy.size.width)
             }
         }

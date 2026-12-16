@@ -124,7 +124,7 @@ extension AccountDirectory {
     }
 
     // A switch back the queue only waits on its timing for: the shortest stay, Codex's tasks, a fresh reading, or none.
-    // One waiting for its five hours to refill leaves the wing on the account that takes over at the line (Gemini 稿).
+    // While waiting for a refill, keep previewing the account that can take over at the line.
     func switchBack(_ provider: String) -> QueueStatus.SwitchBack? {
         guard autoOrdering(provider), let back = queue(provider)?.switchBack, back.waiting != "refill" else { return nil }
         return back
@@ -507,6 +507,7 @@ struct RelayRuleChip: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let rule: CodexStrategyConfig.Rule
     @Binding var open: Bool
+    var muted = false
 
     var body: some View {
         Button { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { open.toggle() } } label: {
@@ -514,9 +515,9 @@ struct RelayRuleChip: View {
                 Text("≤\(rule.below)% · \(rule.order.label)").monospacedDigit()
                 Icon(.chevronDown, size: 8, color: open ? Palette.deep : Palette.ink3, weight: 2.4).rotationEffect(.degrees(open ? 180 : 0))
             }
-            .font(.system(size: 11, weight: .semibold)).foregroundStyle(open ? Palette.deep : Palette.ink2)
+            .font(.system(size: 11, weight: .semibold)).foregroundStyle(open ? Palette.deep : muted ? Palette.Low.text : Palette.ink2)
             .padding(.leading, 8).padding(.trailing, 7).frame(height: 22)
-            .background(open ? Palette.wash : Palette.chip, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .background(open ? Palette.wash : muted ? Palette.Low.chip : Palette.chip, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(open ? Palette.brand.opacity(0.5) : Color.clear, lineWidth: 1))
             .contentShape(Rectangle())
             .fixedSize()
@@ -728,32 +729,27 @@ extension CodexStrategyOrder {
 
 // MARK: 下一个
 
-// What sits beside 在用: the account the rules would switch to, or word that none in the queue can.
-// With auto order (12-01) the account may be one the queue waits to switch back to.
-enum RelayWingKind {
-    case next(ManagedAccount, rank: Int, back: QueueStatus.SwitchBack? = nil)
+// A pending switch back takes precedence over the next account selected for depletion.
+enum RelayPreview {
+    case next(ManagedAccount, rank: Int, rule: CodexStrategyConfig.Rule, back: QueueStatus.SwitchBack? = nil)
     case empty
 }
 
 extension AccountDirectory {
-    // What sits beside 在用 while a tool's rules are on and `current`, its account in use, takes part and switches:
-    // the account the rules would switch to now, or the service's word that the queue has nobody left. With neither
-    // there is no wing: where no switch can happen (Codex 桌面 not connected, only the CLI) the page's band says why.
-    func relayWing(_ provider: String, current: ManagedAccount?) -> RelayWingKind? {
-        guard let current, let rule = rule(for: current.id), relayOn(provider), rule.participate, rule.order.switches else { return nil }
+    func relayPreview(for current: ManagedAccount) -> RelayPreview? {
+        let provider = current.provider
+        guard let rule = rule(for: current.id), relayOn(provider), rule.participate, rule.order.switches else { return nil }
         let order = relayOrder(provider)
-        // A switch back the queue waits to make (12-01): the wing turns to the account it goes back to.
         if let back = switchBack(provider), let account = accounts.first(where: { $0.id == back.target }) {
-            return .next(account, rank: (order.firstIndex(of: back.target) ?? 0) + 1, back: back)
+            return .next(account, rank: (order.firstIndex(of: back.target) ?? 0) + 1, rule: rule, back: back)
         }
         if let id = relayNext(provider), let account = accounts.first(where: { $0.id == id }) {
-            return .next(account, rank: (order.firstIndex(of: id) ?? 0) + 1)
+            return .next(account, rank: (order.firstIndex(of: id) ?? 0) + 1, rule: rule)
         }
         return relayDepleted(provider) ? .empty : nil
     }
 
-    // For the wing with nobody left: of a tool's accounts, the one outside the relay that can be switched to and has
-    // the most left of what it has least of; the first of equals.
+    // Recommend the switchable spare with the largest minimum quota across its primary windows.
     func relaySpare(among candidates: [ManagedAccount]) -> ManagedAccount? {
         candidates.filter { account in
             !account.native && rule(for: account.id)?.participate != true && primaryAction(for: account) == .switchTo
@@ -805,202 +801,295 @@ struct RelayDrawer<Rows: View>: View {
     }
 }
 
-// The wing that is open, so its queue row is outlined with it.
-@MainActor final class RelayWing: ObservableObject {
-    static let shared = RelayWing()
+// One fixed-footprint strip between the current account and its queue. Only the service
+// chooses the next account. Advancing and using a spare follow the page's usual routes.
+struct RelayStrip: View {
+    let current: ManagedAccount
+    let directory: AccountDirectory
+    let candidates: [ManagedAccount]
+    let advance: (ManagedAccount) -> Void
+    let useSpare: (ManagedAccount) -> Void
+
+    var body: some View {
+        Group {
+            switch directory.relayPreview(for: current) {
+            case .next(let account, let rank, let rule, let back):
+                RelayNextStrip(current: current, account: account, rank: rank, rule: rule, directory: directory,
+                               back: back, switchNow: { advance(account) })
+            case .empty:
+                RelayEmptyStrip(directory: directory, provider: current.provider, spare: directory.relaySpare(among: candidates),
+                                switchTo: useSpare)
+            case nil:
+                EmptyView()
+            }
+        }
+        .padding(.top, 4)
+    }
+}
+
+// The highlighted row follows the actual preview target, including a pending switch back.
+@MainActor final class RelayHighlight: ObservableObject {
+    static let shared = RelayHighlight()
     @Published var open: String?
-    // Preview renders and checks only: every wing drawn open.
+    // Used by the synthetic preview to inspect the detail state without moving the system pointer.
     @Published var previewOpen = false
 }
 
-// The account the rules would switch Code to now, as 在用's wing (11-26, Gemini 方案 B). At rest it is a frosted
-// sleeve with ▶ and its place, the account tucked in blurred, so it does not pull the eye from 在用. The pointer on
-// it, or Tab, lifts the card out over the sleeve with its numbers and 提前换; nothing beside or below it moves.
-struct RelayNextCard: View {
+private extension CodexStrategyConfig.Rule {
+    var relaySummary: String {
+        if prioritizesCredits {
+            return order == .resetFirst ? "先重置，再用积分" : "先用积分，再换号"
+        }
+        switch order {
+        case .resetFirst: return "优先用重置卡"
+        case .switchFirst: return "优先换号"
+        case .switchOnly: return "只换号"
+        case .resetOnly: return "只用重置卡"
+        }
+    }
+}
+
+// Fade the outgoing text away before the incoming labels reach full opacity.
+// Both faces stay in the layout, so even a long switch-back reason reserves its space.
+private struct StripFace: ViewModifier, Animatable {
+    nonisolated var progress: CGFloat
+    let detail: Bool
+    let reduceMotion: Bool
+
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let visibility = detail ? (progress - 0.41) / 0.59 : 1 - progress * 1.8
+        content
+            .opacity(max(0, min(1, visibility)))
+            .offset(y: detail && !reduceMotion ? (1 - progress) * 7 : 0)
+    }
+}
+
+private struct RelayNextStrip: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    static let width: CGFloat = 306
     @EnvironmentObject private var service: ServiceController
-    @ObservedObject private var wing = RelayWing.shared
+    @ObservedObject private var highlight = RelayHighlight.shared
+    let current: ManagedAccount
     let account: ManagedAccount
     let rank: Int
+    let rule: CodexStrategyConfig.Rule
     let directory: AccountDirectory
-    // A switch back the queue waits to make (12-01, Gemini 稿): ↺ instead of ▶, what it waits for, and why.
-    var back: QueueStatus.SwitchBack? = nil
-    // 在用's corner, which the wing closes on the right.
-    var radius: CGFloat = 17
-    // 提前换: what switching to it by hand does on this page.
+    let back: QueueStatus.SwitchBack?
     let switchNow: () -> Void
-    @State private var hovering = false
+
+    @State private var hovering = RelayHighlight.shared.previewOpen
     @State private var leaving: Task<Void, Never>?
-    // Esc folds the card back while the keyboard is still on it.
     @State private var dismissed = false
     @FocusState private var focus: Part?
+    private enum Part: Hashable { case strip, button }
 
-    private enum Part: Hashable { case wing, button }
-
-    private var open: Bool { wing.previewOpen || ((hovering || focus != nil) && !dismissed) }
+    private var open: Bool { (hovering || focus != nil) && !dismissed }
+    private var canAdvance: Bool {
+        !service.accountBusy && directory.primaryAction(for: account) == .switchTo && !directory.switchDisabled(for: account)
+    }
 
     var body: some View {
-        let shape = UnevenRoundedRectangle(bottomTrailingRadius: radius, topTrailingRadius: radius, style: .continuous)
-        sleeve
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background(shape.fill(Palette.slot))
-            .overlay(shape.strokeBorder(Palette.ring, lineWidth: 1))
-            .background(alignment: .bottom) { deck }
-            .overlay { card }
-            .contentShape(shape)
-            .onHover(perform: hover)
-            .focusable(interactions: .activate)
-            .focused($focus, equals: .wing)
-            .onKeyPress(.escape) {
-                guard open else { return .ignored }
-                dismissed = true
-                return .handled
-            }
-            .onChange(of: focus) { dismissed = false }
-            .onChange(of: open, initial: true) { _, now in mark(now) }
-            .onChange(of: account.id) { mark(open) }
-            .onDisappear { if wing.open == account.id { wing.open = nil } }
-            .animation(reduceMotion ? nil : .snappy(duration: 0.18, extraBounce: 0), value: open)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        ZStack {
+            summary
+                .modifier(StripFace(progress: open ? 1 : 0, detail: false, reduceMotion: reduceMotion))
+                .allowsHitTesting(!open)
+                .accessibilityHidden(open)
+            details
+                .modifier(StripFace(progress: open ? 1 : 0, detail: true, reduceMotion: reduceMotion))
+                .disabled(!open)
+                .allowsHitTesting(open)
+                .accessibilityHidden(!open)
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 62)
+        .background(open ? Palette.card : Palette.wash, in: shape)
+        .overlay(shape.strokeBorder(open ? Palette.brand : Palette.brandLine, lineWidth: open ? 1.2 : 1).allowsHitTesting(false))
+        .contentShape(shape)
+        .onHover(perform: hover)
+        .onChange(of: highlight.previewOpen) { _, inside in hover(inside) }
+        // The strip also reveals information. Tab must reach it with Keyboard Navigation off.
+        .focusable(interactions: [.activate, .edit])
+        .focused($focus, equals: .strip)
+        .onKeyPress(.escape) {
+            guard open else { return .ignored }
+            if focus == .button { focus = .strip }
+            dismissed = true
+            return .handled
+        }
+        .onChange(of: focus) { old, now in
+            if old == nil || now == nil { dismissed = false }
+        }
+        .onChange(of: open, initial: true) { _, now in mark(now) }
+        .onChange(of: account.id) { mark(open) }
+        .onDisappear {
+            leaving?.cancel()
+            mark(false)
+        }
+        .animation(reduceMotion ? Motion.fade : .easeInOut(duration: open ? 0.235 : 0.218), value: open)
     }
 
-    private func mark(_ now: Bool) {
-        if now { wing.open = account.id } else if wing.open == account.id { wing.open = nil }
+    private func mark(_ visible: Bool) {
+        if visible { highlight.open = account.id }
+        else if highlight.open == account.id { highlight.open = nil }
     }
 
-    // A short grace on the way out, so crossing the lifted card's edge or reaching 提前换 does not shut it.
     private func hover(_ inside: Bool) {
         leaving?.cancel()
         if inside {
             hovering = true
             dismissed = false
-            return
-        }
-        leaving = Task {
-            try? await Task.sleep(for: .milliseconds(75))
-            if !Task.isCancelled { hovering = false }
-        }
-    }
-
-    // At rest: the pointer and the place on top, the account blurred in a frosted sleeve below.
-    private var sleeve: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                if let back {
-                    BackBadge()
-                    Text(Self.waiting(back).short).font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(Palette.deep)
-                        .lineLimit(1)
-                } else {
-                    PointerBadge()
-                }
-                Spacer(minLength: 6)
-                Text("第 \(rank) 位").font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(Palette.ink2)
-                    .padding(.horizontal, 8).frame(height: 21)
-                    .background(Palette.card.opacity(0.88), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.ring, lineWidth: 1))
+        } else {
+            leaving = Task {
+                try? await Task.sleep(for: .milliseconds(75))
+                if !Task.isCancelled { hovering = false }
             }
-            .padding(.horizontal, 14).frame(height: 42)
-            .opacity(open ? 0 : 1)
-            ZStack(alignment: .top) {
-                tucked.padding(.horizontal, 12).padding(.top, 2).padding(.bottom, -8)
-                glass.padding(.top, 15).opacity(open ? 0.25 : 1)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .clipShape(UnevenRoundedRectangle(bottomTrailingRadius: radius - 1, style: .continuous))
         }
-        .accessibilityHidden(true)
     }
 
-    private var tucked: some View {
-        let shape = UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12, style: .continuous)
-        return VStack(alignment: .leading, spacing: 13) {
-            identity(pip: false)
-            quotas
-        }
-        .padding(.horizontal, 13).padding(.top, 15)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .blur(radius: 4.5)
-        .background(shape.fill(Palette.card).shadow(color: .black.opacity(0.055), radius: 4, y: -2))
-        .overlay(shape.strokeBorder(Palette.edge.opacity(0.85), lineWidth: 1))
-        .allowsHitTesting(false)
+    private var position: some View {
+        PointerRank(text: "第 \(rank) 位", small: false,
+                    help: back == nil ? "当前账号见底时按规则接力" : "自动排序正在等待换回这个账号")
     }
 
-    private var glass: some View {
-        let shape = UnevenRoundedRectangle(topLeadingRadius: 11, bottomTrailingRadius: radius - 1, topTrailingRadius: 11, style: .continuous)
-        return shape
-            .fill(LinearGradient(stops: [.init(color: Palette.card.opacity(0.36), location: 0),
-                                         .init(color: Palette.panel.opacity(0.5), location: 0.44),
-                                         .init(color: Palette.slot.opacity(0.74), location: 1)],
-                                 startPoint: .top, endPoint: .bottom))
-            .overlay(shape.fill(RadialGradient(colors: [Palette.card.opacity(0.5), Palette.card.opacity(0)],
-                                               center: UnitPoint(x: 0.2, y: 0), startRadius: 0, endRadius: 170)))
-            .overlay(alignment: .top) { Rectangle().fill(Palette.sheen).frame(height: 1).padding(.horizontal, 10) }
-            .shadow(color: .black.opacity(0.055), radius: 5, y: -3)
-    }
-
-    // Lifted: who it is, its numbers and 提前换, over the sleeve.
-    private var card: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                if let back {
-                    BackBadge(lit: true)
-                    Text(Self.waiting(back).title).font(.system(size: 12, weight: .semibold)).monospacedDigit().foregroundStyle(Palette.deep)
-                        .lineLimit(1)
-                } else {
-                    PointerBadge(lit: true)
-                }
-                Spacer(minLength: 6)
-                if let plan = account.plan { Pill(plan.uppercased(), small: true) }
+    private var summary: some View {
+        HStack(spacing: 16) {
+            HStack(spacing: 9) {
+                Icon(back == nil ? .relay : .back, size: 15, color: Palette.deep, weight: 2)
+                Text(back == nil ? "下一个接力账号" : "等待换回")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.deep)
             }
-            .padding(.horizontal, 14).frame(height: 42)
-            .overlay(alignment: .bottom) { Rectangle().fill(Palette.divider).frame(height: 1) }
+            .fixedSize()
+            position
+            Rectangle().fill(Palette.brandLine).frame(width: 1, height: 24)
             if let back {
-                // Why it goes back, as the service says it.
-                Text(back.reason).font(.system(size: 11)).foregroundStyle(Palette.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 15).padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Palette.wash.opacity(0.45))
-                    .overlay(alignment: .bottom) { Rectangle().fill(Palette.divider).frame(height: 1) }
+                Text(Self.waiting(back).short).fontWeight(.semibold).monospacedDigit().foregroundStyle(Palette.deep)
+            } else {
+                HStack(spacing: 4) {
+                    AccountText(name: current.displayName).lineLimit(1).truncationMode(.middle)
+                    Text("额度降至 \(rule.below)% 时\(rule.relaySummary)").fixedSize()
+                }
+                .fontWeight(.medium).foregroundStyle(Palette.ink2)
+                .help(current.displayName + " · " + rule.explanation)
             }
-            VStack(alignment: .leading, spacing: back == nil ? 15 : 11) {
-                identity(pip: true)
-                quotas
-            }
-            .padding(.horizontal, 15).padding(.top, back == nil ? 13 : 10).padding(.bottom, back == nil ? 12 : 8)
             Spacer(minLength: 0)
-            HStack(spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    Image(systemName: "cursorarrow").imageScale(.small)
+                    Text("悬停或按")
+                    Text("Tab").font(.system(size: 10, weight: .medium)).foregroundStyle(Palette.ink2)
+                        .padding(.horizontal, 5).frame(height: 18)
+                        .background(Palette.card, in: RoundedRectangle(cornerRadius: 4))
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Palette.edge, lineWidth: 1))
+                    Text("查看详情")
+                }
+                .fixedSize()
+                Text("悬停查看详情").fixedSize()
+            }
+            .font(.system(size: 11)).foregroundStyle(Palette.ink3)
+        }
+        .font(.system(size: 12))
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                position
+                // Both faces participate in sizing. Keep a long login inside its column even at rest.
+                EqualColumns(spacing: 22) {
+                    identity
+                    quotas
+                }
+                .frame(maxWidth: .infinity)
                 let cards = directory.ag(account)?.cardCount ?? account.creditCount ?? 0
-                Pill(cards > 0 ? "\(cards) 张重置卡" : "没有重置卡", small: true)
-                Spacer(minLength: 6)
+                Pill(cards > 0 ? "\(cards) 张重置卡" : "没有重置卡").fixedSize()
                 Button(action: switchNow) {
                     HStack(spacing: 5) {
                         SkipAheadMark()
                         Text("提前换")
                     }
                 }
-                .buttonStyle(.pill(.soft))
-                .disabled(service.accountBusy || directory.primaryAction(for: account) != .switchTo || directory.switchDisabled(for: account))
+                .buttonStyle(.pill(.soft, height: 28))
+                .fixedSize()
+                .disabled(!canAdvance)
                 .help(back == nil ? "现在就换到第 \(rank) 位 \(account.displayName)，不等见底" : "现在就换回 \(account.displayName)，不等了")
                 .accessibilityLabel("提前换到 \(account.displayName)")
+                .focusable(!NSApp.isFullKeyboardAccessEnabled, interactions: .edit)
                 .focused($focus, equals: .button)
+                .onKeyPress(.space) {
+                    guard focus == .button, open, canAdvance else { return .ignored }
+                    switchNow()
+                    return .handled
+                }
             }
-            .padding(.horizontal, 14).frame(height: 42)
-            .overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) }
+            .frame(height: 62)
+            if let back {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(Self.waiting(back).title).fontWeight(.semibold).monospacedDigit()
+                        .foregroundStyle(Palette.deep).fixedSize()
+                    AccountText(back.reason).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
+                    if back.sameOrg == false {
+                        Text("不同 Team · 换过去要重建缓存").foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .font(.system(size: 11))
+                .padding(.bottom, 10)
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(shape.fill(Palette.card).shadow(color: .black.opacity(0.13), radius: 16, y: 8))
-        .overlay(shape.strokeBorder(Palette.brand.opacity(0.34), lineWidth: 1))
-        .scaleEffect(open ? 1.016 : 0.97)
-        .offset(y: open ? -5 : 4)
-        .blur(radius: open ? 0 : 4)
-        .opacity(open ? 1 : 0)
-        .allowsHitTesting(open)
     }
 
-    // What a switch back waits for: short on the sleeve, whole on the lifted card. Under an hour in minutes, from an
-    // hour on the clock, as refill times are written (11-26).
+    private var identity: some View {
+        HStack(spacing: 8) {
+            Seal(account.displayName, style: .standby, size: 27)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    AccountText(name: account.displayName).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    CloudBadge(account: account, size: 11)
+                }
+                let subtitle = account.plan?.uppercased() ?? account.subtitle
+                if !subtitle.isEmpty {
+                    AccountText(subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                }
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .frame(height: 48)
+        .overlay(alignment: .trailing) {
+            Rectangle().fill(Palette.divider).frame(width: 1, height: 36).offset(x: 11)
+        }
+        .help(account.displayName)
+    }
+
+    @ViewBuilder private var quotas: some View {
+        if let week = account.weekSpent {
+            Text(week.refill()).font(.system(size: 12)).foregroundStyle(Palette.Low.time)
+                .frame(height: 48)
+        } else {
+            let windows = Array(account.primaryWindows.prefix(2))
+            let notch = directory.notch(for: account)
+            ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 4) {
+                        Text("\(window.remaining)%").font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .monospacedDigit().foregroundStyle(QuotaTint(window.remaining, below: notch).number)
+                        Spacer(minLength: 2)
+                        Text(window.shortLabel).font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                    }
+                    MiniBar(remaining: window.remaining, below: notch)
+                    Text(window.remaining >= 100 ? "未使用" : window.refill())
+                        .font(.system(size: 11)).monospacedDigit().foregroundStyle(Palette.ink3).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
+                .help(window.refillHelp())
+            }
+        }
+    }
+
     static func waiting(_ back: QueueStatus.SwitchBack, now: Date = Date()) -> (short: String, title: String) {
         switch back.waiting {
         case "stay":
@@ -1013,89 +1102,6 @@ struct RelayNextCard: View {
         default: return ("马上", "马上换回")
         }
     }
-
-    private func identity(pip: Bool) -> some View {
-        HStack(spacing: 9) {
-            Seal(account.displayName, style: .standby, size: 28)
-                .overlay(alignment: .bottomTrailing) {
-                    // Its place rides on the seal once the card is out; the sleeve says it in words.
-                    if pip {
-                        Text("\(rank)").font(.system(size: 9.5, weight: .bold)).monospacedDigit().foregroundStyle(Palette.ink)
-                            .frame(minWidth: 15, minHeight: 15).padding(.horizontal, rank > 9 ? 2 : 0)
-                            .background(Palette.card, in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 4.5, style: .continuous).strokeBorder(Palette.edge, lineWidth: 1))
-                            .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
-                            .offset(x: 4, y: 3)
-                    }
-                }
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 5) {
-                    AccountText(name: account.displayName).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                    CloudBadge(account: account, size: 11)
-                }
-                if pip, back?.sameOrg == false {
-                    // Switching back across organisations starts the prompt cache over (Gemini 稿).
-                    Text("不同 Team · 换过去要重建缓存").font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
-                } else if !account.subtitle.isEmpty {
-                    AccountText(account.subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private var quotas: some View {
-        if let week = account.weekSpent {
-            Text(week.refill()).font(.system(size: 12)).foregroundStyle(Palette.attentionText)
-        } else {
-            HStack(alignment: .top, spacing: 14) {
-                ForEach(Array(account.primaryWindows.prefix(2).enumerated()), id: \.offset) { _, window in
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(alignment: .firstTextBaseline, spacing: 2) {
-                            Text("\(window.remaining)").font(.system(size: 18, weight: .bold, design: .rounded)).monospacedDigit()
-                            Text("%").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink2)
-                            Text(window.shortLabel).font(.system(size: 11)).foregroundStyle(Palette.ink3).padding(.leading, 3)
-                        }
-                        MiniBar(remaining: window.remaining)
-                        Text(window.remaining >= 100 ? "未使用" : window.refill()).font(.system(size: 11)).monospacedDigit().foregroundStyle(Palette.ink3).lineLimit(1)
-                            .help(window.refillHelp())
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }
-    }
-
-    // Two card edges under the wing: more accounts wait behind this one.
-    private var deck: some View {
-        let first = UnevenRoundedRectangle(bottomLeadingRadius: 11, bottomTrailingRadius: 11, style: .continuous)
-        let second = UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10, style: .continuous)
-        return ZStack(alignment: .top) {
-            second.fill(Palette.rail).overlay(second.strokeBorder(Palette.ring, lineWidth: 1))
-                .frame(height: 7).padding(.horizontal, 24).offset(y: 4)
-            first.fill(Palette.panel).overlay(first.strokeBorder(Palette.ring, lineWidth: 1))
-                .frame(height: 7).padding(.horizontal, 12).offset(y: -2)
-        }
-        .frame(height: 11, alignment: .top)
-        .offset(y: 11)
-        .accessibilityHidden(true)
-    }
-}
-
-// ↺ in the pointer's box: the queue waits to switch back to this account (12-01, Gemini 稿).
-struct BackBadge: View {
-    var lit = false
-
-    var body: some View {
-        Icon(.back, size: 12, color: Palette.brand, weight: 2)
-            .frame(width: 24, height: 22)
-            .background(lit ? Palette.wash : Palette.card, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.brand, lineWidth: 1.5))
-            .help(Self.meaning)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Self.meaning)
-    }
-
-    static let meaning = "自动排序会把 Code 换回这个号"
 }
 
 // MARK: 排序原因
@@ -1138,7 +1144,7 @@ struct RelayReason: ViewModifier {
     }
 }
 
-// The service's sentence; one whose five hours are used up adds, in amber, when they are back.
+// The service's sentence; one whose five hours are used up adds when they are back.
 struct RelayReasonBubble: View {
     let place: QueueStatus.Place
 
@@ -1156,8 +1162,8 @@ struct RelayReasonBubble: View {
             Text(place.reason).font(.system(size: 11)).foregroundStyle(Palette.ink)
             if place.cooling, let at = place.refillAt, let due = When.due(Date(timeIntervalSince1970: at)) {
                 HStack(spacing: 6) {
-                    Circle().fill(Palette.attention).frame(width: 5, height: 5)
-                    Text("5 小时额度 \(due.text("回满"))").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.attentionText)
+                    Circle().fill(Palette.Low.mark).frame(width: 5, height: 5)
+                    Text("5 小时额度 \(due.text("回满"))").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.Low.text)
                 }
             }
         }
@@ -1171,85 +1177,115 @@ struct RelayReasonBubble: View {
     }
 }
 
-// The open wing's account: its queue row is outlined with it, so the two read as one.
+// Link the strip to either representation of its queue row, including a card expanded in place.
 private struct RelayLinked: ViewModifier {
-    @ObservedObject private var wing = RelayWing.shared
-    let id: String?
-    var radius: CGFloat = 12
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var highlight = RelayHighlight.shared
+    let id: String
+    let radius: CGFloat
 
     func body(content: Content) -> some View {
         content.overlay {
-            if let id, wing.open == id {
-                let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-                shape.strokeBorder(Palette.brand, lineWidth: 1.5)
-                    .background(shape.stroke(Palette.brand.opacity(0.12), lineWidth: 3).padding(-1.5))
-                    .allowsHitTesting(false)
-            }
+            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            shape.strokeBorder(Palette.brand, lineWidth: 1.5)
+                .background(shape.stroke(Palette.brand.opacity(0.12), lineWidth: 3).padding(-1.5))
+                .opacity(highlight.open == id ? 1 : 0)
+                .animation(reduceMotion ? nil : Motion.fade, value: highlight.open == id)
+                .allowsHitTesting(false)
         }
     }
 }
 
 extension View {
-    func relayLinked(_ id: String?) -> some View { modifier(RelayLinked(id: id)) }
+    func relayLinked(_ id: String, radius: CGFloat) -> some View { modifier(RelayLinked(id: id, radius: radius)) }
 }
 
-// No account in the queue can take over: say so, when the first one is back, and the best one outside it.
-struct RelayNoneCard: View {
+// Only the service can declare a queue depleted. A refill estimate and a spare are independent.
+private struct RelayEmptyStrip: View {
     @EnvironmentObject private var service: ServiceController
     let directory: AccountDirectory
     let provider: String
-    // Outside the relay, switchable and with the most left; the page knows how to switch to it.
     let spare: ManagedAccount?
-    // 在用's corner, which the wing closes on the right.
-    var radius: CGFloat = 17
     let switchTo: (ManagedAccount) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 7) {
-                Icon(.alert, size: 14, color: Palette.attention)
-                Text("队列里都见底了").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.attentionText)
-            }
-            if let first = earliest {
-                // Which window it waits for: the 5-hour one of one account and the week of another read alike (11-28).
-                AccountText("最早回满：\(first.account.displayName)，\(first.window.shortLabel)额度 \(first.window.refill())")
-                    .font(.system(size: 11)).foregroundStyle(Palette.attentionInk)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .help(first.window.refillHelp())
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        HStack(spacing: 12) {
+            if let first = earliest, let due = RefillDue(first.window) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 18) {
+                        title
+                        Rectangle().fill(Palette.RelayAlert.edge).frame(width: 1, height: 26)
+                        refill(first.account, first.window, due, compact: false)
+                    }
+                    .fixedSize()
+                    VStack(alignment: .leading, spacing: 4) {
+                        title
+                        refill(first.account, first.window, due, compact: true)
+                    }
+                }
+                .help(first.account.displayName + " · " + first.window.refillHelp())
+            } else {
+                title
             }
             Spacer(minLength: 0)
             if let spare {
                 HStack(spacing: 8) {
-                    Seal(spare.displayName, style: .out, size: 22)
-                    VStack(alignment: .leading, spacing: 1) {
-                        AccountText(name: spare.displayName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                        Text("不参与 · 还剩 \(spare.lowestPrimary ?? 0)%").font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                    Seal(spare.displayName, style: .out, size: 23)
+                    VStack(alignment: .leading, spacing: 2) {
+                        AccountText(name: spare.displayName).font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Palette.ink).lineLimit(1).help(spare.displayName)
+                        Text("队列外 · 还剩 \(spare.lowestPrimary ?? 0)%").font(.system(size: 11))
+                            .foregroundStyle(Palette.ink3).fixedSize()
                     }
-                    Spacer(minLength: 4)
-                    Button("换上") { switchTo(spare) }
-                        .buttonStyle(.pill(.onAttention))
+                    Spacer(minLength: 2)
+                    Button("手动换上") { switchTo(spare) }
+                        .buttonStyle(.pill(.outlined, height: 28)).fixedSize()
                         .disabled(service.accountBusy || directory.switchDisabled(for: spare))
+                        .help("换到 \(spare.displayName)，不加入接力队列")
                 }
-                .padding(.horizontal, 10).padding(.vertical, 8)
-                .background(Palette.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.horizontal, 10)
+                .frame(width: 248, height: 48)
+                .background(Palette.card, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Palette.attentionWash, in: UnevenRoundedRectangle(bottomTrailingRadius: radius, topTrailingRadius: radius, style: .continuous))
-        .overlay(UnevenRoundedRectangle(bottomTrailingRadius: radius, topTrailingRadius: radius, style: .continuous)
-            .strokeBorder(Palette.attentionDash.opacity(0.45), lineWidth: 1))
+        .padding(.leading, 16).padding(.trailing, 7)
+        .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
+        .background(Palette.RelayAlert.fill, in: shape)
+        .overlay(shape.strokeBorder(Palette.RelayAlert.edge, lineWidth: 1).allowsHitTesting(false))
+    }
+
+    private var title: some View {
+        HStack(spacing: 8) {
+            Icon(.alert, size: 16, color: Palette.RelayAlert.icon)
+            Text("暂无账号可接力").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.RelayAlert.title)
+        }
+        .fixedSize()
+    }
+
+    private func refill(_ account: ManagedAccount, _ window: AccountQuota, _ due: RefillDue, compact: Bool) -> some View {
+        HStack(spacing: compact ? 5 : 12) {
+            Text("最早\(window.verb)").fontWeight(.medium).fixedSize()
+            Text(due.label + (due.unit == nil ? "" : "后"))
+                .font(.system(size: compact ? 13 : 20, weight: .semibold, design: .rounded))
+                .monospacedDigit().foregroundStyle(Palette.RelayAlert.title).fixedSize()
+            AccountText(account.displayName).lineLimit(1).truncationMode(.middle)
+            Text("· \(window.shortLabel)额度").fixedSize()
+        }
+        .font(.system(size: compact ? 11 : 12)).foregroundStyle(Palette.RelayAlert.text)
     }
 
     // The queue account that is back first: each waits for the last of its windows at or below its line.
     private var earliest: (account: ManagedAccount, window: AccountQuota)? {
-        let ids = directory.relayRules(provider).filter(\.participate).map(\.id)
-        return directory.accounts.filter { ids.contains($0.id) && !$0.native }
-            .compactMap { account -> (ManagedAccount, Double, AccountQuota)? in
-                guard let window = account.primaryWindows.filter({ $0.remaining <= (directory.notch(for: account) ?? 0) })
-                        .max(by: { ($0.resetDate ?? .distantPast) < ($1.resetDate ?? .distantPast) }),
-                      let date = window.resetDate else { return nil }
-                return (account, date.timeIntervalSince1970, window)
+        let now = Date()
+        return directory.accounts.filter { $0.provider == provider && !$0.native }
+            .compactMap { account -> (ManagedAccount, Date, AccountQuota)? in
+                let windows = account.primaryWindows
+                guard let notch = directory.notch(for: account),
+                      let index = windows.indexRefillingLast(below: notch) else { return nil }
+                let window = windows[index]
+                guard let date = window.resetDate, date > now else { return nil }
+                return (account, date, window)
             }
             .min { $0.1 < $1.1 }
             .map { ($0.0, $0.2) }

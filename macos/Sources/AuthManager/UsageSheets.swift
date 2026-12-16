@@ -127,7 +127,7 @@ struct UsagePriceSheet: View {
             HStack(spacing: 4) {
                 Text("只列用到的 \(usedIds.count) 个 ·")
                 Button(showAll ? "只看用到的" : "显示全部 \(known.count) 个") { showAll.toggle() }
-                    .buttonStyle(.plain).foregroundStyle(Palette.solid).fontWeight(.medium)
+                    .buttonStyle(.plain).foregroundStyle(Palette.deep).fontWeight(.medium)
             }
             .font(.system(size: 11.5)).foregroundStyle(Palette.ink2)
         } actions: {

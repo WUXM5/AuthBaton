@@ -410,28 +410,13 @@ struct PointerRank: View {
         .padding(.horizontal, 6)
         .frame(height: small ? 17 : 19)
         .background(Palette.wash, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Palette.brand, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Palette.brandLine, lineWidth: 1))
         .help(help ?? Self.meaning)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(text)，\(Self.meaning)")
+        .accessibilityLabel("\(text)，\(help ?? Self.meaning)")
     }
 
     static let meaning = "Code 见底后换到这个号"
-}
-
-// ▶ alone in the pointer's box: the wing beside 在用 marks with it the account Code moves to; its place is beside it.
-struct PointerBadge: View {
-    var lit = false
-
-    var body: some View {
-        PointerMark().fill(Palette.brand).frame(width: 6.5, height: 8)
-            .frame(width: 24, height: 22)
-            .background(lit ? Palette.wash : Palette.card, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.brand, lineWidth: 1.5))
-            .help(PointerRank.meaning)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(PointerRank.meaning)
-    }
 }
 
 extension Text {
@@ -452,7 +437,17 @@ extension Text {
 // a dashed outline when it does not take part in switching. An external source's account is an outlined
 // hexagon instead, dashed when its quota cannot be read.
 struct Seal: View {
-    enum Style { case inUse, standby, out, external, externalDim }
+    enum Style {
+        case inUse, standby, spent, out, external, externalDim
+
+        static func relay(_ account: ManagedAccount?, inUse: Bool, rule: CodexStrategyConfig.Rule? = nil) -> Self {
+            guard let account else { return .out }
+            if account.external != nil { return .external }
+            if inUse { return .inUse }
+            if rule?.participate == false { return .out }
+            return account.mutedWeek ? .spent : .standby
+        }
+    }
     let letter: String
     var style: Style = .standby
     var size: CGFloat = 26
@@ -469,7 +464,8 @@ struct Seal: View {
         ZStack {
             switch style {
             case .inUse: shape.fill(Palette.solid).frame(width: side, height: side).rotationEffect(.degrees(45))
-            case .standby: shape.fill(Palette.soft).frame(width: side, height: side).rotationEffect(.degrees(45))
+            case .standby, .spent:
+                shape.fill(style == .spent ? Palette.Low.seal : Palette.soft).frame(width: side, height: side).rotationEffect(.degrees(45))
             case .out:
                 shape.strokeBorder(Palette.dashStrong, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2.5]))
                     .frame(width: side, height: side).rotationEffect(.degrees(45))
@@ -483,7 +479,7 @@ struct Seal: View {
             Text(letter)
                 .font(.system(size: min(14, max(7, size * 0.4)), weight: .bold, design: .rounded))
                 .foregroundStyle(style == .inUse ? Color.white : style == .out ? Palette.ink3 : style == .external ? Palette.ink2
-                                 : style == .externalDim ? Palette.disabled : Palette.ink)
+                                 : style == .externalDim ? Palette.disabled : style == .spent ? Palette.Low.time : Palette.ink)
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
@@ -508,23 +504,38 @@ struct Hexagon: Shape {
 
 // MARK: Quota
 
-// What remains of a window. The notch marks the account's 见底线; at or under it the line turns amber.
+// Each window is coloured independently. With no active rule, only an empty window is grey.
+struct QuotaTint {
+    let low: Bool
+
+    init(_ remaining: Int, below: Int? = nil) {
+        low = remaining <= (below ?? 0)
+    }
+
+    var number: Color { low ? Palette.Low.time : Palette.ink }
+    var fill: Color { low ? Palette.Low.mark : Palette.brand }
+    var track: Color { low ? Palette.Low.track : Palette.quotaTrack }
+    var miniTrack: Color { low ? Palette.Low.track : Palette.miniTrack }
+}
+
+// What remains of a window. The notch marks the account's 见底线.
 struct QuotaBar: View {
     let remaining: Int
     var below: Int? = nil
     var height: CGFloat = 7
+    var showNotch = true
 
     var body: some View {
-        let low = below.map { remaining <= $0 } ?? false
+        let tint = QuotaTint(remaining, below: below)
         GeometryReader { geometry in
             let width = geometry.size.width
             let fraction = CGFloat(min(100, max(0, remaining))) / 100
             ZStack(alignment: .leading) {
-                Capsule().fill(low ? Palette.attentionFill : Palette.soft)
-                Capsule().fill(low ? Palette.attentionDot : Palette.brand)
+                Capsule().fill(tint.track)
+                Capsule().fill(tint.fill)
                     .frame(width: fraction > 0 ? max(height, width * fraction) : 0)
-                if let below {
-                    RoundedRectangle(cornerRadius: 1).fill(Palette.ink.opacity(0.55))
+                if showNotch, let below {
+                    RoundedRectangle(cornerRadius: 1).fill(tint.low ? Palette.Low.text : Palette.deep)
                         .frame(width: 2, height: height * 2)
                         .offset(x: width * CGFloat(min(100, max(0, below))) / 100 - 1)
                         .help("见底线：剩余 \(below)%")
@@ -541,6 +552,7 @@ struct QuotaBar: View {
 struct Figure: View {
     let value: Int?
     var size: CGFloat = 49
+    var below: Int? = nil
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 2) {
@@ -550,7 +562,7 @@ struct Figure: View {
                 Text("%").font(.system(size: size * 0.42, weight: .semibold, design: .rounded)).foregroundStyle(Palette.ink3)
             }
         }
-        .foregroundStyle(Palette.ink)
+        .foregroundStyle(value.map { QuotaTint($0, below: below).number } ?? Palette.ink)
         .lineLimit(1)
         .fixedSize()
     }
@@ -560,6 +572,7 @@ struct Figure: View {
 struct Ring: View {
     let values: [Int]
     var size: CGFloat = 65
+    var below: Int? = nil
 
     var body: some View {
         let scale = size / 76
@@ -573,6 +586,7 @@ struct Ring: View {
             HStack(alignment: .firstTextBaseline, spacing: 1) {
                 Text(values.min().map(String.init) ?? "—")
                     .font(.system(size: (values.count >= 2 ? 17 : 22) * scale, weight: .semibold, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(values.min().map { QuotaTint($0, below: below).number } ?? Palette.ink)
                 Text("%").font(.system(size: (values.count >= 2 ? 10 : 11) * scale, weight: .semibold, design: .rounded))
                     .foregroundStyle(Palette.ink3)
             }
@@ -582,10 +596,11 @@ struct Ring: View {
 
     private func arc(_ value: Int, radius: CGFloat, width: CGFloat, color: Color) -> some View {
         let scale = size / 76
+        let tint = QuotaTint(value, below: below)
         let fraction = CGFloat(min(100, max(0, value))) / 100
         return ZStack {
-            Circle().stroke(Palette.soft, lineWidth: width * scale)
-            Circle().trim(from: 0, to: fraction).stroke(color, style: StrokeStyle(lineWidth: width * scale, lineCap: .round))
+            Circle().stroke(tint.track, lineWidth: width * scale)
+            Circle().trim(from: 0, to: fraction).stroke(tint.low ? tint.fill : color, style: StrokeStyle(lineWidth: width * scale, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
         .frame(width: radius * 2 * scale, height: radius * 2 * scale)

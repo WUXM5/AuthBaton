@@ -112,6 +112,8 @@ struct QuotaFigures<Trailing: View>: View {
     var refillWhenLow = false
     // Model or feature windows of their own, as thin bars under the last column.
     var extras: [AccountQuota] = []
+    // In the full-width Code card, use the space opposite Fable for the ticket and warmup.
+    var packExtras = false
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
@@ -145,7 +147,7 @@ struct QuotaFigures<Trailing: View>: View {
                     if let due = RefillDue(week) {
                         DueFigure(due: due, size: size)
                     } else {
-                        Text(week.refill()).font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.attentionText)
+                        Text(week.refill()).font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.Low.time)
                     }
                     QuotaBar(remaining: 0, below: notch).padding(.top, 10)
                 }
@@ -157,10 +159,11 @@ struct QuotaFigures<Trailing: View>: View {
                 trailingRow(text: due != nil ? leftText(windows[0]) : windows[0].refill(exact: exact))
             } else {
                 // On a card (caption beside the number) the two windows sit 12 apart, so two 100% fit a 384 card.
+                let paired = packExtras && !extras.isEmpty && account.quotaCaption == nil
                 EqualColumns(spacing: inlineCaption ? 12 : 20) {
                     ForEach(Array(windows.enumerated()), id: \.offset) { index, window in
                         let due = index == waiting ? RefillDue(window) : nil
-                        VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: paired ? 7 : 10) {
                             column(window, due: due)
                             if due != nil {
                                 Text(leftText(window)).font(.system(size: 12)).foregroundStyle(Palette.ink3).lineLimit(1)
@@ -180,13 +183,14 @@ struct QuotaFigures<Trailing: View>: View {
                                 .font(.system(size: 12)).foregroundStyle(Palette.ink2).monospacedDigit()
                                 .help(window.refillHelp())
                             }
+                            if index == 0 && paired { HStack(spacing: 7) { trailing } }
                             if index == windows.count - 1 { extraRows }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 if let caption = account.quotaCaption { Text(caption).font(.system(size: 11)).foregroundStyle(Palette.ink3) }
-                HStack(spacing: 7) { trailing }
+                if !paired { HStack(spacing: 7) { trailing } }
             }
             if let credits = account.usageCredits, account.prominentCredits == nil {
                 Label(credits.summary, systemImage: "diamond")
@@ -214,7 +218,7 @@ struct QuotaFigures<Trailing: View>: View {
                 DueFigure(due: due, size: size)
             } else if inlineCaption {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Figure(value: window.remaining, size: size)
+                    Figure(value: window.remaining, size: size, below: notch)
                     // Two windows side by side at 100% leave no room: the caption shortens to the window's name, never wraps.
                     ViewThatFits(in: .horizontal) {
                         Text(window.remainingCaption)
@@ -223,7 +227,7 @@ struct QuotaFigures<Trailing: View>: View {
                     .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                 }
             } else {
-                Figure(value: window.remaining, size: size)
+                Figure(value: window.remaining, size: size, below: notch)
                 Text(window.remainingCaption).font(.system(size: 11)).foregroundStyle(Palette.ink3).padding(.top, 2)
             }
             QuotaBar(remaining: window.remaining, below: notch).padding(.top, inlineCaption ? 10 : 14)
@@ -306,9 +310,9 @@ struct DueFigure: View {
                     .kerning(-size * 0.02)
                 if let word = due.unit { Text(word).font(.system(size: unit, weight: .semibold, design: .rounded)) }
             }
-            .foregroundStyle(Palette.ink)
+            .foregroundStyle(Palette.Low.time)
             if caption {
-                Text(due.caption).font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.attentionText)
+                Text(due.caption).font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.Low.text)
             }
         }
         .lineLimit(1)
@@ -330,6 +334,7 @@ struct ExtraQuotaRow: View {
                 .frame(width: labelWidth, alignment: .leading)
             QuotaBar(remaining: window.remaining, below: notch, height: 4)
             Text("\(window.remaining)%").font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit()
+                .foregroundStyle(QuotaTint(window.remaining, below: notch).number)
                 .lineLimit(1).frame(minWidth: 30, alignment: .trailing)
         }
         .help(window.isFable
@@ -555,12 +560,10 @@ struct AccountActions: View {
     let directory: AccountDirectory
     let open: (AccountSheet) -> Void
     var showSwitch = true
-    // A Claude account whose week is used up: the card is the way back, so it is the main button (11-22).
-    var prominent = false
 
     var body: some View {
         if account.provider == "antigravity" {
-            AgActions(account: account, directory: directory, open: open, showSwitch: showSwitch, prominent: prominent)
+            AgActions(account: account, directory: directory, open: open, showSwitch: showSwitch)
         } else {
             actions
         }
@@ -575,7 +578,7 @@ struct AccountActions: View {
                 Button("用 1 张重置卡") {
                     open(.reset(accountID: account.id, creditID: next.creditID, requestID: UUID().uuidString, expiresAt: next.expiresAt, retry: false))
                 }
-                .buttonStyle(.pill(prominent ? .attention : .secondary))
+                .buttonStyle(.pill(.secondary))
                 .disabled(directory.resetBlocked(account, busy: service.accountBusy))
                 .help(help(next.expiresAt))
             }

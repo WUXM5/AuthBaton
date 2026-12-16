@@ -181,12 +181,14 @@ private struct ClaudeMain: View {
             }
             .padding(.bottom, 3.5)
             ForEach(Array(account.extraWindows.enumerated()), id: \.offset) { index, window in
+                let notch = window.isFable ? directory.notch(for: account) : nil
                 HStack(spacing: 12) {
                     (Text(window.scope ?? window.label) + Text(window.scope == nil ? "" : " · \(window.label)").foregroundStyle(Palette.ink3))
                         .font(.system(size: 12)).lineLimit(1)
                         .frame(minWidth: 102, maxWidth: .infinity, alignment: .leading)
-                    QuotaBar(remaining: window.remaining, height: 4.5).frame(minWidth: 68, maxWidth: 136)
+                    QuotaBar(remaining: window.remaining, below: notch, height: 4.5).frame(minWidth: 68, maxWidth: 136)
                     Text("\(window.remaining)%").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit()
+                        .foregroundStyle(QuotaTint(window.remaining, below: notch).number)
                         .lineLimit(1).frame(width: 40, alignment: .trailing)
                     Text(window.refill()).font(.system(size: 11)).monospacedDigit().foregroundStyle(Palette.ink3).lineLimit(1)
                         .frame(width: 99, alignment: .leading)

@@ -577,8 +577,8 @@ struct ChangelogCard: View {
                     Text("之前跳过的 \(notes.count) 个版本（\(names)）").font(.system(size: 11)).foregroundStyle(Palette.ink2)
                         .monospacedDigit().lineLimit(1)
                     Spacer(minLength: 6)
-                    Text(open ? "收起" : "展开").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.solid)
-                    Icon(.chevronDown, size: 9, color: Palette.solid, weight: 2.4).rotationEffect(.degrees(open ? 180 : 0))
+                    Text(open ? "收起" : "展开").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.deep)
+                    Icon(.chevronDown, size: 9, color: Palette.deep, weight: 2.4).rotationEffect(.degrees(open ? 180 : 0))
                 }
                 .padding(.horizontal, 12).frame(height: 32)
                 .contentShape(Rectangle())
@@ -653,8 +653,8 @@ struct VersionLink: View {
                 Text("v\(model.current)").font(.system(size: 11)).foregroundStyle(Palette.ink3).monospacedDigit()
                 Spacer(minLength: 4)
                 if hovering {
-                    Text("更新记录").font(.system(size: 11, weight: .medium)).foregroundStyle(Palette.solid)
-                    Icon(.chevronRight, size: 9, color: Palette.solid, weight: 2.2)
+                    Text("更新记录").font(.system(size: 11, weight: .medium)).foregroundStyle(Palette.deep)
+                    Icon(.chevronRight, size: 9, color: Palette.deep, weight: 2.2)
                 }
             }
             .padding(.horizontal, 8)

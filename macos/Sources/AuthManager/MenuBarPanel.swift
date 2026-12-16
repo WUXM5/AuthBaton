@@ -158,7 +158,7 @@ struct MenuBarPanel: View {
                     }
                     .foregroundStyle(Palette.deep).frame(height: size).padding(.top, 7)
                 } else {
-                    Ring(values: windows.map(\.remaining), size: size).padding(.top, 7)
+                    Ring(values: windows.map(\.remaining), size: size, below: current.flatMap { directory?.notch(for: $0) }).padding(.top, 7)
                 }
                 HStack(spacing: 5) {
                     if let current { Seal(current.displayName, style: current.external != nil ? .external : .inUse, size: 15) }
@@ -249,7 +249,7 @@ struct MenuBarPanel: View {
                 Text(title).font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.ink3)
                     .padding(.horizontal, 7).padding(.top, 12).padding(.bottom, 3.5)
                 ForEach(others) { account in
-                    SwitchRow(account: account, open: expanded == account.id, next: account.id == next) {
+                    SwitchRow(account: account, open: expanded == account.id, next: account.id == next, notch: directory.notch(for: account)) {
                         service.clearAccountError()
                         attemptSince = nil
                         expanded = expanded == account.id ? nil : account.id
@@ -599,6 +599,7 @@ struct SwitchRow: View {
     let open: Bool
     // Where the rules take Claude Code next.
     var next = false
+    var notch: Int? = nil
     let action: () -> Void
     @State private var hovering = false
 
@@ -608,7 +609,7 @@ struct SwitchRow: View {
         let meaning = antigravity ? "在用的号见底后换到这个号" : PointerRank.meaning
         AccountButton(action: action) {
             HStack(spacing: 9) {
-                Seal(account.displayName, style: refused ? .out : account.external != nil ? .external : .standby, size: 19)
+                Seal(account.displayName, style: refused ? .out : .relay(account, inUse: false), size: 19)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 9) {
                         AccountText(name: account.displayName).font(.system(size: 12)).lineLimit(1)
@@ -624,8 +625,9 @@ struct SwitchRow: View {
                     CodexCreditBadge(credits: credits)
                 }
                 if let lowest = account.lowestPrimary {
-                    QuotaBar(remaining: lowest, height: 3.5).frame(width: 44)
-                    Text("\(lowest)%").font(.system(size: 11)).foregroundStyle(Palette.ink2).monospacedDigit()
+                    QuotaBar(remaining: lowest, below: notch, height: 3.5, showNotch: false).frame(width: 44)
+                    Text("\(lowest)%").font(.system(size: 11)).monospacedDigit()
+                        .foregroundStyle(QuotaTint(lowest, below: notch).low ? Palette.Low.text : Palette.ink2)
                         .lineLimit(1).frame(width: 34, alignment: .trailing)
                 } else {
                     Text(antigravity ? (refused ? "要重新登录" : "—") : account.quotaCaption ?? "—")

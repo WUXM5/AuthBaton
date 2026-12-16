@@ -296,19 +296,18 @@ struct CodexCard: View {
     let open: (AccountSheet) -> Void
     // A queue row opened in place: the card folds back into its row.
     var collapse: (() -> Void)? = nil
-    // 在用 with the relay's wing closing it on the right.
-    var joined = false
 
     var body: some View {
         let rule = directory.rule(for: account.id)
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 9) {
-                    Seal(account.displayName, style: account.external != nil ? .external : account.native ? .inUse : rule?.participate == false ? .out : .standby, size: 31)
+                    Seal(account.displayName, style: .relay(account, inUse: account.native, rule: rule), size: 31)
                         .relayPart(.avatar)
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 7) {
                             AccountText(name: account.displayName).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                                .foregroundStyle(account.mutedWeek ? Palette.Low.time : Palette.ink)
                             CloudBadge(account: account)
                             if account.native { Pill("在用", style: .brand, small: true) }
                             if account.external != nil { ExternalModeButton(account: account, directory: directory, asTag: true, large: true) }
@@ -390,10 +389,9 @@ struct CodexCard: View {
             AccountStrips(account: account, directory: directory, open: open).padding(.horizontal, 14)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .loopCard(radius: 19, joined: joined, raised: account.native)
+        .loopCard(radius: 19, raised: account.native, muted: !account.native && account.mutedWeek)
         .overlay {
-            let shape = UnevenRoundedRectangle(topLeadingRadius: 19, bottomLeadingRadius: 19, bottomTrailingRadius: joined ? 0 : 19,
-                                               topTrailingRadius: joined ? 0 : 19, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: 19, style: .continuous)
             if selected {
                 shape.strokeBorder(Palette.brand, lineWidth: 1.5)
             } else if account.transferFailed != nil {

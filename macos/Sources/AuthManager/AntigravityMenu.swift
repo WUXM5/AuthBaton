@@ -46,7 +46,8 @@ struct AgMenuSwitchList: View {
     private func key(_ account: AntigravityAccount) -> String { "antigravity-\(account.id)" }
 
     private func row(_ account: AntigravityAccount, next: Bool) -> some View {
-        SwitchRow(account: status.managed(account), open: expanded == key(account), next: next) {
+        SwitchRow(account: status.managed(account), open: expanded == key(account), next: next,
+                  notch: status.relay.enabled && account.rule.participate ? account.rule.below : nil) {
             service.clearAccountError()
             expanded = expanded == key(account) ? nil : key(account)
         }

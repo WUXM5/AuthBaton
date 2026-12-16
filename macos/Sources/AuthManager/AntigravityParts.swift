@@ -83,13 +83,12 @@ struct AgActions: View {
     let directory: AccountDirectory
     let open: (AccountSheet) -> Void
     var showSwitch = true
-    var prominent = false
 
     var body: some View {
         HStack(spacing: 5) {
             if directory.ag(account)?.usableCards.isEmpty == false {
                 Button("用 1 张重置卡") { open(.cards(account.id)) }
-                    .buttonStyle(.pill(prominent ? .attention : .secondary))
+                    .buttonStyle(.pill(.secondary))
                     .disabled(service.accountBusy || directory.busy)
                     .help("选一张用；会列出每张补哪些额度")
             }

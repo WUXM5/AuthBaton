@@ -867,32 +867,48 @@ struct ClaudeEntryCard: View {
     var next = false
     // Opened in place from a queue row: folds back into the row.
     var collapse: (() -> Void)? = nil
+    var codeHeader = false
 
     var body: some View {
         let rule = entry.cli.flatMap { directory.rule(for: $0.id) }
         let codeRelayOn = directory.claudeDesktop?.codeRelay?.enabled == true
         let showCode = use.code || codeRelayOn
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 10) {
-                    if let cli = entry.cli, cli.external != nil {
-                        // An external source's account has no detail page here: its source looks after it. Its tag opens
-                        // what this Mac may do with it.
-                        identity(rule: rule, codeRelayOn: codeRelayOn) {
-                            ExternalModeButton(account: cli, directory: directory, asTag: true, large: true)
-                        }
-                    } else {
-                        AccountButton { nav.claudeDetail = entry.id } label: {
-                            identity(rule: rule, codeRelayOn: codeRelayOn) { EmptyView() }.contentShape(Rectangle())
-                        }
-                        .help("\(entry.name) · 点开看账号详情")
-                    }
-                    if let collapse { FoldButton(open: true, label: entry.name, action: collapse) }
-                    ClaudeEntryMenu(entry: entry, use: use, directory: directory, open: open)
+            HStack(spacing: 10) {
+                if codeHeader {
+                    ClaudeChannel(side: .code, relayOn: codeRelayOn)
+                    Rectangle().fill(Palette.brandLine).frame(width: 1, height: 20)
                 }
+                if let cli = entry.cli, cli.external != nil {
+                    // An external source's account has no detail page here: its source looks after it. Its tag opens
+                    // what this Mac may do with it.
+                    identity(rule: rule, codeRelayOn: codeRelayOn) {
+                        ExternalModeButton(account: cli, directory: directory, asTag: true, large: true)
+                    }
+                } else {
+                    AccountButton { nav.claudeDetail = entry.id } label: {
+                        identity(rule: rule, codeRelayOn: codeRelayOn) { EmptyView() }.contentShape(Rectangle())
+                    }
+                    .help("\(entry.name) · 点开看账号详情")
+                }
+                if let collapse { FoldButton(open: true, label: entry.name, action: collapse) }
+                ClaudeEntryMenu(entry: entry, use: use, directory: directory, open: open)
+            }
+            .padding(.horizontal, 14).padding(.top, codeHeader ? 0 : 15)
+            .frame(minHeight: codeHeader ? 46 : nil)
+            .background {
+                if codeHeader {
+                    UnevenRoundedRectangle(topLeadingRadius: 17, topTrailingRadius: 17, style: .continuous)
+                        .fill(Palette.wash.opacity(0.55))
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if codeHeader { Rectangle().fill(Palette.divider).frame(height: 1) }
+            }
+            VStack(alignment: .leading, spacing: 0) {
                 if let cli = entry.cli {
                     QuotaFigures(account: cli, notch: directory.notch(for: cli), size: 36, inlineCaption: true,
-                                 refillWhenLow: true, extras: cli.extraWindows) {
+                                 refillWhenLow: true, extras: cli.extraWindows, packExtras: codeHeader) {
                         ChancesTicket(account: cli)
                         if let warmup = cli.warmup, warmup.enabled {
                             // Auto names today's start; on purpose not warming, or a fixed hour, it stays 预热 (12-01).
@@ -925,7 +941,7 @@ struct ClaudeEntryCard: View {
                     }
                 }
             }
-            .padding(.horizontal, 14).padding(.top, 15).padding(.bottom, 14)
+            .padding(.horizontal, 14).padding(.bottom, 14)
             Spacer(minLength: 0)
             if let cli = entry.cli, cli.transferFailed != nil { TransferBox(account: cli).padding(.horizontal, 14).padding(.bottom, 10) }
             if hasFooter(rule, codeRelayOn: codeRelayOn) { footer(rule, showCode: showCode) }
@@ -934,7 +950,7 @@ struct ClaudeEntryCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(CardChrome(on: chrome, raised: entry.inUse))
+        .modifier(CardChrome(on: chrome, raised: entry.inUse, muted: entry.cli?.mutedWeek == true))
         .overlay {
             if chrome, entry.cli?.transferFailed != nil {
                 RoundedRectangle(cornerRadius: 17, style: .continuous).strokeBorder(Palette.attention, lineWidth: 1.5)
@@ -945,21 +961,28 @@ struct ClaudeEntryCard: View {
 
     private func identity<Tag: View>(rule: CodexStrategyConfig.Rule?, codeRelayOn: Bool, @ViewBuilder tag: () -> Tag) -> some View {
         HStack(spacing: 10) {
-            ClaudeSeal(entry: entry, size: 31, rule: rule)
+            let inlinePlan = codeHeader && !subtitle.contains("@")
+            ClaudeSeal(entry: entry, size: codeHeader ? 24 : 31, rule: rule)
                 .relayPart(.avatar)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     AccountText(name: entry.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        .foregroundStyle(entry.cli?.mutedWeek == true ? Palette.Low.time : Palette.ink)
                     if let cli = entry.cli { CloudBadge(account: cli) }
+                    if inlinePlan { plan }
                     InUsePill(entry: entry, use: use, codeRelayOn: codeRelayOn)
                     tag()
                     if let cli = entry.cli { LowPill(account: cli, notch: directory.notch(for: cli)) }
                 }
-                AccountText(subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                if !inlinePlan { plan }
             }
             .relayPart(.identity)
             Spacer(minLength: 0)
         }
+    }
+
+    private var plan: some View {
+        AccountText(subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
     }
 
     // The desktop's number, the relay rank, a reset card or a way to switch; without any of them no empty row.
@@ -988,7 +1011,7 @@ struct ClaudeEntryCard: View {
                 if let external = entry.cli?.external {
                     ExternalWebLink(title: "去来源网页", address: external.manageUrl ?? entry.cli.flatMap(directory.source(of:))?.manageUrl)
                 }
-                if let cli = entry.cli { AccountActions(account: cli, directory: directory, open: { open(.account($0)) }, showSwitch: false, prominent: cli.weekSpent != nil) }
+                if let cli = entry.cli { AccountActions(account: cli, directory: directory, open: { open(.account($0)) }, showSwitch: false) }
                 ClaudeSwitchControl(entry: entry, use: use, directory: directory, switchTo: switchTo,
                                     login: { open(.desktop(.add)) })
             }
@@ -1005,9 +1028,10 @@ struct ClaudeEntryCard: View {
 struct CardChrome: ViewModifier {
     let on: Bool
     let raised: Bool
+    let muted: Bool
 
     func body(content: Content) -> some View {
-        if on { content.loopCard(radius: 17, raised: raised) } else { content }
+        if on { content.loopCard(radius: 17, raised: raised, muted: muted) } else { content }
     }
 }
 
@@ -1018,8 +1042,7 @@ struct ClaudeSeal: View {
     var rule: CodexStrategyConfig.Rule? = nil
 
     var body: some View {
-        Seal(entry.name, style: entry.cli == nil ? .out : entry.cli?.external != nil ? .external : entry.inUse ? .inUse
-                : rule?.participate == false ? .out : .standby, size: size)
+        Seal(entry.name, style: .relay(entry.cli, inUse: entry.inUse, rule: rule), size: size)
     }
 }
 
@@ -1057,11 +1080,7 @@ struct LowPill: View {
     var body: some View {
         let windows = Array(account.primaryWindows.prefix(2))
         if let notch, let last = windows.indexRefillingLast(below: notch) {
-            Text("已见底")
-                .font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.attentionText)
-                .lineLimit(1).fixedSize()
-                .padding(.horizontal, 7).frame(height: 17)
-                .background(Palette.attentionFill, in: Capsule())
+            Pill("已见底", style: .low, small: true).fixedSize()
                 .help(help(windows.filter { $0.remaining <= notch }, waited: windows[last], notch: notch))
         }
     }
