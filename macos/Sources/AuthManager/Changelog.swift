@@ -21,6 +21,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.49.2", month: 12, day: 16, items: [
+            .init(title: "账号邮箱可以直接复制了",
+                  detail: "在账号卡片或 Claude Code 重新登录窗口里拖选邮箱，按 ⌘C 复制。邮箱用作账号名称时也能拖选。"),
+            .init(title: "拖选邮箱不会改变接力顺序",
+                  detail: "要调整接力队列的顺序，拖动头像或左侧的六个点。中途切到其他窗口会取消这次拖动。"),
+            .init(title: "点邮箱旁的箭头打开菜单",
+                  detail: "在「账号」和「执行记录」里，账号名称是邮箱时，点右侧箭头就能换号或筛选记录。"),
+        ]),
         ReleaseNote(version: "0.49.1", month: 12, day: 15, items: [
             .init(title: "重新登录 Claude Code 时核对账号",
                   detail: "在本机重新登录时，窗口会显示目标账号的邮箱和套餐，方便你在浏览器里核对。"),
