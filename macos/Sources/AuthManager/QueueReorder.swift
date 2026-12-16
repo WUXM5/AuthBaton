@@ -66,11 +66,33 @@ private struct QueueRowFrames: PreferenceKey {
 
 extension View {
     func queueRow(_ id: String, drag: QueueDrag?) -> some View {
+        modifier(QueueRowMotion(id: id, drag: drag))
+    }
+}
+
+private struct QueueRowMotion: ViewModifier {
+    let id: String
+    let drag: QueueDrag?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
         let pickedUp = drag?.source == id
-        return self
-            .opacity(pickedUp ? 0.84 : 1)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        content
+            .background {
+                if pickedUp {
+                    shape.fill(Color(nsColor: .windowBackgroundColor))
+                        .shadow(color: .black.opacity(0.15), radius: 9, y: 5)
+                }
+            }
+            .overlay {
+                if pickedUp { shape.strokeBorder(.tint, lineWidth: 1.5).allowsHitTesting(false) }
+            }
+            .scaleEffect(pickedUp && !reduceMotion ? 0.986 : 1)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.16), value: pickedUp)
+            // The row in hand follows the pointer directly. Only its neighbours ease out of the way.
             .offset(y: drag?.offset(for: id) ?? 0)
-            .animation(pickedUp ? nil : .easeOut(duration: 0.16), value: drag?.target)
+            .animation(pickedUp || reduceMotion ? nil : .smooth(duration: 0.18), value: drag?.target)
             .background {
                 GeometryReader { proxy in
                     Color.clear.preference(key: QueueRowFrames.self, value: [id: proxy.frame(in: .named("queueRows"))])
@@ -83,18 +105,21 @@ extension View {
 struct QueueRows<Rows: View>: View {
     let enabled: Bool
     let move: (String, String) -> Void
+    var layout: AnyLayout? = nil
     @ViewBuilder let rows: (QueueDrag?) -> Rows
     @State private var frames: [String: CGRect] = [:]
     // GestureState resets before onEnded. Keep the last preview until the drop is handled.
     @State private var drag: QueueDrag?
     @GestureState private var tracking = false
     @Environment(\.controlActiveState) private var activeState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var canMove: Bool { enabled && activeState != .inactive }
     private var preview: QueueDrag? { canMove && drag?.cancelled == false ? drag : nil }
 
     var body: some View {
-        VStack(spacing: QueueRowFrames.spacing) { rows(preview) }
+        let container = layout ?? AnyLayout(VStackLayout(spacing: QueueRowFrames.spacing))
+        container { rows(preview) }
             .coordinateSpace(name: "queueRows")
             .onPreferenceChange(QueueRowFrames.self) { frames = $0 }
             // A drag starting on selectable account text belongs to the selection.
@@ -128,9 +153,14 @@ struct QueueRows<Rows: View>: View {
                 drag?.update(value.location, translation: value.translation.height)
             }
             .onEnded { value in
-                defer { drag = nil }
-                guard canMove, let drag, let target = drag.drop(at: value.location) else { return }
-                move(drag.source, target)
+                // Commit the order and retire the preview in one transaction. Otherwise the
+                // offset animates a second time from the row's new layout position.
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) {
+                    if canMove, let drag, let target = drag.drop(at: value.location) {
+                        move(drag.source, target)
+                    }
+                    drag = nil
+                }
             }
     }
 }

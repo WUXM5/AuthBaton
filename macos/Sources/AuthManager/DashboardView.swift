@@ -233,6 +233,7 @@ private struct Sidebar: View {
                     .accessibilityLabel(network.switching ? "网络，正在等安全时机切换" : "网络")
                 }
             }
+            .selectionTrack(nav.page, sidebar: true)
             .padding(.top, 17)
             Spacer(minLength: 0)
             VersionLink()
@@ -262,13 +263,7 @@ private struct Sidebar: View {
             }
             .padding(.horizontal, 8)
             .frame(height: 29)
-            .background {
-                if on {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Palette.card)
-                        .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Palette.ring, lineWidth: 0.5))
-                }
-            }
+            .selectionBounds(on)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -4409,6 +4409,44 @@ extension NSWindow {
         check.expect(sameRow(chat, "Chat + Code 在用") && Driver.count("加入接力") == 3,
                      "两端同号时，不参与列表只留一行并标出两端都在用")
     }
+    section(79, "接力队列动效：原地展开、中途收起、切换排列和缩放窗口都不改变接力规则") {
+        main.setContentSize(NSSize(width: 1020, height: 1300))
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
+        Fixture.load("inuse", into: state)
+        select(.claude)
+        // The disclosure is the rightmost compact control, just beyond the switch menu.
+        // On the open card it sits immediately to the left of the account menu.
+        guard let fold = Driver.controls(beside: "beta-2", size: 23).last,
+              let original = Driver.hits("beta-1").last?.rect.midY else {
+            check.expect(false, "找到队列的展开按钮和下一行"); return
+        }
+        Driver.click(main, fold.point)
+        guard let close = Driver.controls(beside: "beta-2", size: 26).first else {
+            check.expect(false, "找到卡片的收起按钮"); return
+        }
+        check.expect(Driver.hits("beta-1").last.map { $0.rect.midY < original - 60 } == true,
+                     "单行展开为卡片，下一行向下让位")
+        Driver.click(main, close.point)
+        Driver.click(main, fold.point, settle: 0.15)
+        Driver.click(main, close.point)
+        check.expect(Driver.hits("beta-1").last.map { abs($0.rect.midY - original) < 3 } == true,
+                     "展开中可以直接收起，下一行回到原位")
+        Driver.press("展开", .exact)
+        check.expect(Driver.hits("beta-2").last.map { $0.rect.minX > main.frame.width / 2 } == true,
+                     "展开后备用账号分两列排列")
+        main.setContentSize(NSSize(width: 833, height: 1450))
+        Driver.settle()
+        check.expect(Driver.hits("beta-2").last.map { $0.rect.minX < main.frame.width / 2 } == true,
+                     "窗口变窄时卡片直接排回一列")
+        Driver.press("紧凑", .exact)
+        // Narrow rows stack their name above the quota. Compare the original layout at its original size.
+        main.setContentSize(NSSize(width: 1020, height: 1300))
+        Driver.settle()
+        check.expect(sameRow("第3位", "beta-2") && Driver.count("beta-2") == 1,
+                     "回到紧凑队列，账号不重复，顺序不变")
+        check.expect(state.calls.isEmpty && AppNavigation.shared.claudeDetail == nil,
+                     "切换显示方式不换号、不改规则、不打开详情")
+    }
     section(70, "Antigravity 个人云端（12-09）：没同步的号右键有「同步到云端…」，确认框写明云端只保存、收不回，确认后发带 confirm 的 cloud_put；同步过的号「移除」换成「从认证中心移除…」，确认框写明别的 Mac 也会删掉自己的这份，确认后发 cloud_remove") {
         main.setContentSize(NSSize(width: 1020, height: 1500))
         defer { main.setContentSize(NSSize(width: 1020, height: 765)) }

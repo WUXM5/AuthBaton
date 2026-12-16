@@ -269,7 +269,7 @@ struct ClaudeRelayDeck: View {
     }
 
     private var movable: Bool {
-        queue.count > 1 && !service.accountBusy && directory.strategy?.busy != true && directory.strategy?.run == nil && directory.strategy != nil
+        !expanded && queue.count > 1 && !service.accountBusy && directory.strategy?.busy != true && directory.strategy?.run == nil && directory.strategy != nil
     }
 
     var body: some View {
@@ -280,21 +280,8 @@ struct ClaudeRelayDeck: View {
                 Text("还没有账号参与自动接力").font(.system(size: 12)).foregroundStyle(Palette.ink2)
                     .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.dash, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-            } else if expanded {
-                QueueRows(enabled: movable, move: commit) { drag in
-                    ForEach(queue.filter { anchor($0) != nil }) { row($0, drag: drag) }
-                }
-                CardGrid {
-                    ForEach(queue.filter { anchor($0) == nil }) { entry in
-                        ClaudeEntryCard(entry: entry, use: use, directory: directory, open: present, switchTo: { switchTo(entry, $0) },
-                                        next: entry.cli?.id == next)
-                            .frame(maxHeight: .infinity, alignment: .top)
-                    }
-                }
             } else {
-                QueueRows(enabled: movable, move: commit) { drag in
-                    ForEach(queue) { row($0, drag: drag) }
-                }
+                RelayCollection(items: queue, active: \.inCode, expanded: expanded, movable: movable, move: commit, row: row)
             }
         }
         .onChange(of: saved) { _, _ in draft = nil }
@@ -322,23 +309,29 @@ struct ClaudeRelayDeck: View {
         let open = Binding(get: { editing == id }, set: { editing = $0 ? id : nil })
         let placed = directory.place(id, "claude")
         let wide = directory.autoOrdering("claude")
+        let card = !entry.inCode && (expanded || openRow == id)
         Group {
             if let anchor = anchor(entry) {
                 ClaudeAnchorRow(entry: entry, place: rank.map { "第 \($0) 位" } ?? "–", slot: anchor, next: id == next, movable: movable,
                                 rule: rule, editing: open, directory: directory, order: placed, wideRank: wide)
                     .entryMenu(entry, use, directory, open: present)
-            } else if openRow == id {
-                ClaudeEntryCard(entry: entry, use: use, directory: directory, open: present, switchTo: { switchTo(entry, $0) },
-                                next: id == next, collapse: { withAnimation(.easeOut(duration: 0.18)) { openRow = nil } })
             } else {
-                ClaudeRelayRow(entry: entry, kind: .queue(rank: rank, movable: movable), use: use, directory: directory,
-                               tag: entry.relayUseLabel(directory), next: id == next, present: present, switchTo: { switchTo(entry, $0) },
-                               expand: { withAnimation(.easeOut(duration: 0.18)) { openRow = id } }, rule: rule, editing: open,
-                               order: placed, wideRank: wide, warmColumn: queue.contains { $0.cli?.warmup?.enabled == true })
+                RelayFold(open: card, radius: 17) {
+                    if card {
+                        ClaudeEntryCard(entry: entry, use: use, directory: directory, open: present, switchTo: { switchTo(entry, $0) },
+                                        next: id == next, collapse: expanded ? nil : { openRow = nil })
+                            .frame(maxHeight: expanded ? .infinity : nil, alignment: .top)
+                    } else {
+                        ClaudeRelayRow(entry: entry, kind: .queue(rank: rank, movable: movable), use: use, directory: directory,
+                                       tag: entry.relayUseLabel(directory), next: id == next, present: present, switchTo: { switchTo(entry, $0) },
+                                       expand: { openRow = id }, rule: rule, editing: open,
+                                       order: placed, wideRank: wide, warmColumn: queue.contains { $0.cli?.warmup?.enabled == true })
+                    }
+                }
             }
         }
         .queueRow(id, drag: drag)
-        .modifier(RelayReason(id: id, place: drag == nil && openRow != id ? placed : nil))
+        .modifier(RelayReason(id: id, place: drag == nil && !card ? placed : nil))
     }
 
     // Let go: the order on screen takes effect at once and holds for 10 hours while auto order is on, with three seconds
@@ -560,6 +553,7 @@ struct ClaudeRelayRow: View {
         AccountButton { if cli?.hasPage != false { nav.claudeDetail = entry.id } } label: {
             HStack(spacing: 8) {
                 ClaudeSeal(entry: entry, size: 24, rule: cli.flatMap { directory.rule(for: $0.id) })
+                    .relayPart(.avatar)
                 VStack(alignment: .leading, spacing: 1) {
                     // A long name leaves no room for 「Code 无感可用」: drop it rather than squeeze it to a sliver.
                     ViewThatFits(in: .horizontal) {
@@ -590,6 +584,7 @@ struct ClaudeRelayRow: View {
                         AccountText(meta).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                     }
                 }
+                .relayPart(.identity)
             }
             .contentShape(Rectangle())
         }

@@ -91,15 +91,14 @@ struct ClaudeAccountPage: View {
                         if item.cli?.needsAction == true { Circle().fill(Palette.attentionDot).frame(width: 6, height: 6) }
                     }
                     .padding(.leading, 5).padding(.trailing, 10).frame(height: 27)
-                    .background {
-                        if on { Capsule().fill(Palette.card).shadow(color: .black.opacity(0.1), radius: 1, y: 1) }
-                    }
+                    .selectionBounds(on)
                     .contentShape(Capsule())
                 }
                 .accessibilityLabel(item.inUse ? "\(item.name)，在用" : item.name)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
+        .selectionTrack(entry.id)
         .padding(3)
         .background(Palette.rail, in: Capsule())
     }

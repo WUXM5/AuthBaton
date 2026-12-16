@@ -225,6 +225,7 @@ final class RelayUndo: ObservableObject {
 }
 
 struct RelayUndoToast: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var service: ServiceController
     @ObservedObject private var undo = RelayUndo.shared
     let provider: String
@@ -252,8 +253,37 @@ struct RelayUndoToast: View {
             .background(Capsule().fill(Palette.card).shadow(color: .black.opacity(0.12), radius: 10, y: 4))
             .overlay(Capsule().strokeBorder(Palette.ring, lineWidth: 1))
             .padding(.bottom, 14)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
+    }
+}
+
+// Keep a single ForEach across presentation changes. SwiftUI can then place each
+// account from its current position, even if the user changes back mid-flight.
+struct RelayCollection<Item: Identifiable, Row: View>: View {
+    let items: [Item]
+    let active: KeyPath<Item, Bool>
+    let expanded: Bool
+    let movable: Bool
+    let move: (String, String) -> Void
+    @ViewBuilder let row: (Item, QueueDrag?) -> Row
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let anchors = expanded ? items.filter { $0[keyPath: active] } : []
+        let displayed = expanded ? anchors + items.filter { !$0[keyPath: active] } : items
+        QueueRows(enabled: movable, move: move,
+                  layout: expanded ? AnyLayout(CardGrid(anchors: anchors.count)) : nil) { drag in
+            ForEach(displayed) { item in
+                row(item, drag)
+                    .background {
+                        // The dashed marker crosses the first card on its way to the top.
+                        if item[keyPath: active] { RoundedRectangle(cornerRadius: 12).fill(Palette.ground) }
+                    }
+            }
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: items.map(\.id))
+        .animation(reduceMotion ? nil : Motion.disclosure, value: expanded)
     }
 }
 
@@ -474,11 +504,12 @@ struct RelayOrderNotes: View {
 
 // ≤3% · 先换号 on a row; open, the row grows a line to change it.
 struct RelayRuleChip: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let rule: CodexStrategyConfig.Rule
     @Binding var open: Bool
 
     var body: some View {
-        Button { withAnimation(.easeOut(duration: 0.18)) { open.toggle() } } label: {
+        Button { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { open.toggle() } } label: {
             HStack(spacing: 4) {
                 Text("≤\(rule.below)% · \(rule.order.label)").monospacedDigit()
                 Icon(.chevronDown, size: 8, color: open ? Palette.deep : Palette.ink3, weight: 2.4).rotationEffect(.degrees(open ? 180 : 0))
@@ -539,12 +570,15 @@ struct ChipPress: ButtonStyle {
 
 // The chevron at the end of a queue row that opens its card where it stands, and the one on that card that folds it back.
 struct FoldButton: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let open: Bool
     let label: String
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            withAnimation(reduceMotion ? nil : Motion.disclosure, action)
+        } label: {
             if open {
                 Icon(.chevronDown, size: 11, color: Palette.ink3, weight: 2).rotationEffect(.degrees(180))
                     .frame(width: 26, height: 26).contentShape(Circle())
@@ -553,6 +587,7 @@ struct FoldButton: View {
             }
         }
         .buttonStyle(.plain)
+        .relayPart(.disclosure)
         .help(open ? "收起" : "在这里展开")
         .accessibilityLabel((open ? "收起 " : "展开 ") + label)
     }
@@ -612,7 +647,7 @@ struct RelayRuleEditor: View {
                             .font(.system(size: 11, weight: on ? .semibold : .regular))
                             .foregroundStyle(on ? Palette.ink : Palette.ink2)
                             .padding(.horizontal, 10).frame(height: 22)
-                            .background { if on { Capsule().fill(Palette.card).shadow(color: .black.opacity(0.12), radius: 1, y: 1) } }
+                            .selectionBounds(on)
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -620,6 +655,7 @@ struct RelayRuleEditor: View {
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
+            .selectionTrack(rule.order)
             .padding(2)
             .background(Palette.rail, in: Capsule())
             Spacer(minLength: 10)
@@ -729,6 +765,7 @@ extension AccountDirectory {
 
 // The accounts outside a tool's relay, under one line that folds them away: folded, it names them.
 struct RelayDrawer<Rows: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let title: String
     let names: [String]
     @Binding var open: Bool
@@ -738,7 +775,7 @@ struct RelayDrawer<Rows: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            AccountButton { withAnimation(.easeOut(duration: 0.18)) { open.toggle() } } label: {
+            AccountButton { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { open.toggle() } } label: {
                 HStack(spacing: 7) {
                     Icon(.tray, size: 13, color: Palette.ink2)
                     Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
@@ -780,6 +817,7 @@ struct RelayDrawer<Rows: View>: View {
 // sleeve with ▶ and its place, the account tucked in blurred, so it does not pull the eye from 在用. The pointer on
 // it, or Tab, lifts the card out over the sleeve with its numbers and 提前换; nothing beside or below it moves.
 struct RelayNextCard: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     static let width: CGFloat = 306
     @EnvironmentObject private var service: ServiceController
     @ObservedObject private var wing = RelayWing.shared
@@ -823,7 +861,7 @@ struct RelayNextCard: View {
             .onChange(of: open, initial: true) { _, now in mark(now) }
             .onChange(of: account.id) { mark(open) }
             .onDisappear { if wing.open == account.id { wing.open = nil } }
-            .animation(.snappy(duration: 0.18, extraBounce: 0), value: open)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.18, extraBounce: 0), value: open)
     }
 
     private func mark(_ now: Bool) {

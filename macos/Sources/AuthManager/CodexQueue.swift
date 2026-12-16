@@ -83,7 +83,7 @@ struct CodexRelayDeck: View {
         order.compactMap { id in directory.rule(for: id)?.participate == true ? directory.accounts.first { $0.id == id } : nil }
     }
     private var movable: Bool {
-        queue.count > 1 && !service.accountBusy && directory.strategy?.busy != true && directory.strategy?.run == nil && directory.strategy != nil
+        !expanded && queue.count > 1 && !service.accountBusy && directory.strategy?.busy != true && directory.strategy?.run == nil && directory.strategy != nil
     }
 
     var body: some View {
@@ -94,20 +94,8 @@ struct CodexRelayDeck: View {
                 Text("还没有账号参与自动接力").font(.system(size: 12)).foregroundStyle(Palette.ink2)
                     .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.dash, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-            } else if expanded {
-                QueueRows(enabled: movable, move: commit) { drag in
-                    ForEach(queue.filter(\.native)) { row($0, drag: drag) }
-                }
-                CardGrid {
-                    ForEach(queue.filter { !$0.native }) { account in
-                        CodexCard(account: account, directory: directory, selected: nav.selection == account.id, open: open)
-                            .frame(maxHeight: .infinity, alignment: .top)
-                    }
-                }
             } else {
-                QueueRows(enabled: movable, move: commit) { drag in
-                    ForEach(queue) { row($0, drag: drag) }
-                }
+                RelayCollection(items: queue, active: \.native, expanded: expanded, movable: movable, move: commit, row: row)
             }
             if let note, !queue.isEmpty { Text(note).font(.system(size: 11)).foregroundStyle(Palette.ink3).padding(.horizontal, 3.5) }
         }
@@ -128,19 +116,21 @@ struct CodexRelayDeck: View {
         let rule = directory.rule(for: account.id)
         let editingRow = Binding(get: { editing == account.id }, set: { editing = $0 ? account.id : nil })
         let placed = directory.place(account.id, provider)
-        Group {
-            if openRow == account.id {
-                CodexCard(account: account, directory: directory, selected: false, open: open,
-                          collapse: { withAnimation(.easeOut(duration: 0.18)) { openRow = nil } })
+        let card = !account.native && (expanded || openRow == account.id)
+        RelayFold(open: card, radius: 19, enabled: !account.native) {
+            if card {
+                CodexCard(account: account, directory: directory, selected: expanded && nav.selection == account.id, open: open,
+                          collapse: expanded ? nil : { openRow = nil })
+                    .frame(maxHeight: expanded ? .infinity : nil, alignment: .top)
             } else {
                 CodexRelayRow(account: account, place: rank.map { "第 \($0) 位" } ?? "–", next: account.id == next, movable: movable,
                               rule: rule, editing: editingRow, directory: directory, open: open,
-                              expand: account.native ? nil : { withAnimation(.easeOut(duration: 0.18)) { openRow = account.id } },
+                              expand: account.native ? nil : { openRow = account.id },
                               order: placed, wideRank: directory.autoOrdering(provider))
             }
         }
         .queueRow(account.id, drag: drag)
-        .modifier(RelayReason(id: account.id, place: drag == nil && openRow != account.id ? placed : nil))
+        .modifier(RelayReason(id: account.id, place: drag == nil && !card ? placed : nil))
     }
 
     // Let go: the order on screen takes effect at once and holds for 10 hours while auto order is on, with three seconds
@@ -262,6 +252,7 @@ struct CodexRelayRow: View {
     private var identity: some View {
         HStack(spacing: 8) {
             Seal(account.displayName, style: account.external != nil ? .external : .standby, size: 24)
+                .relayPart(.avatar)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
                     AccountText(name: account.displayName).font(.system(size: 13, weight: .semibold)).lineLimit(1).layoutPriority(1)
@@ -289,6 +280,7 @@ struct CodexRelayRow: View {
                     }
                 }
             }
+            .relayPart(.identity)
         }
     }
 }

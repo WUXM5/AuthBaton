@@ -305,6 +305,7 @@ struct CodexCard: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 9) {
                     Seal(account.displayName, style: account.external != nil ? .external : account.native ? .inUse : rule?.participate == false ? .out : .standby, size: 31)
+                        .relayPart(.avatar)
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 7) {
                             AccountText(name: account.displayName).font(.system(size: 13, weight: .semibold)).lineLimit(1)
@@ -315,6 +316,7 @@ struct CodexCard: View {
                         }
                         AccountText(account.subtitle.isEmpty ? " " : account.subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                     }
+                    .relayPart(.identity)
                     Spacer(minLength: 7)
                     // Antigravity reads each account through a backend of its own, which takes a while (12-09).
                     if account.usage?.refreshing == true || service.quotaRequests.contains(account.id) {

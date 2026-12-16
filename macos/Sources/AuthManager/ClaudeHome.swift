@@ -946,6 +946,7 @@ struct ClaudeEntryCard: View {
     private func identity<Tag: View>(rule: CodexStrategyConfig.Rule?, codeRelayOn: Bool, @ViewBuilder tag: () -> Tag) -> some View {
         HStack(spacing: 10) {
             ClaudeSeal(entry: entry, size: 31, rule: rule)
+                .relayPart(.avatar)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     AccountText(name: entry.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
@@ -956,6 +957,7 @@ struct ClaudeEntryCard: View {
                 }
                 AccountText(subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
             }
+            .relayPart(.identity)
             Spacer(minLength: 0)
         }
     }

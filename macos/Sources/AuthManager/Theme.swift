@@ -240,6 +240,8 @@ struct PageScaffold<Trailing: View, Content: View>: View {
 // Account cards: as many columns as cards of at least 384 fit (one to four), 12 apart; each row is as tall
 // as its tallest card, so footers line up.
 struct CardGrid: Layout {
+    // The accounts already shown above the queue keep a full-width marker above the cards.
+    var anchors: Int
     var minWidth: CGFloat = 384
     var spacing: CGFloat = 12
 
@@ -250,6 +252,7 @@ struct CardGrid: Layout {
         var width: CGFloat = -1
         var cell: CGFloat = 0
         var columns = 1
+        var markers: [CGFloat] = []
         var cards: [CGFloat] = []
         var heights: [CGFloat] = []
     }
@@ -259,12 +262,13 @@ struct CardGrid: Layout {
     private func columns(_ width: CGFloat) -> Int { max(1, min(4, Int((width + spacing) / (minWidth + spacing)))) }
 
     private func rows(_ width: CGFloat, _ subviews: Subviews, _ cache: inout Rows) -> Rows {
-        if cache.width == width, cache.cards.count == subviews.count { return cache }
+        if cache.width == width, cache.markers.count == anchors, cache.cards.count + anchors == subviews.count { return cache }
         let n = columns(width)
         let cell = (width - spacing * CGFloat(n - 1)) / CGFloat(n)
-        let cards = subviews.map { $0.sizeThatFits(ProposedViewSize(width: cell, height: nil)).height }
+        let markers = subviews.prefix(anchors).map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
+        let cards = subviews.dropFirst(anchors).map { $0.sizeThatFits(ProposedViewSize(width: cell, height: nil)).height }
         let heights = stride(from: 0, to: cards.count, by: n).map { cards[$0..<min($0 + n, cards.count)].max() ?? 0 }
-        cache = Rows(width: width, cell: cell, columns: n, cards: cards, heights: heights)
+        cache = Rows(width: width, cell: cell, columns: n, markers: markers, cards: cards, heights: heights)
         return cache
     }
 
@@ -272,20 +276,25 @@ struct CardGrid: Layout {
         // An unbounded proposal (asking for the ideal size) gets two columns' worth.
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? minWidth * 2 + spacing
         let layout = rows(width, subviews, &cache)
-        return CGSize(width: width, height: layout.heights.reduce(0, +) + spacing * CGFloat(max(0, layout.heights.count - 1)))
+        let top = layout.markers.reduce(0, +) + CGFloat(layout.markers.count) * 7
+        return CGSize(width: width, height: top + layout.heights.reduce(0, +) + spacing * CGFloat(max(0, layout.heights.count - 1)))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Rows) {
         let layout = rows(bounds.width, subviews, &cache)
         var y = bounds.minY
+        for (index, height) in layout.markers.enumerated() {
+            subviews[index].place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(width: bounds.width, height: nil))
+            y += height + 7
+        }
         for (row, height) in layout.heights.enumerated() {
             for column in 0..<layout.columns {
                 let index = row * layout.columns + column
-                guard index < subviews.count else { break }
+                guard index < layout.cards.count else { break }
                 // A card that is already as tall as its row keeps the proposal it was measured with, so
                 // the layout made for measuring it is the one that is shown; only shorter cards stretch.
                 let stretch = height - layout.cards[index] > 0.01
-                subviews[index].place(at: CGPoint(x: bounds.minX + CGFloat(column) * (layout.cell + spacing), y: y),
+                subviews[layout.markers.count + index].place(at: CGPoint(x: bounds.minX + CGFloat(column) * (layout.cell + spacing), y: y),
                                       proposal: ProposedViewSize(width: layout.cell, height: stretch ? height : nil))
             }
             y += height + spacing
@@ -459,7 +468,7 @@ struct RefreshPill: View {
 }
 
 // A segmented choice drawn as pills on a rail.
-struct PillSegments<Value: Hashable>: View {
+struct PillSegments<Value: Hashable & Sendable>: View {
     struct Segment: Identifiable {
         let value: Value
         let title: String
@@ -487,15 +496,14 @@ struct PillSegments<Value: Hashable>: View {
                     .padding(.horizontal, compact ? 9 : 15)
                     .frame(maxWidth: fill ? .infinity : nil)
                     .frame(height: compact ? 20 : 24)
-                    .background {
-                        if on { Capsule().fill(Palette.card).shadow(color: .black.opacity(0.12), radius: 1, y: 1) }
-                    }
+                    .selectionBounds(on)
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
+        .selectionTrack(selection)
         .padding(compact ? 2 : 3)
         .background(Palette.rail, in: Capsule())
     }
