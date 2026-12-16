@@ -14,6 +14,7 @@ use usage::authbaton::{self, Attribution, CodexIdentity};
 use usage::database::Database;
 use usage::error::AppError;
 use usage::services::model_pricing::{self, ModelPricingInfo};
+use usage::services::relay_pace;
 use usage::services::usage_stats::LogFilters;
 
 /// Request rows older than this are folded into daily totals per account and model (cc-switch's
@@ -31,6 +32,7 @@ struct SyncRequest {
     timeline: PathBuf,
     #[serde(default)]
     codex: Vec<CodexIdentity>,
+    pace: Option<relay_pace::Tool>,
 }
 
 /// Filters every query takes; `account` is the AuthBaton account ID (or a placeholder such as
@@ -73,11 +75,29 @@ fn sync(db: &Database, db_path: &Path, request: SyncRequest) -> Result<Value, Ap
         .write(true)
         .open(&lock_path)
         .map_err(|e| AppError::io(&lock_path, e))?;
-    // Two syncs at once would both read the same cursors; the second waits for the first.
-    lock.lock().map_err(|e| AppError::io(&lock_path, e))?;
+    // A visible relay switch can refresh its own tool between full imports. Never queue
+    // an extra import behind an existing one or advance the full-sync timestamp here.
+    if let Some(tool) = request.pace {
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Ok(json!(tool.sample(db, chrono::Utc::now().timestamp())?));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(AppError::io(&lock_path, e)),
+        }
+    } else {
+        // Full imports must serialize so two readers cannot reuse the same cursors.
+        lock.lock().map_err(|e| AppError::io(&lock_path, e))?;
+    }
     let attribution =
         Attribution::load(&request.timeline, request.codex).map_err(|e| AppError::io(&request.timeline, e))?;
     authbaton::install(attribution);
+    if let Some(tool) = request.pace {
+        let imported = tool.import_recent(db);
+        authbaton::clear();
+        imported?;
+        return Ok(json!(tool.sample(db, chrono::Utc::now().timestamp())?));
+    }
     let result = usage::services::session_usage::sync_all_unlocked(db);
     authbaton::clear();
     let folded = db.rollup_and_prune(RETAIN_DAYS)?;

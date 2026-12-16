@@ -19,6 +19,17 @@ impl Accounts {
         self.usage.snapshot()
     }
 
+    pub fn relay_pace(&mut self, provider: &str) -> Result<Value> {
+        let tool = match provider {
+            "codex" => "codex",
+            "claude" => "claude",
+            "antigravity" => "agy",
+            _ => return Err("不支持的工具"),
+        };
+        let codex = if tool == "codex" { self.codex_identities() } else { Vec::new() };
+        Ok(self.usage.pace(tool, codex))
+    }
+
     fn usage_current(&self) -> [(&'static str, Option<String>); 5] {
         let native = |provider: &str| self.signed_in(provider).map(|a| a.id.clone());
         // Claude Desktop's own sign-in ("Chat 在用"), when it is an account managed here.

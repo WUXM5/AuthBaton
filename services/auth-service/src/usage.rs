@@ -12,7 +12,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const TIMELINE: &str = "usage-timeline.jsonl";
 pub const DATABASE: &str = "usage.sqlite3";
@@ -37,6 +37,12 @@ pub const CODEX: &str = "codex";
 pub const CODEX_DESKTOP: &str = "codex-desktop";
 pub const ANTIGRAVITY: &str = "antigravity";
 
+struct PaceSample {
+    tool: &'static str,
+    at: Instant,
+    data: Value,
+}
+
 pub struct Runtime {
     root: Option<PathBuf>,
     binary: Option<PathBuf>,
@@ -48,6 +54,9 @@ pub struct Runtime {
     result: Option<Value>,
     prices_next: u64,
     prices: Option<Value>,
+    // Demand-driven and separate from the dashboard schedule and price updates.
+    pace_job: Option<JoinHandle<PaceSample>>,
+    pace_sample: Option<PaceSample>,
 }
 
 impl Runtime {
@@ -63,6 +72,8 @@ impl Runtime {
             result: None,
             prices_next: u64::MAX,
             prices: None,
+            pace_job: None,
+            pace_sample: None,
         }
     }
 
@@ -140,12 +151,8 @@ impl Runtime {
         let input = json!({"timeline": root.join(TIMELINE), "codex": codex}).to_string();
         self.job = Some(std::thread::spawn(move || {
             let prices = if prices { update_prices(&binary, &root) } else { Value::Null };
-            let mut command = std::process::Command::new(&binary);
-            command.arg(root.join(DATABASE)).arg("sync");
             let started = crate::status::now();
-            let answer = crate::platform::pipe_status_of(command, input.as_bytes(), TIMEOUT, None)
-                .ok()
-                .and_then(|(_, bytes)| serde_json::from_slice::<Value>(&bytes).ok());
+            let answer = run_import(&binary, &root, &input, TIMEOUT);
             match answer {
                 Some(answer) if answer["ok"] == json!(true) => json!({
                     "at": started,
@@ -158,6 +165,34 @@ impl Runtime {
                 None => json!({"at": started, "ok": false, "error": "用量导入没有完成", "prices": prices}),
             }
         }));
+    }
+
+    /// Never wait for the child on the account service loop. A page change cannot reuse
+    /// the previous tool's sample, or a result left uncollected while the window was closed.
+    pub fn pace(&mut self, tool: &'static str, codex: Vec<Value>) -> Value {
+        if self.pace_job.as_ref().is_some_and(JoinHandle::is_finished) {
+            self.pace_sample = self.pace_job.take().and_then(|job| job.join().ok());
+        }
+        if let Some(sample) = &self.pace_sample {
+            if sample.tool == tool && sample.at.elapsed() < Duration::from_secs(5) {
+                return json!({"pending":false, "sample":sample.data});
+            }
+        }
+        let (Some(root), Some(binary)) = (&self.root, &self.binary) else {
+            return json!({"pending":false, "sample":null});
+        };
+        if self.pace_job.is_none() {
+            let (binary, root) = (binary.clone(), root.clone());
+            let input = json!({"timeline":root.join(TIMELINE), "codex":codex, "pace":tool}).to_string();
+            self.pace_job = Some(std::thread::spawn(move || {
+                let data = run_import(&binary, &root, &input, Duration::from_secs(15))
+                    .filter(|reply| reply["ok"] == true)
+                    .map(|mut reply| reply["result"].take())
+                    .unwrap_or(Value::Null);
+                PaceSample { tool, at: Instant::now(), data }
+            }));
+        }
+        json!({"pending":true})
     }
 
     /// The page opened, or a person asked: import at the next tick.
@@ -175,6 +210,13 @@ impl Runtime {
             "prices": self.prices,
         })
     }
+}
+
+fn run_import(binary: &Path, root: &Path, input: &str, timeout: Duration) -> Option<Value> {
+    let mut command = std::process::Command::new(binary);
+    command.arg(root.join(DATABASE)).arg("sync");
+    let (_, bytes) = crate::platform::pipe_status_of(command, input.as_bytes(), timeout, None).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// Downloads models.dev's price list into the usage directory and has `usage-service` write it over
@@ -326,6 +368,25 @@ mod tests {
         usage.due(400);
         assert_eq!(usage.prices_next, 300 + PRICES_EVERY);
         assert_eq!(usage.snapshot()["prices"]["changed"], json!(3));
+    }
+
+    #[test]
+    fn relay_samples_are_isolated_by_tool_and_never_reschedule_full_imports() {
+        let mut usage = Runtime::off();
+        usage.pace_job = Some(std::thread::spawn(|| PaceSample {
+            tool: "codex",
+            at: Instant::now(),
+            data: json!({"tokens": 31}),
+        }));
+        while !usage.pace_job.as_ref().unwrap().is_finished() {
+            std::thread::yield_now();
+        }
+        assert_eq!(usage.pace("claude", vec![])["sample"], Value::Null);
+        assert_eq!(usage.pace("codex", vec![])["sample"]["tokens"], 31);
+        usage.pace_sample.as_mut().unwrap().at -= Duration::from_secs(6);
+        assert_eq!(usage.pace("codex", vec![])["sample"], Value::Null);
+        assert_eq!(usage.next, u64::MAX);
+        assert_eq!(usage.prices_next, u64::MAX);
     }
 
     #[test]

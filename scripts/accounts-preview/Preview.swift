@@ -1222,6 +1222,14 @@ final class ActiveApp: NSApplication {
 final class KeyWindow: NSWindow {
     override var isKeyWindow: Bool { true }
     override var canBecomeKey: Bool { true }
+    // A window behind the editor can still be the subject of a synthetic activity preview.
+    var simulatedVisibility: Bool? = ProcessInfo.processInfo.environment["RELAY_TOKENS"] == nil ? nil : true {
+        didSet { NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self) }
+    }
+    override var occlusionState: NSWindow.OcclusionState {
+        guard let visible = simulatedVisibility else { return super.occlusionState }
+        return visible ? .visible : []
+    }
     // Wide renders (1600) are larger than a laptop screen; keep the size asked for.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
@@ -4414,6 +4422,49 @@ extension NSWindow {
         check.expect(sameRow(chat, "Chat + Code 在用") && Driver.count("加入接力") == 3,
                      "两端同号时，不参与列表只留一行并标出两端都在用")
     }
+    section(82, "自动接力开关：按每个工具的近期用量变速，空闲停转，关掉或遮住窗口后不采样") {
+        let bands = RelayPace.Bands(low: 100, high: 500)
+        func rate(_ tokens: Int, _ limits: RelayPace.Bands?) -> Double {
+            RelayPace(tokens: tokens, activeUntil: 60, bands: limits).rate(at: 59)
+        }
+        check.expect(rate(0, bands) == 0 && rate(5, nil) == 0.25, "空闲静止，刚开始使用时按常用速度转")
+        check.expect(rate(90, bands) == 0.125 && rate(100, bands) == 0.25 && rate(500, bands) == 0.25 && rate(550, bands) == 0.5,
+                     "低速、常用、高速分别为 8 秒、4 秒和 2 秒一圈，临界值保持常用")
+        check.expect(rate(550, .init(low: 1000, high: 5000)) == 0.125, "同一用量换一份 24 小时历史后进入不同档位")
+        check.expect(RelayPace(tokens: 900, activeUntil: 60, bands: bands).rate(at: 60) == 0, "上一笔用量满 60 秒即停转")
+        var sweep = RelaySweep()
+        sweep.change(to: 0.125, at: 10)
+        let start = sweep.position(at: 11)
+        let end = sweep.position(at: 12)
+        check.expect(abs(end - start - 0.125) < 0.0001, "低速稳定后每秒走八分之一圈")
+        sweep.change(to: 0.5, at: 12)
+        let changing = sweep.position(at: 12.1)
+        check.expect(sweep.position(at: 12) == end && changing > end && changing < end + 0.05, "增速时沿当前位置平滑加速")
+        sweep.change(to: 0.25, at: 12.1)
+        check.expect(sweep.position(at: 12.1) == changing, "变速过程中再次调整，位置也不跳变")
+        sweep.change(to: 0, at: 12.2)
+        check.expect(sweep.position(at: 12.2) == sweep.position(at: 80), "空闲时光点保持原位")
+
+        let window = main as! KeyWindow
+        defer { window.simulatedVisibility = nil; PreviewUsageBackend.observePace(false) }
+        window.simulatedVisibility = true
+        PreviewUsageBackend.observePace(true)
+        Fixture.load("off", into: state)
+        select(.codex)
+        check.expect(PreviewUsageBackend.paceRequests.isEmpty, "关闭接力时不读取最近用量")
+        window.simulatedVisibility = false
+        Fixture.load("inuse", into: state)
+        select(.claude)
+        check.expect(PreviewUsageBackend.paceRequests.isEmpty, "窗口完全被遮住时不读取最近用量")
+        window.simulatedVisibility = true
+        check.expect(PreviewUsageBackend.paceRequests.last == "claude", "窗口重新可见后读取 Claude 自己的用量")
+        select(.codex)
+        check.expect(PreviewUsageBackend.paceRequests.last == "codex", "切到 Codex 后读取 Codex 自己的用量")
+        Fixture.load("antigravity", into: state)
+        select(.antigravity)
+        check.expect(PreviewUsageBackend.paceRequests.last == "antigravity", "Antigravity 使用独立的采样范围")
+        check.expect(state.calls.isEmpty, "读取用量不会触发换号或改动接力规则")
+    }
     section(81, "接力提示条：展开不推挤队列，键盘可查看、退出和提前换，整队见底后清除高亮") {
         main.setContentSize(NSSize(width: 1020, height: 916))
         defer {
@@ -4981,6 +5032,18 @@ struct PreviewUsageBackend: UsageBackend {
     func status() async -> UsageServiceStatus? {
         UsageServiceStatus(available: true, running: ProcessInfo.processInfo.environment["USAGE"] == "first",
                            last: .init(at: Self.lock.withLock { Self.lastImport }))
+    }
+
+    nonisolated(unsafe) private static var observedPace: [String]?
+    static func observePace(_ enabled: Bool) { lock.withLock { observedPace = enabled ? [] : nil } }
+    static var paceRequests: [String] { lock.withLock { observedPace ?? [] } }
+
+    func relayPace(provider: String) async -> RelayPaceReply? {
+        Self.lock.withLock { Self.observedPace?.append(provider) }
+        // Synthetic activity, independent of the real usage store.
+        let tokens = Int(ProcessInfo.processInfo.environment["RELAY_TOKENS"] ?? "0") ?? 0
+        return RelayPaceReply(pending: false, sample: .init(tokens: tokens, activeUntil: Date().timeIntervalSince1970 + 60,
+                                                          bands: .init(low: 5_000, high: 24_000)))
     }
 
     func syncSoon() async {

@@ -471,6 +471,14 @@ pub(crate) fn sync_claude_session_logs(
     db: &Database,
     cursors: &crate::services::session_usage::SyncCursors,
 ) -> Result<SessionSyncResult, AppError> {
+    sync_claude_since(db, cursors, None)
+}
+
+pub(super) fn sync_claude_since(
+    db: &Database,
+    cursors: &SyncCursors,
+    since: Option<SystemTime>,
+) -> Result<SessionSyncResult, AppError> {
     let projects_dir = get_claude_config_dir().join("projects");
     if !projects_dir.exists() {
         return Ok(SessionSyncResult {
@@ -496,6 +504,9 @@ pub(crate) fn sync_claude_session_logs(
     let jsonl_files = collect_jsonl_files(&projects_dir);
 
     for file_path in &jsonl_files {
+        if since.is_some_and(|at| !super::relay_pace::modified_since(file_path, at)) {
+            continue;
+        }
         result.files_scanned += 1;
 
         let cursor = cursors.get(file_path.to_string_lossy().as_ref());

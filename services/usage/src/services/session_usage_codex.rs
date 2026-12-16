@@ -1066,9 +1066,21 @@ pub(crate) fn sync_codex_usage_with_cursors(
     db: &Database,
     cursors: &crate::services::session_usage::SyncCursors,
 ) -> Result<SessionSyncResult, AppError> {
+    sync_codex_since(db, cursors, None)
+}
+
+pub(super) fn sync_codex_since(
+    db: &Database,
+    cursors: &crate::services::session_usage::SyncCursors,
+    since: Option<std::time::SystemTime>,
+) -> Result<SessionSyncResult, AppError> {
     let codex_dir = get_codex_config_dir();
-    let files = collect_codex_session_files(&codex_dir);
+    let mut files = collect_codex_session_files(&codex_dir);
+    // Fork validation needs parent files even if only the child has just changed.
     let rollout_index = build_rollout_index(&files);
+    if let Some(at) = since {
+        files.retain(|path| super::relay_pace::modified_since(path, at));
+    }
     let mut pass = CodexSyncPass::from_cursors(std::borrow::Cow::Borrowed(cursors));
 
     let mut result = SessionSyncResult {

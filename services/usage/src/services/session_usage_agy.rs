@@ -37,6 +37,14 @@ pub(crate) fn sync_agy_usage_with_cursors(
     db: &Database,
     cursors: &crate::services::session_usage::SyncCursors,
 ) -> Result<SessionSyncResult, AppError> {
+    sync_agy_since(db, cursors, None)
+}
+
+pub(super) fn sync_agy_since(
+    db: &Database,
+    cursors: &crate::services::session_usage::SyncCursors,
+    since: Option<std::time::SystemTime>,
+) -> Result<SessionSyncResult, AppError> {
     let mut files = agy::transcript_files();
     // Prefer the transcript and its companion database when both exist.
     let mut seen: HashSet<_> = files.iter().map(|(session, _)| session.clone()).collect();
@@ -45,6 +53,16 @@ pub(crate) fn sync_agy_usage_with_cursors(
             .into_iter()
             .filter(|(session, _)| seen.insert(session.clone())),
     );
+    if let Some(at) = since {
+        use super::relay_pace::modified_since;
+        // Completed steps may be in the native companion or its WAL before export.
+        files.retain(|(_, path)| {
+            modified_since(path, at)
+                || native_models::native_database_path(path).ok().flatten().is_some_and(|db| {
+                    modified_since(&db, at) || modified_since(&db.with_extension("db-wal"), at)
+                })
+        });
+    }
     sync_agy_usage_from_files_with_cursors(db, files, cursors)
 }
 

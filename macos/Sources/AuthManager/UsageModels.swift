@@ -140,6 +140,7 @@ protocol UsageBackend: Sendable {
     // The `result` of one query, as JSON.
     func query(_ request: UsageRequest) async throws -> Data
     func status() async -> UsageServiceStatus?
+    func relayPace(provider: String) async -> RelayPaceReply?
     // Asks the service to import at its next tick.
     func syncSoon() async
 }

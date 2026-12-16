@@ -20,6 +20,10 @@ enum IPCClient {
     static func usage(method: String, socketPath: String) throws -> UsageServiceStatus {
         try request(method: method, socketPath: socketPath, responseType: UsageServiceStatus.self)
     }
+    static func relayPace(provider: String, socketPath: String) throws -> RelayPaceReply {
+        try request(method: "usage.pace", params: LoginParams(provider: provider),
+                    socketPath: socketPath, responseType: RelayPaceReply.self)
+    }
     static func resetHistory(accountID: String?, before: String?, socketPath: String) throws -> ResetHistoryPage {
         try request(method: "accounts.reset_history", params: LoginParams(id: accountID, before: before, limit: 30),
                     socketPath: socketPath, responseType: ResetHistoryPage.self)

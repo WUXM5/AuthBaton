@@ -238,7 +238,7 @@ fn response(
     }
     let operation = || -> Result<Value, &'static str> {
         if !request.method.starts_with("accounts.")
-            && !matches!(request.method.as_str(), "login.cancel" | "login.code")
+            && !matches!(request.method.as_str(), "login.cancel" | "login.code" | "usage.pace")
             && !request.params.is_null()
         {
             return Err("此操作不接受参数");
@@ -458,6 +458,16 @@ fn response(
                 let manager = accounts.as_mut().ok_or("账号存储服务不可用")?;
                 manager.usage_sync_soon();
                 manager.usage_snapshot()
+            }
+            "usage.pace" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct PaceParams {
+                    provider: String,
+                }
+                let params: PaceParams =
+                    serde_json::from_value(request.params).map_err(|_| "用量参数无效")?;
+                accounts.as_mut().ok_or("账号存储服务不可用")?.relay_pace(&params.provider)?
             }
             "shutdown" => {
                 *shutdown = true;

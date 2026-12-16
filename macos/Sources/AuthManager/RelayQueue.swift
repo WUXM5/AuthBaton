@@ -348,20 +348,12 @@ struct RelayQueueHeader: View {
             // Which order the queue follows; with the relay off no order applies, so it is not there (12-01, Gemini 稿).
             if enabled, let queue = directory.queue(provider) { RelayOrderMenu(provider: provider, queue: queue) }
             Spacer(minLength: 8)
-            HStack(spacing: 6) {
-                Text("自动接力").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink2).fixedSize()
-                Toggle("自动接力", isOn: Binding(get: { enabled }, set: { on in
-                    service.clearAccountError()
-                    present(on ? .strategyStart(provider) : .strategyStop(provider))
-                }))
-                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
-                // A Codex switch waiting to be checked keeps Codex's relay off; Claude's is its own.
-                .disabled(service.accountBusy || directory.strategy == nil || (!enabled && provider == "codex" && directory.strategy?.run != nil))
-                .help(enabled ? "关闭前会再确认一次" : "开启前会再确认一次")
+            RelayActivitySwitch(provider: provider, enabled: enabled) { on in
+                service.clearAccountError()
+                present(on ? .strategyStart(provider) : .strategyStop(provider))
             }
-            .padding(.leading, 9).padding(.trailing, 6).frame(height: 26)
-            .background(Capsule().fill(Palette.card))
-            .overlay(Capsule().strokeBorder(Palette.ring, lineWidth: 1))
+            // A pending Codex switch keeps only that tool's relay off.
+            .disabled(service.accountBusy || directory.strategy == nil || (!enabled && provider == "codex" && directory.strategy?.run != nil))
             Button { present(.history(nil)) } label: {
                 HStack(spacing: 5) {
                     Icon(.clock, size: 12, color: Palette.ink2)

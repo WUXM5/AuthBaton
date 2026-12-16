@@ -50,6 +50,13 @@ struct LiveUsageBackend: UsageBackend {
         return try? await Task.detached { try IPCClient.usage(method: "usage.status", socketPath: path) }.value
     }
 
+    func relayPace(provider: String) async -> RelayPaceReply? {
+        let path = socketPath
+        return try? await Task.detached(priority: .utility) {
+            try IPCClient.relayPace(provider: provider, socketPath: path)
+        }.value
+    }
+
     func syncSoon() async {
         let path = socketPath
         _ = try? await Task.detached { try IPCClient.usage(method: "usage.sync", socketPath: path) }.value
