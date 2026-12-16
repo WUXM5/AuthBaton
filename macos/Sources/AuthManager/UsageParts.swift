@@ -263,7 +263,7 @@ struct UsageTableCard: View {
             ForEach(rows, id: \.providerId) { row in
                 let tool = UsageTool(rawValue: row.appType) ?? .claude
                 let unknown = UsageTool.isUnknown(row.providerId)
-                Button { store.account = store.account == row.providerId ? nil : row.providerId } label: {
+                AccountButton { store.account = store.account == row.providerId ? nil : row.providerId } label: {
                     HStack(spacing: 14) {
                         UsageWho(tool: tool, name: usageAccountName(row.providerId, directory: directory),
                                  sub: unknown ? "\(tool.name) · 开始记录账号之前" : tool.name, unknown: unknown)
@@ -276,7 +276,6 @@ struct UsageTableCard: View {
                     }
                     .modifier(UsageLine(selected: store.account == row.providerId))
                 }
-                .buttonStyle(.plain)
                 .help(store.account == row.providerId ? "再点一下看全部账号" : "只看这个账号")
             }
             if rows.isEmpty { UsageEmptyRows() }
@@ -343,12 +342,12 @@ struct UsageTableCard: View {
             if let page = store.logs {
                 ForEach(page.data) { log in
                     let tool = UsageTool(rawValue: log.appType) ?? .claude
-                    Button { openDetail(log) } label: {
+                    AccountButton { openDetail(log) } label: {
                         HStack(spacing: 14) {
                             Text(time(log.createdAt)).cell(62, .leading)
                             HStack(spacing: 7) {
                                 UsageTile(tool: tool, unknown: UsageTool.isUnknown(log.providerId), size: 18)
-                                Text(usageAccountName(log.providerId, directory: directory)).foregroundStyle(Palette.ink).lineLimit(1)
+                                AccountText(usageAccountName(log.providerId, directory: directory)).foregroundStyle(Palette.ink).lineLimit(1)
                             }
                             .cell(112, .leading)
                             Text(log.model).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
@@ -367,7 +366,6 @@ struct UsageTableCard: View {
                         }
                         .modifier(UsageLine(selected: false, height: 40))
                     }
-                    .buttonStyle(.plain)
                 }
                 if page.data.isEmpty { UsageEmptyRows() }
                 HStack(spacing: 10) {
@@ -468,7 +466,7 @@ private struct UsageWho: View {
                 .onHover { explain = unknown && $0 }
                 .popover(isPresented: $explain, arrowEdge: .bottom) { UsageUnknownNote() }
             VStack(alignment: .leading, spacing: 1) {
-                Text(name).font(.system(size: 13, weight: unknown ? .medium : .semibold))
+                AccountText(name).font(.system(size: 13, weight: unknown ? .medium : .semibold))
                     .foregroundStyle(unknown ? Palette.ink2 : Palette.ink).lineLimit(1).truncationMode(.middle)
                 Text(sub).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
             }

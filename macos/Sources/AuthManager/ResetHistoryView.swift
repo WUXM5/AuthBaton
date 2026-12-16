@@ -63,22 +63,17 @@ struct ResetHistoryView: View {
     }
 
     private var accountMenu: some View {
-        Menu {
+        let name = accounts.first { $0.id == filter }?.displayName ?? "所有账号"
+        return AccountPicker(name: name, height: 24) {
             Picker("账号", selection: $filter) {
                 Text("所有账号").tag(String?.none)
                 ForEach(accounts) { Text("\($0.providerName) · \($0.displayName)").tag(Optional($0.id)) }
             }
             .pickerStyle(.inline).labelsHidden()
         } label: {
-            HStack(spacing: 7) {
-                Text(accounts.first { $0.id == filter }?.displayName ?? "所有账号").font(.system(size: 11, weight: .semibold)).lineLimit(1)
-                Icon(.chevronDown, size: 9, color: Palette.ink3, weight: 2.4)
-            }
-            .padding(.leading, 10).padding(.trailing, 9).frame(height: 24)
-            .background(Palette.field, in: Capsule())
-            .contentShape(Capsule())
+            AccountText(name).font(.system(size: 11, weight: .semibold)).lineLimit(1).padding(.leading, 10)
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .background(Palette.field, in: Capsule())
     }
 
     private func load(reset: Bool) async {
@@ -117,7 +112,7 @@ private struct ResetHistoryRow: View {
             .frame(width: 26)
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 7) {
-                    Text(name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    AccountText(name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                     Pill(entry.sourceLabel, style: entry.source == "automatic" || entry.source == "manual" ? .neutral : .dashed, small: true)
                     if entry.retry { Pill("重试", small: true) }
                     outcome

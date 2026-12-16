@@ -15,7 +15,7 @@ struct UsageDetailSheet: View {
                 row("账号") {
                     HStack(spacing: 7) {
                         UsageTile(tool: tool, unknown: UsageTool.isUnknown(log.providerId), size: 18)
-                        Text(usageAccountName(log.providerId, directory: directory))
+                        AccountText(usageAccountName(log.providerId, directory: directory))
                     }
                 }
                 row("工具") { Text(tool == .claude ? "Claude Code" : tool.name) }

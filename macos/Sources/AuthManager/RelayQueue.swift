@@ -233,7 +233,7 @@ struct RelayUndoToast: View {
         if let item = undo.item, item.provider == provider {
             HStack(spacing: 9) {
                 Circle().fill(Palette.brand).frame(width: 6, height: 6)
-                Text(item.text).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
+                AccountText(item.text).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
                 Button { undo.undo(service) } label: {
                     HStack(spacing: 5) {
                         Text("撤销")
@@ -697,11 +697,11 @@ struct RelayDrawer<Rows: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button { withAnimation(.easeOut(duration: 0.18)) { open.toggle() } } label: {
+            AccountButton { withAnimation(.easeOut(duration: 0.18)) { open.toggle() } } label: {
                 HStack(spacing: 7) {
                     Icon(.tray, size: 13, color: Palette.ink2)
                     Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
-                    Text("\(names.count) 个账号 · " + (open ? "只能手动换上" : names.joined(separator: "、")))
+                    AccountText("\(names.count) 个账号 · " + (open ? "只能手动换上" : names.joined(separator: "、")))
                         .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                     Spacer(minLength: 8)
                     // The service keeps at most 32 rules; near the limit, say how many are left.
@@ -719,7 +719,6 @@ struct RelayDrawer<Rows: View>: View {
                 .padding(.horizontal, 4).frame(height: 26)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
             if open { rows() }
         }
         .padding(8)
@@ -952,14 +951,14 @@ struct RelayNextCard: View {
                 }
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
-                    Text(accountName: account.displayName).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    AccountText(name: account.displayName).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     CloudBadge(account: account, size: 11)
                 }
                 if pip, back?.sameOrg == false {
                     // Switching back across organisations starts the prompt cache over (Gemini 稿).
                     Text("不同 Team · 换过去要重建缓存").font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                 } else if !account.subtitle.isEmpty {
-                    Text(account.subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                    AccountText(account.subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                 }
             }
         }
@@ -1138,7 +1137,7 @@ struct RelayNoneCard: View {
             }
             if let first = earliest {
                 // Which window it waits for: the 5-hour one of one account and the week of another read alike (11-28).
-                Text("最早回满：\(first.account.displayName)，\(first.window.shortLabel)额度 \(first.window.refill())")
+                AccountText("最早回满：\(first.account.displayName)，\(first.window.shortLabel)额度 \(first.window.refill())")
                     .font(.system(size: 11)).foregroundStyle(Palette.attentionInk)
                     .fixedSize(horizontal: false, vertical: true)
                     .help(first.window.refillHelp())
@@ -1148,7 +1147,7 @@ struct RelayNoneCard: View {
                 HStack(spacing: 8) {
                     Seal(spare.displayName, style: .out, size: 22)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(accountName: spare.displayName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                        AccountText(name: spare.displayName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                         Text("不参与 · 还剩 \(spare.lowestPrimary ?? 0)%").font(.system(size: 11)).foregroundStyle(Palette.ink3)
                     }
                     Spacer(minLength: 4)
@@ -1198,7 +1197,7 @@ struct RelayRunCard: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 9) {
                 if stuck { Icon(.alert, size: 14, color: Palette.attention) } else { ProgressView().controlSize(.small) }
-                Text((stuck ? "上次换号没确认完：" : "正在自动换号：") + "\(name(run.source)) → \(name(run.target))")
+                AccountText((stuck ? "上次换号没确认完：" : "正在自动换号：") + "\(name(run.source)) → \(name(run.target))")
                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(stuck ? Palette.attentionText : Palette.deep).lineLimit(1)
                 Spacer(minLength: 7)
                 if stuck {

@@ -438,7 +438,7 @@ struct CloudLeaveSheet: View {
             }
             if !inUse.isEmpty {
                 AmberNote {
-                    Text("在用的 \(inUse.map(\.displayName).joined(separator: "、")) 由云端续期，先换上本机续期的账号再断开。")
+                    AccountText("在用的 \(inUse.map(\.displayName).joined(separator: "、")) 由云端续期，先换上本机续期的账号再断开。")
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

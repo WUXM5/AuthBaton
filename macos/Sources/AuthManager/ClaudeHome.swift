@@ -443,7 +443,7 @@ struct ClaudeHomePage: View {
             let deskOnly = status.known.filter { desk in desk.linkedAccount.map { id in !relay.contains { $0.id == id } } ?? true }
             if !deskOnly.isEmpty {
                 HStack(spacing: 10) {
-                    Text("另有 \(deskOnly.count) 个只存了桌面登录的账号（\(deskOnly.map(\.display).joined(separator: "、"))），补登后可用于 Claude Code")
+                    AccountText("另有 \(deskOnly.count) 个只存了桌面登录的账号（\(deskOnly.map(\.display).joined(separator: "、"))），补登后可用于 Claude Code")
                         .font(.system(size: 11)).foregroundStyle(Palette.ink3).frame(maxWidth: .infinity, alignment: .leading)
                     Button("补登") { sheet = .account(.login(provider: "claude", accountID: nil)) }.buttonStyle(.pill(.soft))
                 }
@@ -452,7 +452,7 @@ struct ClaudeHomePage: View {
             }
         }
         if use.desk, let status, !status.onlyFolders.isEmpty {
-            Text("Claude 桌面里还有 \(status.onlyFolders.count) 个只有会话、没保存登录的旧账号（\(status.onlyFolders.map(\.display).joined(separator: "、"))）；在 Claude 桌面登录一次就会保存。")
+            AccountText("Claude 桌面里还有 \(status.onlyFolders.count) 个只有会话、没保存登录的旧账号（\(status.onlyFolders.map(\.display).joined(separator: "、"))）；在 Claude 桌面登录一次就会保存。")
                 .font(.system(size: 11)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 3.5)
         }
@@ -732,7 +732,7 @@ struct SyncStrip: View {
             } else if status.restartNeeded {
                 Text("要重启一次 Claude 才看得到新会话").foregroundStyle(Palette.attentionText)
             } else if let behind = status.known.first(where: { $0.behind > 0 }) {
-                Text("\(behind.display) 差 \(behind.behind) 个" + (status.background ? "，马上补上" : "；打开后台同步或立即同步"))
+                AccountText("\(behind.display) 差 \(behind.behind) 个" + (status.background ? "，马上补上" : "；打开后台同步或立即同步"))
                     .foregroundStyle(Palette.ink2)
             } else if status.pending > 0 {
                 Text("还有 \(status.pending) 处没同步" + (status.background ? "，马上补上" : "；打开后台同步或立即同步"))
@@ -838,7 +838,7 @@ struct CodeRelayStrip: View {
                 }.foregroundStyle(Palette.ink2)
             } else if relay.state == "active" {
                 let countNote = relay.relayedCount > 0 ? " · 已发 \(relay.relayedCount) 次请求" : ""
-                Text("当前账号 \(relay.activeLabel ?? "—")\(countNote)")
+                AccountText("当前账号 \(relay.activeLabel ?? "—")\(countNote)")
                     .foregroundStyle(Palette.ink2)
                     .help("切 Claude Code 账号时，桌面 Code 对话会立即切过去，无需重启桌面")
             } else if ["team_mismatch", "blocked_remote", "error"].contains(relay.state) {
@@ -882,10 +882,9 @@ struct ClaudeEntryCard: View {
                             ExternalModeButton(account: cli, directory: directory, asTag: true, large: true)
                         }
                     } else {
-                        Button { nav.claudeDetail = entry.id } label: {
+                        AccountButton { nav.claudeDetail = entry.id } label: {
                             identity(rule: rule, codeRelayOn: codeRelayOn) { EmptyView() }.contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
                         .help("\(entry.name) · 点开看账号详情")
                     }
                     if let collapse { FoldButton(open: true, label: entry.name, action: collapse) }
@@ -949,13 +948,13 @@ struct ClaudeEntryCard: View {
             ClaudeSeal(entry: entry, size: 31, rule: rule)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
-                    Text(accountName: entry.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    AccountText(name: entry.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     if let cli = entry.cli { CloudBadge(account: cli) }
                     InUsePill(entry: entry, use: use, codeRelayOn: codeRelayOn)
                     tag()
                     if let cli = entry.cli { LowPill(account: cli, notch: directory.notch(for: cli)) }
                 }
-                Text(subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                AccountText(subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
             }
             Spacer(minLength: 0)
         }
@@ -1481,7 +1480,7 @@ private struct ClaudeEntryContextMenu: ViewModifier {
     let open: (ClaudeSheet) -> Void
 
     func body(content: Content) -> some View {
-        content.contextMenu {
+        content.overlay { AccountMenuHitArea() }.contextMenu {
             if let entry, !ClaudeEntryMenuItems.locked(service, entry, directory) {
                 ClaudeEntryMenuItems(service: service, entry: entry, use: use, directory: directory, open: open)
             }
@@ -1542,7 +1541,7 @@ struct ClaudeSwitchSheet: View {
                     Text("下次点「换上」默认按这次的选择来").font(.system(size: 11)).foregroundStyle(Palette.ink3)
                 }
             } else if request.desk && !request.code, entry?.inCode == true {
-                Text("Claude Code 已在用 \(name)，这次把桌面也换过来。").font(.system(size: 12)).foregroundStyle(Palette.ink2)
+                AccountText("Claude Code 已在用 \(name)，这次把桌面也换过来。").font(.system(size: 12)).foregroundStyle(Palette.ink2)
             }
             VStack(alignment: .leading, spacing: 10) {
                 if moves.code {
@@ -1590,7 +1589,7 @@ struct ClaudeSwitchSheet: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Text(title).font(.system(size: 12, weight: .semibold))
-                    if let from, from != to { Text("\(from) → \(to)").font(.system(size: 11)).foregroundStyle(Palette.ink3) }
+                    if let from, from != to { AccountText("\(from) → \(to)").font(.system(size: 11)).foregroundStyle(Palette.ink3) }
                 }
                 Text(note).font(.system(size: 11)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
             }

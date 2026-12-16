@@ -97,7 +97,8 @@ struct QueueRows<Rows: View>: View {
         VStack(spacing: QueueRowFrames.spacing) { rows(preview) }
             .coordinateSpace(name: "queueRows")
             .onPreferenceChange(QueueRowFrames.self) { frames = $0 }
-            .simultaneousGesture(reorder, including: enabled ? .all : .subviews)
+            // A drag starting on selectable account text belongs to the selection.
+            .gesture(reorder, including: enabled ? .all : .subviews)
             .onChange(of: canMove) { _, allowed in
                 if !allowed { drag?.cancel() }
             }

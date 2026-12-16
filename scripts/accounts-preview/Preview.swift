@@ -1367,18 +1367,47 @@ extension NSWindow {
     }
 
     static func click(_ window: NSWindow, _ point: NSPoint, settle wait: Double = 0.5) {
-        func event(_ type: NSEvent.EventType) -> NSEvent {
+        drag(window, from: point, to: point, settle: wait)
+    }
+
+    static func drag(_ window: NSWindow, from start: NSPoint, to end: NSPoint, settle wait: Double = 0.25) {
+        func event(_ type: NSEvent.EventType, _ point: NSPoint) -> NSEvent {
             NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
         }
         if ProcessInfo.processInfo.environment["DRIVER_DEBUG"] != nil, let frame = window.contentView?.superview {
-            print("    click \(Int(point.x)),\(Int(point.y)) in \(Swift.type(of: window)) key=\(window.isKeyWindow) → \(frame.hitTest(point).map { String(describing: Swift.type(of: $0)).prefix(60) } ?? "nil")")
+            print("    mouse \(Int(start.x)),\(Int(start.y)) → \(Int(end.x)),\(Int(end.y)) in \(Swift.type(of: window)) key=\(window.isKeyWindow) → \(frame.hitTest(start).map { String(describing: Swift.type(of: $0)).prefix(60) } ?? "nil")")
         }
-        // AppKit controls track the mouse with nextEvent, so the release must already be queued.
-        NSApp.postEvent(event(.leftMouseUp), atStart: false)
-        window.sendEvent(event(.leftMouseDown))
-        if let up = NSApp.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true) { window.sendEvent(up) }
+        // AppKit controls track the mouse with nextEvent, so the drag and release must already be queued.
+        if start != end {
+            let mid = NSPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+            NSApp.postEvent(event(.leftMouseDragged, mid), atStart: false)
+            NSApp.postEvent(event(.leftMouseDragged, end), atStart: false)
+        }
+        NSApp.postEvent(event(.leftMouseUp, end), atStart: false)
+        window.sendEvent(event(.leftMouseDown, start))
+        while let next = NSApp.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: Date(), inMode: .default, dequeue: true) {
+            window.sendEvent(next)
+            if next.type == .leftMouseUp { break }
+        }
         settle(wait)
+    }
+
+    // Exercise real mouse selection and its copy responder without changing the user's clipboard.
+    static func selectText(_ hit: Hit, endY: CGFloat? = nil) -> String? {
+        let window = hit.window
+        guard let view = window.contentView?.superview?.hitTest(hit.center), view.responds(to: #selector(NSText.copy(_:))) else { return nil }
+        let rect = view.convert(view.bounds, to: nil)
+        drag(window, from: NSPoint(x: rect.minX + 0.5, y: rect.midY), to: NSPoint(x: rect.maxX + 2, y: endY ?? rect.midY))
+        if ProcessInfo.processInfo.environment["DRIVER_DEBUG"] != nil {
+            print("    first responder \(String(describing: window.firstResponder)), selected view \(view)")
+        }
+        guard window.firstResponder === view,
+              let requestor = view.validRequestor(forSendType: .string, returnType: nil) as? NSServicesMenuRequestor else { return nil }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        guard requestor.writeSelection?(to: board, types: [.string]) == true else { return nil }
+        return board.string(forType: .string)
     }
 
     // A right-click: a view's context menu opens from the right mouse-down, and runs the same tracking loop a "…" menu does.
@@ -1388,7 +1417,9 @@ extension NSWindow {
                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
         }
         NSApp.postEvent(event(.rightMouseUp), atStart: false)
-        window.sendEvent(event(.rightMouseDown))
+        // Dequeue the press too, so AppKit hit testing sees the right button in currentEvent.
+        NSApp.postEvent(event(.rightMouseDown), atStart: true)
+        if let down = NSApp.nextEvent(matching: .rightMouseDown, until: Date(), inMode: .default, dequeue: true) { window.sendEvent(down) }
         if let up = NSApp.nextEvent(matching: .rightMouseUp, until: Date(), inMode: .default, dequeue: true) { window.sendEvent(up) }
         settle()
     }
@@ -1638,6 +1669,9 @@ extension NSWindow {
         guard only.isEmpty || only.contains(number) else { return }
         print("\(number) \(title)")
         // Every section starts from the default synthetic state so any subset can run alone.
+        // Unmount the previous page before the default accounts can mark its onboarding done.
+        main.makeKey()
+        if AppNavigation.shared.page != .accounts { select(.accounts) }
         Fixture.load("default", into: state)
         state.calls.removeAll()
         state.failNext = nil
@@ -2415,6 +2449,8 @@ extension NSWindow {
         check.visible("无痕窗口", "浏览器登录了别的账号时提示复制链接")
         let waiting = sheetText()
         check.expect(waiting.contains("example.invalid") && waiting.contains("team"), "等待时显示目标邮箱和套餐")
+        let email = Driver.read(window).first { $0.text.contains("example.invalid") }.flatMap { Driver.selectText($0) }
+        check.expect(email != nil && email == target.identity, "拖选重新登录的邮箱可复制完整地址，不带套餐")
         snap("claude-relogin-waiting")
         state.login = LoginAttempt(attemptId: "synthetic-claude-login", provider: "claude", phase: "failed",
                                    message: "Claude 账号相同，但授权的组织不同。原登录未更改。请重试并选回原来的团队或个人空间。",
@@ -2431,6 +2467,57 @@ extension NSWindow {
         Driver.press("重试", .exact)
         check.visible("开始官方登录", "重试回到原账号的授权入口")
         check.expect(state.calls.isEmpty, "重试前不自动发起授权")
+    }
+    section(76, "邮箱作为账号名称：拖选能复制，单击仍然打开详情，队列排序不抢拖选") {
+        main.setContentSize(NSSize(width: 1240, height: 1100))
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
+        var data = Fixture.directory("inuse")
+        let email = "Alex+work@example.dev"
+        Fixture.change(&data, "c-b2") { $0["label"] = email; $0["identity"] = email }
+        let codexEmail = "orbit@example.dev"
+        Fixture.change(&data, "synthetic-orbit") { $0["label"] = codexEmail; $0["identity"] = codexEmail }
+        state.directory = try! Fixture.decoder.decode(AccountDirectory.self, from: JSONSerialization.data(withJSONObject: data))
+        select(.codex)
+        let codex = Driver.hits(codexEmail).first.flatMap { Driver.selectText($0) }
+        check.expect(codex == codexEmail, "Codex 在用卡可拖选邮箱")
+        snap("codex-email-selection")
+        if codex != codexEmail { print("    \(Driver.read(main).prefix(28).map(\.text)) → \(codex ?? "无选区")") }
+        select(.claude)
+        guard let row = Driver.hits(email).last else { check.expect(false, "在队列里找到邮箱"); return }
+        Driver.click(main, row.center)
+        check.expect(AppNavigation.shared.claudeDetail == "c-b2", "单击账号名称仍然打开详情")
+        // OCR can read the lighter domain separately. The picker is above the card.
+        let lines = Driver.read(main)
+        let names = lines.compactMap { Driver.narrow($0, to: "alex") }.sorted { $0.rect.midY > $1.rect.midY }
+        let detail = names.last.flatMap { Driver.selectText($0) }
+        check.expect(names.count == 2 && detail == email, "详情主标题跨过 @ 的两种字重，选中完整邮箱")
+        if names.count != 2 || detail != email { print("    \(lines.prefix(24).map(\.text)) → \(detail ?? "无选区")") }
+        snap("claude-email-selection")
+        let tab = names.first.flatMap { Driver.selectText($0) }
+        check.expect(tab == email, "详情页顶部的同名标签也能选中")
+        select(.claude)
+        guard let next = Driver.hits("beta-1").last else { check.expect(false, "找到拖动的目标行"); return }
+        let selected = Driver.selectText(row, endY: next.center.y)
+        check.expect(selected == email && AppNavigation.shared.claudeDetail == nil && check.lastCall("accounts.strategy") == nil,
+                     "从邮箱拖到下一行只选文字，不打开详情或重排账号")
+        // The seal to the left of the text is still a drag target for the row.
+        let start = NSPoint(x: row.rect.minX - 20, y: row.center.y)
+        Driver.drag(main, from: start, to: NSPoint(x: start.x, y: next.center.y))
+        check.expect(check.lastCall("accounts.strategy") != nil, "从头像起拖仍能调整队列顺序")
+        Fixture.load("antigravity", into: state)
+        select(.antigravity)
+        let current = Driver.hits("nova@example.com", .exact).first.flatMap { Driver.selectText($0) }
+        check.expect(current == "nova@example.com", "Antigravity 在用卡可拖选邮箱")
+        if current != "nova@example.com" { print("    \(Driver.read(main).prefix(22).map(\.text)) → \(current ?? "无选区")") }
+        snap("antigravity-email-selection")
+        state.directory = try! Fixture.decoder.decode(AccountDirectory.self, from: JSONSerialization.data(withJSONObject: data))
+        select(.accounts)
+        Driver.lastMenu = []
+        guard let label = Driver.hits(codexEmail).first else { check.expect(false, "找到总览的账号选择器"); return }
+        let switcher = Driver.selectText(label)
+        check.expect(switcher == codexEmail && Driver.lastMenu.isEmpty, "总览在用账号可拖选邮箱，不打开换号菜单")
+        Driver.click(main, NSPoint(x: label.rect.maxX + 12, y: label.center.y))
+        check.expect(Driver.lastMenu.contains { $0.title.contains("添加 Codex") }, "点下拉箭头仍能打开换号菜单")
     }
     section(25, "Claude 页（两边都用）：桌面对话一条写会话同步；换号与设置里有同步开关和三种挑法，换桌面号都要确认并按 handle 发送，Code 在用的账号只把桌面换过来") {
         main.setContentSize(NSSize(width: 1020, height: 900))
@@ -2744,8 +2831,8 @@ extension NSWindow {
         }
         if !Driver.press("先重置") { check.expect(false, "找到 12345678 的规则「≤2% · 先重置」") }
         state.calls.removeAll()
-        // The rule line's switch is the lowest on the page; the relay's own sits in the queue's header.
-        if let toggle = Driver.views(NSSwitch.self).min(by: { $0.convert($0.bounds, to: nil).midY < $1.convert($1.bounds, to: nil).midY }) {
+        // The credit preference switch is below the participation switch.
+        if let toggle = toggle(beside: Driver.hits("参与", .exact)) {
             Driver.click(toggle)
             for _ in 0..<10 where check.lastCall("accounts.strategy") == nil { Driver.settle(0.2) }
             let rule = sentRules(check.lastCall("accounts.strategy")).first { $0["id"] as? String == "synthetic-p" }

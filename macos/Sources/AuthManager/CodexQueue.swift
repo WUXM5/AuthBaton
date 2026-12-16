@@ -220,7 +220,7 @@ struct CodexRelayRow: View {
             DragGrip(active: movable)
             RankMark(place: place, next: next, order: order, wide: wideRank)
             Seal(account.displayName, style: account.external != nil ? .external : .inUse, size: 18)
-            Text(accountName: account.displayName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            AccountText(name: account.displayName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
             CloudBadge(account: account, size: 11)
             Pill("在用", style: .brand, small: true)
             if let credits = account.usageCredits, credits.state == .available {
@@ -269,7 +269,7 @@ struct CodexRelayRow: View {
             Seal(account.displayName, style: account.external != nil ? .external : .standby, size: 24)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
-                    Text(accountName: account.displayName).font(.system(size: 13, weight: .semibold)).lineLimit(1).layoutPriority(1)
+                    AccountText(name: account.displayName).font(.system(size: 13, weight: .semibold)).lineLimit(1).layoutPriority(1)
                     CloudBadge(account: account, size: 11)
                     if directory.desktop?.managedAccountID == account.id { Pill("桌面在用", style: .brand, small: true).fixedSize() }
                     if account.needsAction { Pill(account.health.title, style: .attention, small: true).fixedSize() }
@@ -290,7 +290,7 @@ struct CodexRelayRow: View {
                 } else {
                     HStack(spacing: 6) {
                         if let rule, rule.participate { RelayRuleChip(rule: rule, open: editing) }
-                        Text(account.subtitle.isEmpty ? " " : account.subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                        AccountText(account.subtitle.isEmpty ? " " : account.subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                     }
                 }
             }
@@ -443,13 +443,13 @@ struct CodexDrawer: View {
                 Seal(account.displayName, style: .out, size: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
-                        Text(accountName: account.displayName).font(.system(size: 13, weight: .semibold)).lineLimit(1).layoutPriority(1)
+                        AccountText(name: account.displayName).font(.system(size: 13, weight: .semibold)).lineLimit(1).layoutPriority(1)
                         CloudBadge(account: account, size: 11)
                         if account.native { Pill("在用", style: .brand, small: true) }
                         if rule == nil { Pill(account.cloud?.fresh == true ? "未加入接力" : "未设规则", style: .dashed, small: true).fixedSize() }
                         if account.needsAction { Pill(account.health.title, style: .attention, small: true).fixedSize() }
                     }
-                    Text(account.subtitle.isEmpty ? " " : account.subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                    AccountText(account.subtitle.isEmpty ? " " : account.subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                 }
             }
             .frame(minWidth: 116, maxWidth: wide ? 300 : .infinity, alignment: .leading)

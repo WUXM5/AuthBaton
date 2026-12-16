@@ -445,7 +445,7 @@ struct ClaudeAnchorRow: View {
                 DragGrip(active: movable)
                 RankMark(place: place, next: next, order: order, wide: wideRank)
                 Seal(entry.name, style: entry.cli?.external != nil ? .external : .inUse, size: 18)
-                Text(accountName: entry.name).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
+                AccountText(name: entry.name).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
                 if let cli = entry.cli { CloudBadge(account: cli, size: 11) }
                 Pill(slot, style: .brand, small: true)
                 Spacer(minLength: 8)
@@ -567,7 +567,7 @@ struct ClaudeRelayRow: View {
 
     private var identity: some View {
         // An external source's account outside the relay has no detail page here: its source looks after it.
-        Button { if cli?.hasPage != false { nav.claudeDetail = entry.id } } label: {
+        AccountButton { if cli?.hasPage != false { nav.claudeDetail = entry.id } } label: {
             HStack(spacing: 8) {
                 ClaudeSeal(entry: entry, size: 24, rule: cli.flatMap { directory.rule(for: $0.id) })
                 VStack(alignment: .leading, spacing: 1) {
@@ -593,23 +593,22 @@ struct ClaudeRelayRow: View {
                         } else {
                             HStack(spacing: 6) {
                                 RelayRuleChip(rule: rule, open: editing)
-                                Text(meta).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                                AccountText(meta).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                             }
                         }
                     } else {
-                        Text(meta).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                        AccountText(meta).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                     }
                 }
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .help(cli.flatMap { $0.hasPage ? nil : $0.external }.map { "\(entry.name) · 由 \($0.name) 登录和续期" } ?? "\(entry.name) · 点开看账号详情")
     }
 
     private func title(relayPill: Bool) -> some View {
         HStack(spacing: 5) {
-            Text(accountName: entry.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
+            AccountText(name: entry.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
                 .layoutPriority(1)
             if let cli { CloudBadge(account: cli, size: 11) }
             if case .rotation = kind {} else if use.desk, let desk = entry.desk, desk.number != nil { DeskNumber(desk: desk).fixedSize() }

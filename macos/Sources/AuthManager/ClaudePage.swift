@@ -73,10 +73,10 @@ struct ClaudeAccountPage: View {
         return HStack(spacing: 3.5) {
             ForEach(entries) { item in
                 let on = item.id == entry.id
-                Button { nav.claudeDetail = item.id } label: {
+                AccountButton { nav.claudeDetail = item.id } label: {
                     HStack(spacing: 6) {
                         ClaudeSeal(entry: item, size: 19, rule: item.cli.flatMap { directory.rule(for: $0.id) })
-                        Text(item.name).font(.system(size: 12, weight: on ? .semibold : .regular)).lineLimit(1)
+                        AccountText(item.name).font(.system(size: 12, weight: on ? .semibold : .regular)).lineLimit(1)
                         if dual && (use.code || codeRelayOn) && item.inCode { Icon(.terminal, size: 10, color: Palette.deep, weight: 2.2) }
                         if dual && item.inDesk { Icon(.desktop, size: 10, color: Palette.deep, weight: 2) }
                         if item.cli?.needsAction == true { Circle().fill(Palette.attentionDot).frame(width: 6, height: 6) }
@@ -87,7 +87,6 @@ struct ClaudeAccountPage: View {
                     }
                     .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
                 .accessibilityLabel(item.inUse ? "\(item.name)，在用" : item.name)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
@@ -125,7 +124,7 @@ private struct ClaudeMain: View {
                     ClaudeSeal(entry: entry, size: 34, rule: rule)
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 7) {
-                            Text(accountName: account.displayName).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                            AccountText(name: account.displayName).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                             CloudBadge(account: account)
                             // An external source's account: its source, which opens what this Mac may do with it.
                             if account.external != nil { ExternalModeButton(account: account, directory: directory, asTag: true) }
@@ -139,7 +138,7 @@ private struct ClaudeMain: View {
                 }
                 QuotaFigures(account: account, notch: directory.notch(for: account), size: 44, exact: true) {
                     Spacer(minLength: 0)
-                    if let lag { Text(lag).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1) }
+                    if let lag { AccountText(lag).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1) }
                     AccountActions(account: account, directory: directory, open: open, showSwitch: false)
                     ClaudeSwitchControl(entry: entry, use: use, directory: directory, switchTo: switchTo, login: deskLogin)
                 }
@@ -656,7 +655,7 @@ private struct DeskOnlyMain: View {
                 ClaudeSeal(entry: entry, size: 34)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 7) {
-                        Text(accountName: entry.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                        AccountText(name: entry.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                         InUsePill(entry: entry, use: use)
                     }
                     Text([desk.email, desk.number.map { "桌面登录已保存（#\($0)）" } ?? "桌面登录已保存"].compactMap { $0 }.joined(separator: " · "))

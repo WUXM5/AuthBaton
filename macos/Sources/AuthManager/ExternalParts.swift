@@ -214,7 +214,7 @@ struct ExternalModePanel: View {
             if locked {
                 HStack(alignment: .top, spacing: 7) {
                     Icon(.info, size: 13, color: Palette.attention).padding(.top, 1)
-                    Text("\(account.provider == "claude" ? "Code" : "Codex") 正在使用 \(account.displayName)，请先换到其他账号再降档。")
+                    AccountText("\(account.provider == "claude" ? "Code" : "Codex") 正在使用 \(account.displayName)，请先换到其他账号再降档。")
                         .font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 10).padding(.vertical, 8)
@@ -306,7 +306,7 @@ struct ExternalModePanel: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 7) {
                 Icon(.alert, size: 13, color: Palette.attention).padding(.top, 1)
-                Text(warning(mode, rule: rule, inUse: inUse))
+                AccountText(warning(mode, rule: rule, inUse: inUse))
                     .font(.system(size: 11)).foregroundStyle(Palette.attentionText).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 6) {
@@ -446,6 +446,7 @@ struct ExternalGroup: View {
                     Icon(.copy, size: 12, color: Palette.ink3)
                     (Text("已合并 \(merged.count) 个本机已有账号：") + Text(emails.joined(separator: "、")).foregroundStyle(Palette.ink2).fontWeight(.medium)
                      + Text("（只显示本机这份）"))
+                        .textSelection(.enabled)
                         .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(2)
                     Spacer(minLength: 0)
                 }
@@ -499,7 +500,7 @@ struct ExternalRow: View {
             Seal(account.displayName, style: external.quotaReadable == false ? .externalDim : .external, size: 26)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
-                    Text(accountName: account.displayName).font(.system(size: 13, weight: .semibold))
+                    AccountText(name: account.displayName).font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(external.quotaReadable == false ? Palette.ink2 : Palette.ink).lineLimit(1).layoutPriority(1)
                     if let plan = account.plan { Text(plan.uppercased()).font(.system(size: 10.5, weight: .medium)).foregroundStyle(Palette.ink3).fixedSize() }
                 }
@@ -891,7 +892,7 @@ struct ExternalDisconnectSheet: View {
             }
             if !inUse.isEmpty {
                 AmberNote {
-                    Text("在用的 \(inUse.map(\.displayName).joined(separator: "、")) 是 \(name) 的外部账号：先换到本机账号再断开，或让 AuthBaton 先换回上一个本机账号。")
+                    AccountText("在用的 \(inUse.map(\.displayName).joined(separator: "、")) 是 \(name) 的外部账号：先换到本机账号再断开，或让 AuthBaton 先换回上一个本机账号。")
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

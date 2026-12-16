@@ -26,7 +26,7 @@ struct ClaudeDeskBar: View {
                 if let current = status.current {
                     HStack(spacing: 9) {
                         Seal(current.display, style: .inUse, size: 18)
-                        Text(accountName: entry(current)?.name ?? current.display).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                        AccountText(name: entry(current)?.name ?? current.display).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                     }
                     .contentShape(Rectangle())
                     .entryMenu(entry(current), use, directory, open: present)
@@ -181,7 +181,7 @@ struct ClaudeDeskPanel: View {
             Seal(current.display, style: .inUse, size: 28)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(accountName: match?.name ?? current.display).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    AccountText(name: match?.name ?? current.display).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     Pill("在用", style: .brand, small: true)
                 }
                 if sameAsCode {
@@ -205,13 +205,13 @@ struct ClaudeDeskPanel: View {
     private func pick(_ title: String, _ handle: String?) -> some View {
         let target = entry(handle)
         let desk = handle.flatMap { h in status.accounts.first { $0.handle == h } }
-        return Button {
+        return AccountButton {
             if let target { ask(target) }
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(target == nil ? Palette.disabled : Palette.ink)
                 HStack {
-                    Text(target?.name ?? desk?.display ?? "没有").font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                    AccountText(target?.name ?? desk?.display ?? "没有").font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                     Spacer(minLength: 4)
                     if let left = left(target) { Text(left).font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(Palette.ink2) }
                 }
@@ -222,7 +222,6 @@ struct ClaudeDeskPanel: View {
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.ring, lineWidth: 1))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .disabled(target == nil || locked)
         .help(target.map { "把 Claude 桌面换到 \($0.name)（会先确认）" } ?? "现在没有可换的桌面号")
     }
@@ -232,7 +231,7 @@ struct ClaudeDeskPanel: View {
         return HStack(spacing: 8) {
             if let number = desk.number { Text("#\(number)").font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(Palette.ink3).frame(width: 22, alignment: .leading) }
             Seal(target?.name ?? desk.display, style: .standby, size: 20)
-            Text(accountName: target?.name ?? desk.display).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            AccountText(name: target?.name ?? desk.display).font(.system(size: 12, weight: .semibold)).lineLimit(1)
             if let cli = target?.cli, cli.weekSpent != nil || (directory.notch(for: cli).map { line in cli.primaryWindows.contains { $0.remaining <= line } } ?? false) {
                 Pill("已见底", style: .attention, small: true)
             } else if !desk.participates {

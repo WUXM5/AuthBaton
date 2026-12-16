@@ -111,7 +111,7 @@ private struct RenewalSummary: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     tool(account.provider)
-                    Text(accountName: account.displayName).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.attentionText).lineLimit(1)
+                    AccountText(name: account.displayName).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.attentionText).lineLimit(1)
                     CloudBadge(account: account, size: 11)
                     Spacer(minLength: 8)
                     Button("重新登录…") { open(.login(provider: account.provider, accountID: account.id)) }
@@ -129,9 +129,9 @@ private struct RenewalSummary: View {
             HStack(spacing: 8) {
                 tool(account.provider)
                 Seal(account.displayName, style: .standby, size: 16)
-                Text(accountName: account.displayName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                AccountText(name: account.displayName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                 if let identity = account.identityLine {
-                    Text(identity).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                    AccountText(identity).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 Text(account.cloud?.lastRefresh.map { When.text($0) + "续期" } ?? "还没续期过")
@@ -170,9 +170,9 @@ private struct AgCloudSummary: View {
                 ForEach(Array(accounts.enumerated()), id: \.element.id) { index, account in
                     HStack(spacing: 8) {
                         Seal(account.label, style: .standby, size: 16)
-                        Text(accountName: account.label).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                        AccountText(name: account.label).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                         if account.label != account.email {
-                            Text(account.email).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                            AccountText(account.email).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                         }
                         Spacer(minLength: 8)
                         Text(account.cloud?.origin == "other" ? "从别的 Mac 来" : "从这台同步")

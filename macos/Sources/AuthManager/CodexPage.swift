@@ -307,13 +307,13 @@ struct CodexCard: View {
                     Seal(account.displayName, style: account.external != nil ? .external : account.native ? .inUse : rule?.participate == false ? .out : .standby, size: 31)
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 7) {
-                            Text(accountName: account.displayName).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                            AccountText(name: account.displayName).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                             CloudBadge(account: account)
                             if account.native { Pill("在用", style: .brand, small: true) }
                             if account.external != nil { ExternalModeButton(account: account, directory: directory, asTag: true, large: true) }
                             if !account.native, directory.desktop?.managedAccountID == account.id { Pill("桌面在用", style: .brand, small: true) }
                         }
-                        Text(account.subtitle.isEmpty ? " " : account.subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                        AccountText(account.subtitle.isEmpty ? " " : account.subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                     }
                     Spacer(minLength: 7)
                     // Antigravity reads each account through a backend of its own, which takes a while (12-09).

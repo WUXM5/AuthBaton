@@ -46,8 +46,8 @@ struct LoginView: View {
                 GlyphTile(provider: provider, size: 34)
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.ring, lineWidth: 1))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 14, weight: .bold)).lineLimit(1)
-                    Text(verbatim: subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                    AccountText(title).font(.system(size: 14, weight: .bold)).lineLimit(1)
+                    subtitle.font(.system(size: 11)).foregroundStyle(Palette.ink3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -96,12 +96,16 @@ struct LoginView: View {
         provider == "claude" && cloudAccountID == nil ? account : nil
     }
 
-    private var subtitle: String {
+    @ViewBuilder private var subtitle: some View {
         if let target = claudeRelogin {
             let email = target.identity.flatMap { $0.contains("@") ? $0 : nil }
-            return [email ?? target.displayName, target.plan?.uppercased()].compactMap { $0 }.joined(separator: " · ")
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                AccountText(email ?? target.displayName)
+                if let plan = target.plan { Text(" · " + plan.uppercased()).fixedSize() }
+            }
+        } else {
+            Text(provider == "codex" ? "官方设备授权 · 登录信息由 Codex 保存" : "官方 Claude CLI 登录 · 认证保存在本机")
         }
-        return provider == "codex" ? "官方设备授权 · 登录信息由 Codex 保存" : "官方 Claude CLI 登录 · 认证保存在本机"
     }
 
     private var title: String {
@@ -196,7 +200,7 @@ struct LoginView: View {
         HStack(spacing: 10) {
             Seal(email, style: .inUse, size: 26)
             VStack(alignment: .leading, spacing: 2) {
-                Text(accountName: email).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                AccountText(name: email).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                 Text("在浏览器里选这个邮箱登录 Claude Code，之后就能查它的额度、加入自动接力。")
                     .font(.system(size: 11)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
             }
@@ -293,7 +297,7 @@ struct LoginView: View {
                     .font(.system(size: 12, weight: .semibold))
             }
             .padding(.top, 19)
-            Text(attempt.message).font(.system(size: 11)).foregroundStyle(Palette.ink3)
+            AccountText(attempt.message).font(.system(size: 11)).foregroundStyle(Palette.ink3)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 24).padding(.top, 5)
             if let expect, adding, attempt.isActive {
@@ -379,7 +383,7 @@ private struct MethodOption: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        AccountButton(action: action) {
             HStack(alignment: .top, spacing: 10) {
                 Circle()
                     .strokeBorder(selected ? Palette.solid : Palette.dashStrong, lineWidth: selected ? 4.5 : 1.5)
@@ -392,7 +396,7 @@ private struct MethodOption: View {
                     if let signIn {
                         HStack(spacing: 7) {
                             Seal(signIn, size: 18)
-                            Text(accountName: signIn).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
+                            AccountText(name: signIn).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
                         }
                         .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                         .background(Palette.panel, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -408,7 +412,6 @@ private struct MethodOption: View {
             .overlay { if selected { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.brand, lineWidth: 1.5) } }
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

@@ -341,7 +341,7 @@ struct ClientsPage: View {
                         HStack(spacing: 5) {
                             Text("跟着 Codex 在用的账号：")
                             Seal(codex.displayName, style: .inUse, size: 14)
-                            Text(accountName: codex.displayName).fontWeight(.semibold).foregroundStyle(Palette.ink)
+                            AccountText(name: codex.displayName).fontWeight(.semibold).foregroundStyle(Palette.ink)
                         }
                     } else {
                         Text(provider.summary)

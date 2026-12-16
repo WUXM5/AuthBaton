@@ -137,7 +137,7 @@ struct PageHeader<Trailing: View>: View {
                     Text(title).font(.system(size: 22, weight: .bold)).kerning(-0.26).foregroundStyle(Palette.ink)
                 }
                 if let subtitle {
-                    subtitle.font(.system(size: 12)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
+                    subtitle.font(.system(size: 12)).foregroundStyle(Palette.ink2).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 14)
@@ -468,7 +468,7 @@ struct IssueStrip<Actions: View>: View {
             } else {
                 Icon(glyph, size: 14, color: tone == .attention ? Palette.attention : Palette.ink3)
             }
-            Text(text).font(.system(size: 11)).foregroundStyle(Palette.ink2)
+            AccountText(text).font(.system(size: 11)).foregroundStyle(Palette.ink2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
             actions
@@ -495,8 +495,8 @@ struct Banner<Actions: View>: View {
         HStack(alignment: title == nil ? .center : .top, spacing: 9) {
             Icon(glyph, size: 14, color: Palette.attention).padding(.top, title == nil ? 0 : 1)
             VStack(alignment: .leading, spacing: 2) {
-                if let title { Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.attentionText) }
-                Text(text).font(.system(size: 11)).foregroundStyle(Palette.attentionInk).fixedSize(horizontal: false, vertical: true)
+                if let title { AccountText(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.attentionText) }
+                AccountText(text).font(.system(size: 11)).foregroundStyle(Palette.attentionInk).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 5) { actions }
@@ -538,10 +538,10 @@ struct SheetScaffold<Content: View, Actions: View>: View {
                     .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.ring, lineWidth: 1))
                     .padding(.bottom, 2)
                 }
-                Text(title).font(.system(size: 14, weight: .bold)).foregroundStyle(Palette.ink)
+                AccountText(title).font(.system(size: 14, weight: .bold)).foregroundStyle(Palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
                 if let lead {
-                    Text(lead).font(.system(size: 12)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
+                    AccountText(lead).font(.system(size: 12)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
                 }
             }
             content
@@ -569,7 +569,7 @@ struct CheckItem: View {
             Icon(glyph ?? (kind == .system ? .check : kind == .you ? .alert : .info), size: 14,
                  color: kind == .system ? Palette.solid : kind == .you ? Palette.attention : Palette.ink3)
                 .padding(.top, 1)
-            Text(text).font(.system(size: 11)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
+            AccountText(text).font(.system(size: 11)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

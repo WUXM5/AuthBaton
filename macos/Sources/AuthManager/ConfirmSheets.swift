@@ -311,7 +311,7 @@ private struct Handoff: View {
         HStack(spacing: 9) {
             Seal(account?.displayName ?? "?", style: account == nil ? .out : style, size: 29)
             VStack(alignment: .leading, spacing: 0) {
-                Text(accountName: account?.displayName ?? "没有在用的账号").font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                AccountText(name: account?.displayName ?? "没有在用的账号").font(.system(size: 12, weight: .semibold)).lineLimit(1)
                 Text(caption + (account?.lowestPrimary.map { " · 剩余 \($0)%" } ?? "")).font(.system(size: 11)).foregroundStyle(Palette.ink3)
                     .monospacedDigit().lineLimit(1)
             }
@@ -408,7 +408,7 @@ struct ResetSheet: View {
                     Text(offer.limits.isEmpty ? "适用额度没返回" : "适用 \(offer.limits.joined(separator: "、"))")
                         .font(.system(size: 11)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
                 } else if !retry, let count {
-                    Text("\(account.displayName) 现在有 \(count) 张").font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                    AccountText("\(account.displayName) 现在有 \(count) 张").font(.system(size: 11)).foregroundStyle(Palette.ink3)
                 }
             }
             .padding(.leading, 20).padding(.trailing, 15).padding(.vertical, 14)

@@ -137,7 +137,7 @@ struct MenuBarPanel: View {
         let windows = Array((current?.primaryWindows ?? []).prefix(2))
         let compact = size < 60
         let antigravity = provider == "antigravity" ? directory?.antigravity : nil
-        return Button {
+        return AccountButton {
             AppNavigation.shared.show(provider == "codex" ? .codex : antigravity != nil ? .antigravity : .claude)
             openWindow()
         } label: {
@@ -162,7 +162,7 @@ struct MenuBarPanel: View {
                 }
                 HStack(spacing: 5) {
                     if let current { Seal(current.displayName, style: current.external != nil ? .external : .inUse, size: 15) }
-                    Text(accountName: current?.displayName ?? (antigravity?.unknownLogin != nil ? "没存的登录" : "没有在用的账号"))
+                    AccountText(name: current?.displayName ?? (antigravity?.unknownLogin != nil ? "没存的登录" : "没有在用的账号"))
                         .font(.system(size: 11, weight: .semibold)).lineLimit(1)
                     if let current, antigravity == nil { CloudBadge(account: current, size: 10) }
                 }
@@ -183,7 +183,6 @@ struct MenuBarPanel: View {
             .overlay { if shown { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.brand.opacity(0.55), lineWidth: 1.2) } }
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .buttonStyle(.plain)
         .help("在 AuthBaton 里查看 \(GlyphTile.name(provider))")
     }
 
@@ -448,7 +447,7 @@ struct MenuBarPanel: View {
             HStack(spacing: 9) {
                 Seal(current?.display ?? "?", style: current == nil ? .out : .inUse, size: 19)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(current.map { "在用 \($0.title)" } ?? "没认出在用的账号")
+                    AccountText(current.map { "在用 \($0.title)" } ?? "没认出在用的账号")
                         .font(.system(size: 12)).lineLimit(1)
                     HStack(spacing: 4) {
                         if relogin { Circle().fill(Palette.attentionDot).frame(width: 5, height: 5) }
@@ -474,14 +473,14 @@ struct MenuBarPanel: View {
             }
             .padding(.horizontal, 7).frame(minHeight: 32)
             .contentShape(Rectangle())
-            .onTapGesture {
+            .onAccountTap {
                 AppNavigation.shared.show(.claude)
                 openWindow()
             }
             if let known = directory.flatMap({ $0.claudeChatOnly(ClaudeUse.resolve(claudeUse, $0)) }) { chatOnly(known) }
             if confirming, let next {
                 VStack(alignment: .leading, spacing: 7) {
-                    Text("换上 \(next.title)？Claude 桌面会退出再打开；还有任务在跑的话，Claude 会先问你。"
+                    AccountText("换上 \(next.title)？Claude 桌面会退出再打开；还有任务在跑的话，Claude 会先问你。"
                          + (desktop.turnsOnBypass(next) ? "这个账号还没开 Bypass 权限模式，换上时会顺带打开。" : ""))
                         .font(.system(size: 11)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 5) {
@@ -570,7 +569,7 @@ struct MenuBarPanel: View {
                 ForEach(accounts) { account in
                     HStack(spacing: 5) {
                         Icon(.provider(account.provider), size: 11)
-                        Text("\(GlyphTile.name(account.provider)) · \(account.displayName)").font(.system(size: 11, weight: .medium)).lineLimit(1)
+                        AccountText("\(GlyphTile.name(account.provider)) · \(account.displayName)").font(.system(size: 11, weight: .medium)).lineLimit(1)
                         CloudShape().fill(Palette.ink3).frame(width: 10, height: 10)
                         Spacer(minLength: 4)
                         Text("约 \(Self.lapse([account]))失效").font(.system(size: 11)).foregroundStyle(Palette.attentionText).lineLimit(1).fixedSize()
@@ -607,12 +606,12 @@ struct SwitchRow: View {
         let antigravity = account.provider == "antigravity"
         let refused = antigravity && account.state == "reauth"
         let meaning = antigravity ? "在用的号见底后换到这个号" : PointerRank.meaning
-        Button(action: action) {
+        AccountButton(action: action) {
             HStack(spacing: 9) {
                 Seal(account.displayName, style: refused ? .out : account.external != nil ? .external : .standby, size: 19)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 9) {
-                        Text(accountName: account.displayName).font(.system(size: 12)).lineLimit(1)
+                        AccountText(name: account.displayName).font(.system(size: 12)).lineLimit(1)
                         if !antigravity { CloudBadge(account: account, size: 11) }
                     }
                     // An external source's account: its source under the name.
@@ -638,7 +637,6 @@ struct SwitchRow: View {
             .background(open || hovering ? Palette.rail : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
-        .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .accessibilityLabel("换上 \(account.displayName)" + (account.lowestPrimary.map { "，剩余 \($0)%" } ?? "") + (next ? "，\(meaning)" : ""))
     }

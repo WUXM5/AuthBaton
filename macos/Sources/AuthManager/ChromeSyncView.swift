@@ -235,7 +235,7 @@ struct ChromeSyncSheet: View {
                     }
                     HStack(spacing: 12) {
                         Label {
-                            Text("Chrome 网页：\(chrome.chromeEmail ?? "未登录")")
+                            AccountText("Chrome 网页：\(chrome.chromeEmail ?? "未登录")")
                         } icon: {
                             Icon(.globe, size: 11, color: Palette.ink3)
                         }
@@ -293,7 +293,7 @@ struct ChromeSyncSheet: View {
                             HStack(spacing: 8) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 5) {
-                                        Text(item.email.isEmpty ? "已保存账号" : item.email)
+                                        AccountText(item.email.isEmpty ? "已保存账号" : item.email)
                                             .font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.ink)
                                             .lineLimit(1)
                                         if item.inDesktop { Pill("桌面在用", style: .brand, small: true) }

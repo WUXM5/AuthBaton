@@ -225,7 +225,7 @@ struct AgSwitchSheet: View {
 
     private func side(_ title: String, _ caption: String, trailing: Bool) -> some View {
         VStack(alignment: trailing ? .trailing : .leading, spacing: 3) {
-            Text(accountName: title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            AccountText(name: title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
             Text(caption).font(.system(size: 11)).foregroundStyle(Palette.ink3).monospacedDigit().lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
@@ -250,7 +250,7 @@ struct AgCardSheet: View {
         let chosen = picked ?? account.usableCards.min { ($0.expiresAt ?? .infinity) < ($1.expiresAt ?? .infinity) }?.id
         SheetScaffold(title: "选一张重置卡", tag: nil, width: 440) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(account.label).font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink3)
+                AccountText(account.label).font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink3)
                 ForEach(account.cards) { card in row(card, selected: card.id == chosen) }
             }
         } actions: {
@@ -417,13 +417,13 @@ struct AgRecordsSheet: View {
                                 HStack(spacing: 6) {
                                     Text(Self.kind(record.kind)).font(.system(size: 11, weight: .semibold))
                                     if let name = status.account(record.account)?.label {
-                                        Text(accountName: name).font(.system(size: 11)).foregroundStyle(Palette.ink2).lineLimit(1)
+                                        AccountText(name: name).font(.system(size: 11)).foregroundStyle(Palette.ink2).lineLimit(1)
                                     }
                                     Spacer(minLength: 6)
                                     Text(When.text(record.at)).font(.system(size: 10)).foregroundStyle(Palette.ink3).monospacedDigit()
                                         .help(When.exact(record.at))
                                 }
-                                Text(record.message).font(.system(size: 11)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
+                                AccountText(record.message).font(.system(size: 11)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .padding(.vertical, 8)

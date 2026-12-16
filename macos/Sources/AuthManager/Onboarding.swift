@@ -380,7 +380,7 @@ struct ClaudeGuide: View {
             : compact ? (directory.claudeDesktop?.current?.display ?? "已认出 \(known.count) 个") : "已认出 \(known.count) 个"
         return HStack(alignment: .top, spacing: 10) {
             kind(.desktop, "Claude Chat", focus: false, compact: compact, detail: "桌面自带登录，用于 Chat / Cowork；换号时需重启桌面。") {
-                Pill(chat, small: true).fixedSize()
+                Pill(chat, small: true).fixedSize().textSelection(.enabled)
             }
             kind(.code, "Claude Code", focus: true, compact: compact, detail: "终端与桌面 Code 共用；额度、重置卡与自动接力按这里算。") {
                 DotPill(code.isEmpty ? "待添加" : "已加 \(code.count) 个", brand: !code.isEmpty)
@@ -414,7 +414,7 @@ struct ClaudeGuide: View {
             Seal(account.displayName, style: .standby, size: 26)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(accountName: account.displayName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    AccountText(name: account.displayName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                     if let plan = account.plan, !plan.isEmpty { Pill(plan.uppercased(), small: true).fixedSize() }
                 }
                 Text(linked ? "Chat 和 Code 都已就绪" : account.native ? "本机 Claude Code 在用这个号" : "可以查额度、进队列了")
@@ -438,7 +438,7 @@ struct ClaudeGuide: View {
             Seal(desk.display, style: pick ? .inUse : .standby, size: 26)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(accountName: desk.loginEmail).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    AccountText(name: desk.loginEmail).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                     Pill("桌面已登录 · 仅 Chat", style: .attention, small: true).fixedSize()
                 }
                 Text("用同一个邮箱再登一次 Claude Code，即可查额度、进队列").font(.system(size: 11)).foregroundStyle(Palette.ink3)
@@ -462,7 +462,7 @@ struct ClaudeGuide: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text("本机 Claude Code 登录").font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                    if let email { Text(email).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1) }
+                    if let email { AccountText(email).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1) }
                 }
                 Text("直接纳入管理，不改当前默认登录").font(.system(size: 11)).foregroundStyle(Palette.ink3)
             }
@@ -800,9 +800,9 @@ struct ChatOnlyCode: View {
     private func row(_ desk: ClaudeDesktopStatus.Account, primary: Bool) -> some View {
         HStack(spacing: 9) {
             Seal(desk.display, style: desk.inUse ? .inUse : .out, size: 24)
-            Text(accountName: desk.display).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            AccountText(name: desk.display).font(.system(size: 12, weight: .semibold)).lineLimit(1)
             if let email = desk.email, email != desk.display {
-                Text(email).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                AccountText(email).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
             }
             if desk.inUse { Pill(chat ? "Chat 在用" : "桌面在用", small: true).fixedSize() }
             Pill("仅桌面", style: .attention, small: true).fixedSize()
@@ -840,7 +840,7 @@ struct ChatOnlyPill: View {
 
     private var bubble: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("\(account.loginEmail) 仅用于桌面 Chat").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.ink)
+            AccountText("\(account.loginEmail) 仅用于桌面 Chat").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.ink)
             Text("再用 Claude Code 登录一次，才能查看额度并加入自动接力队列。")
                 .font(.system(size: 11)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {

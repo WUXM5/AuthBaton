@@ -3,6 +3,100 @@ import SwiftUI
 // Pieces every account surface shares: the numbers, the reset ticket, the "…" menu, the actions,
 // and the strips that say what is wrong with this account and what fixes it.
 
+// MARK: 账号文字
+
+// A login can be the name itself or part of the line underneath. Keep both selectable,
+// including across the change of weight and colour at the @ in Text(accountName:).
+struct AccountText: View {
+    private let text: Text
+    private let hasAddress: Bool
+    @Environment(\.accountTap) private var tap
+
+    init(_ value: String) {
+        text = Text(verbatim: value)
+        hasAddress = value.contains("@")
+    }
+
+    init(name: String) {
+        text = Text(accountName: name)
+        hasAddress = name.contains("@")
+    }
+
+    var body: some View {
+        if !hasAddress {
+            text
+        } else if let tap {
+            text.textSelection(.enabled).simultaneousGesture(TapGesture().onEnded { tap() })
+        } else {
+            text.textSelection(.enabled)
+        }
+    }
+}
+
+private enum AccountTapKey: EnvironmentKey {
+    static var defaultValue: (() -> Void)? { nil }
+}
+
+private extension EnvironmentValues {
+    var accountTap: (() -> Void)? {
+        get { self[AccountTapKey.self] }
+        set { self[AccountTapKey.self] = newValue }
+    }
+}
+
+extension View {
+    func onAccountTap(_ action: @escaping () -> Void) -> some View {
+        environment(\.accountTap, action).onTapGesture(perform: action)
+    }
+}
+
+// SwiftUI disables text selection inside Button labels. Only the account text needs
+// a simultaneous tap: a tap on a nested rule or source control must stay with it.
+struct AccountButton<Label: View>: View {
+    let action: () -> Void
+    @ViewBuilder var label: Label
+
+    var body: some View {
+        label
+            .onAccountTap(action)
+            .focusable(interactions: .activate)
+            .onKeyPress(.space) { action(); return .handled }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action() }
+    }
+}
+
+// A native Menu can open on mouse-down inside its label, before the user
+// finishes selecting an email. Keep the chevron as the menu target in that case.
+struct AccountPicker<Items: View, Label: View>: View {
+    let name: String
+    let height: CGFloat
+    @ViewBuilder let items: Items
+    @ViewBuilder let label: Label
+
+    var body: some View {
+        let separate = name.contains("@")
+        HStack(spacing: 0) {
+            if separate { label }
+            Menu {
+                items
+            } label: {
+                HStack(spacing: 0) {
+                    if !separate { label }
+                    Icon(.chevronDown, size: 9, color: Palette.ink3, weight: 2.4)
+                        .padding(.leading, 7).padding(.trailing, 9)
+                }
+                .frame(height: height)
+                .contentShape(Capsule())
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .accessibilityLabel(name)
+        }
+        .fixedSize()
+    }
+}
+
 // MARK: 额度数字
 
 // The account's main windows as big numbers. One window gets one figure; two sit side by side.
@@ -412,6 +506,24 @@ struct AccountMenu: View {
     }
 }
 
+// An unfocused selectable label would open the text editing menu instead of the
+// row's account menu. Leave an active text selection its native Copy menu.
+struct AccountMenuHitArea: NSViewRepresentable {
+    final class HitArea: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = window?.currentEvent,
+                  event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
+            else { return nil }
+            if let text = window?.firstResponder as? NSView, text.responds(to: #selector(NSText.copy(_:))),
+               text.bounds.contains(text.convert(event.locationInWindow, from: nil)) { return nil }
+            return super.hitTest(point)
+        }
+    }
+
+    func makeNSView(context: Context) -> NSView { HitArea() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
 private struct AccountContextMenu: ViewModifier {
     @EnvironmentObject private var service: ServiceController
     let account: ManagedAccount
@@ -419,7 +531,7 @@ private struct AccountContextMenu: ViewModifier {
     let open: (AccountSheet) -> Void
 
     func body(content: Content) -> some View {
-        content.contextMenu {
+        content.overlay { AccountMenuHitArea() }.contextMenu {
             if !AccountMenuItems.locked(service, account, directory) {
                 AccountMenuItems(service: service, account: account, directory: directory, open: open)
             }

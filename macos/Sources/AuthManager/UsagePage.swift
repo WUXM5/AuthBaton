@@ -70,7 +70,7 @@ private struct UsageFilters: View {
                 let tool = store.dashboard?.accounts.first { $0.providerId == account }.flatMap { UsageTool(rawValue: $0.appType) }
                 HStack(spacing: 6) {
                     if let tool { Icon(.provider(tool.provider), size: 12) }
-                    Text(usageAccountName(account, directory: directory)).lineLimit(1)
+                    AccountText(usageAccountName(account, directory: directory)).lineLimit(1)
                     Button { store.account = nil } label: { Icon(.close, size: 10, color: Palette.deep) }
                         .buttonStyle(.plain)
                         .accessibilityLabel("不再只看这个账号")
@@ -125,8 +125,8 @@ private struct UsageHero: View {
         .loopCard()
     }
 
-    private var costLabel: Text {
-        Text(account.map { "\($0) · 等价 API 花费" } ?? "等价 API 花费")
+    private var costLabel: some View {
+        AccountText(account.map { "\($0) · 等价 API 花费" } ?? "等价 API 花费")
     }
 
     private var note: String {
@@ -144,7 +144,7 @@ private struct UsageHero: View {
         }
     }
 
-    private func cell<Value: View, Note: View>(label: Text, divider: Bool = true, @ViewBuilder value: () -> Value,
+    private func cell<Value: View, Note: View>(label: some View, divider: Bool = true, @ViewBuilder value: () -> Value,
                                               @ViewBuilder note: () -> Note) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {

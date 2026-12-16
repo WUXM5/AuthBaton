@@ -240,7 +240,8 @@ private struct AccountSwitcher: View {
     var body: some View {
         // An external source's account is offered only where its mode lets it be switched to here.
         let others = directory.relay(provider).filter { !$0.native && $0.external?.allowsSwitch != false }
-        Menu {
+        let name = current?.displayName ?? "选一个账号"
+        AccountPicker(name: name, height: 27) {
             ForEach(others) { account in
                 let action = directory.primaryAction(for: account)
                 Button(action == .switchTo ? "换上 \(account.displayName)" + (account.lowestPrimary.map { " · 剩余 \($0)%" } ?? "")
@@ -254,18 +255,11 @@ private struct AccountSwitcher: View {
         } label: {
             HStack(spacing: 7) {
                 if let current { Seal(current.displayName, style: .inUse, size: 22) }
-                Text(accountName: current?.displayName ?? "选一个账号").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
-                Icon(.chevronDown, size: 9, color: Palette.ink3, weight: 2.4)
+                AccountText(name: name).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
             }
-            .padding(.leading, current == nil ? 10 : 3.5).padding(.trailing, 9)
-            .frame(height: 27)
-            .background(Palette.ground, in: Capsule())
-            .contentShape(Capsule())
+            .padding(.leading, current == nil ? 10 : 3.5)
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
+        .background(Palette.ground, in: Capsule())
         .accessibilityLabel(current.map { "\(GlyphTile.name(provider)) 在用 \($0.displayName)，换一个账号" } ?? "选一个 \(GlyphTile.name(provider)) 账号")
     }
 }
@@ -335,7 +329,7 @@ private struct BenchRow: View {
             Seal(account.displayName, style: account.external != nil ? .external : rule?.participate == false ? .out : .standby, size: 26)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 4) {
-                    Text(accountName: account.displayName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    AccountText(name: account.displayName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                     CloudBadge(account: account, size: 11)
                 }
                 detail
@@ -397,7 +391,7 @@ private struct BenchRow: View {
             Text(chances.text).font(.system(size: 11)).foregroundStyle(chances.soon ? Palette.attentionText : Palette.ink3).lineLimit(1)
                 .help(chances.help)
         } else {
-            Text(account.subtitle.isEmpty ? " " : account.subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+            AccountText(account.subtitle.isEmpty ? " " : account.subtitle).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
         }
     }
 }
