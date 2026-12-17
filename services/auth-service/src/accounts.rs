@@ -2258,19 +2258,17 @@ impl Accounts {
         let config_enabled = self.claude_desktop.code_relay_enabled();
         let desktop_acct = desktop_id.map(|d| d.account_uuid.clone());
         let desktop_label = desktop_id.map(|d| d.display.clone());
-        let desktop_org = desktop_id
-            .and_then(|d| d.org_uuid.clone())
-            .or_else(|| {
-                let acct = desktop_acct.as_deref()?;
-                self.db.accounts.iter().find_map(|a| {
-                    if a.provider != "claude" {
-                        return None;
-                    }
-                    let owner = a.metadata.as_ref()?.owner.as_str();
-                    let (a_uuid, o_uuid) = parse_claude_owner(owner)?;
-                    (a_uuid == acct).then(|| o_uuid.to_string())
-                })
-            });
+        let desktop_org = desktop_id.and_then(|d| d.org_uuid.clone()).or_else(|| {
+            let acct = desktop_acct.as_deref()?;
+            self.db.accounts.iter().find_map(|a| {
+                if a.provider != "claude" {
+                    return None;
+                }
+                let owner = a.metadata.as_ref()?.owner.as_str();
+                let (a_uuid, o_uuid) = parse_claude_owner(owner)?;
+                (a_uuid == acct).then(|| o_uuid.to_string())
+            })
+        });
 
         if !config_enabled {
             let fp = format!(

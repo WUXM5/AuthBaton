@@ -21,6 +21,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.51.1", month: 12, day: 17, items: [
+            .init(title: "减少后台重复检查",
+                  detail: "Codex 桌面连接稳定时，AuthBaton 会减少查找桌面进程的次数。"),
+            .init(title: "按需核对外部账号",
+                  detail: "外部账号和登录状态没有变化时，沿用上次的核对结果。"),
+            .init(title: "减少不必要的刷新",
+                  detail: "只有网络状态变化时，Codex 和 Claude 页的账号卡片不再跟着刷新。"),
+        ]),
         ReleaseNote(version: "0.51.0", month: 12, day: 17, items: [
             .init(title: "移出在用账号时自动换号",
                   detail: "开启自动接力后，移出在用账号时会先尝试换到队列里的可用账号。"),
