@@ -965,6 +965,40 @@ mod tests {
     }
 
     #[test]
+    fn desktop_identity_tracks_team_changes_and_sign_out_between_ticks() {
+        let mut fixture = Fixture::new("identity-per-tick");
+        fixture.settle();
+        let runtime = &fixture.runtime;
+        let shared = runtime.shared.as_ref().unwrap();
+        {
+            let mut overview = shared.overview.lock().unwrap();
+            let desktop = &mut overview.as_mut().unwrap().desktop;
+            desktop.open_org = None;
+            desktop.open_account = None;
+        }
+        let session = fixture.root.join("Claude/claude-code-sessions").join(ADA.0);
+        let first = runtime.desktop_identity().unwrap();
+        assert_eq!(first.org_uuid.as_deref(), Some(ADA.1));
+        fs::create_dir(session.join(BOB.1)).unwrap();
+        assert!(runtime.desktop_identity().unwrap().org_uuid.is_none());
+        fs::remove_dir_all(session.join(ADA.1)).unwrap();
+        assert_eq!(
+            runtime.desktop_identity().unwrap().org_uuid.as_deref(),
+            Some(BOB.1)
+        );
+        shared
+            .overview
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .desktop
+            .signed_in = None;
+        assert!(runtime.desktop_identity().is_none());
+        assert_eq!(first.org_uuid.as_deref(), Some(ADA.1));
+    }
+
+    #[test]
     fn the_window_gets_handles_and_names_never_account_ids() {
         let mut fixture = Fixture::new("view");
         let snapshot = fixture.settle();

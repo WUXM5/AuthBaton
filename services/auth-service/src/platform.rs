@@ -436,6 +436,36 @@ fn decode_security_value(bytes: &[u8]) -> Result<Value> {
     Ok(value)
 }
 
+/// Process discovery for the desktop watchers. Read executable paths only, in
+/// one reusable buffer. An incomplete PID list must not look like an idle Mac.
+pub fn matching_pids(matches: impl Fn(&[u8]) -> bool) -> Option<Vec<u32>> {
+    // SAFETY: a null buffer queries the required number of PID slots.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 {
+        return None;
+    }
+    let mut pids = vec![0i32; count as usize + 256];
+    let size = std::mem::size_of_val(pids.as_slice()).try_into().ok()?;
+    // SAFETY: size is the byte capacity of this writable PID array.
+    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+    if count <= 0 || count as usize >= pids.len() {
+        return None;
+    }
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let mut found = Vec::new();
+    for &pid in &pids[..count as usize] {
+        if pid <= 1 {
+            continue;
+        }
+        // SAFETY: proc_pidpath receives a writable buffer of the documented size.
+        let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+        if len > 0 && matches(&path[..len as usize]) {
+            found.push(pid as u32);
+        }
+    }
+    Some(found)
+}
+
 pub fn private_dir(path: &Path) -> Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
@@ -644,6 +674,14 @@ print(json.dumps(result))
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn executable_lookup_finds_this_process_by_its_full_path() {
+        let exe = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let hits = matching_pids(|path| path == exe.as_os_str().as_encoded_bytes()).unwrap();
+        assert!(hits.contains(&std::process::id()));
+        assert!(matching_pids(|_| false).unwrap().is_empty());
+    }
+
     #[test]
     fn helper_install_preserves_existing_identity_and_rejects_unsafe_path() {
         let root =

@@ -84,11 +84,18 @@ fn socket_meta(path: &Path) -> Option<fs::Metadata> {
 }
 // A desktop launched here remains ours if its backend goes away. Automatic
 // recovery must not restart a live workspace in that case.
-pub fn known_desktop(root: &Path, pid: u32) -> bool {
-    platform::read_json(&root.join(STATE))
+pub fn known_desktop(root: &Path, instance: crate::desktop::DesktopInstance) -> bool {
+    let state = root.join(STATE);
+    if fs::metadata(&state)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t < instance.started)
+    {
+        return false;
+    }
+    platform::read_json(&state)
         .ok()
         .flatten()
-        .is_some_and(|v| v["desktop"] == pid)
+        .is_some_and(|v| v["desktop"] == instance.pid)
 }
 impl Endpoint {
     fn path(&self) -> PathBuf {
@@ -388,9 +395,9 @@ pub fn supervise(home: &Path, codex: &Path) -> Result<()> {
             if Instant::now() >= deadline || !server.alive() {
                 return Err(FAILED);
             }
-            if let Some((desktop, _)) = crate::desktop::desktop_process()? {
+            if let Some(instance) = crate::desktop::desktop_process(None)? {
                 let ep = Endpoint {
-                    desktop,
+                    desktop: instance.pid,
                     server: server.pid,
                     supervisor: std::process::id(),
                     nonce: nonce.clone(),

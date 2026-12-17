@@ -1,5 +1,5 @@
 //! Cloud device transport. Model credentials never enter the UI projection or configuration file.
-use crate::credentials::{Bundle, NativeStore};
+use crate::credentials::{Bundle, Metadata, NativeStore};
 use crate::platform::{Platform, Result, random_id, read_json, write_json};
 use crate::status::now;
 use serde::{Deserialize, Serialize};
@@ -160,6 +160,19 @@ impl Config {
         self.accounts.retain(|a| a["id"] != id);
     }
 }
+// Row reconciliation only needs the metadata. Keep it on the exact lease that
+// supplied it, including when a response replaces a lease at the same version.
+struct HeldLease {
+    value: Value,
+    metadata: Option<Metadata>,
+}
+impl HeldLease {
+    fn new(value: Value) -> Self {
+        let metadata = checked_projection(&value).ok().map(|(_, m)| m);
+        Self { value, metadata }
+    }
+}
+
 pub struct Runtime {
     pub config: Config,
     path: PathBuf,
@@ -175,7 +188,7 @@ pub struct Runtime {
     pub next_poll: u64,
     pub next_directory: u64,
     pub next_commit: u64,
-    leases: HashMap<String, Value>,
+    leases: HashMap<String, HeldLease>,
     /// When a lease was last asked for, per cloud id, so a failing one is not asked every tick.
     pub lease_tried: HashMap<String, u64>,
     /// Cloud id → when the lease held now came in.
@@ -339,7 +352,9 @@ impl Runtime {
             match self.job.take().unwrap().join() {
                 Ok(Ok(update)) => {
                     self.config = update.config;
-                    self.leases.extend(update.leases);
+                    for (id, lease) in update.leases {
+                        self.leases.insert(id, HeldLease::new(lease));
+                    }
                     self.error = None;
                 }
                 Ok(Err(e)) => {
@@ -413,14 +428,14 @@ impl Runtime {
             } else {
                 self.config.owners.insert(id.clone(), owner);
                 let version = |lease: &Value| lease["version"].as_u64();
-                let held = self.leases.get(&id).map(version);
+                let held = self.leases.get(&id).map(|l| version(&l.value));
                 if held.is_none_or(|held| held < version(&lease)) {
                     self.leased_at.insert(id.clone(), now());
                 }
                 // A reply from before the login was renewed, in after the one from after it: its
                 // access is revoked.
                 if held.is_none_or(|held| held <= version(&lease)) {
-                    self.leases.insert(id, lease);
+                    self.leases.insert(id, HeldLease::new(lease));
                 }
                 changed = true;
             }
@@ -442,25 +457,32 @@ impl Runtime {
             }
         }
     }
-    pub fn lease(&self, id: &str) -> Option<Value> {
-        self.leases
-            .get(id)
-            .filter(|v| v["expires_at"].as_u64().is_some_and(|t| t > now() + 60))
-            .cloned()
+    fn current_lease(&self, id: &str) -> Option<&HeldLease> {
+        self.leases.get(id).filter(|l| {
+            l.value["expires_at"]
+                .as_u64()
+                .is_some_and(|t| t > now() + 60)
+        })
+    }
+    pub fn lease(&self, id: &str) -> Option<&Value> {
+        self.current_lease(id).map(|l| &l.value)
+    }
+    pub fn lease_metadata(&self, id: &str) -> Option<&Metadata> {
+        self.current_lease(id)?.metadata.as_ref()
     }
     #[cfg(test)]
     pub fn set_lease(&mut self, id: &str, lease: Value) {
-        self.leases.insert(id.into(), lease);
+        self.leases.insert(id.into(), HeldLease::new(lease));
     }
     /// The access-only login a cloud account's lease carries; never a refresh token.
     pub fn lease_bundle(&self, id: &str) -> Result<Bundle> {
-        projection_of(&self.lease(id).ok_or(LEASE_PENDING)?)
+        projection_of(self.lease(id).ok_or(LEASE_PENDING)?)
     }
     /// No lease, or one within 15 minutes of expiring.
     pub fn lease_due(&self, id: &str) -> bool {
         self.leases
             .get(id)
-            .and_then(|v| v["expires_at"].as_u64())
+            .and_then(|l| l.value["expires_at"].as_u64())
             .is_none_or(|t| t <= now() + 900)
     }
     /// Settles an activation a restart interrupted.
@@ -826,10 +848,12 @@ pub fn projection(bundle: &Bundle) -> Bundle {
 }
 /// The access-only login in a lease. A lease that carries a refresh token is refused.
 pub fn projection_of(lease: &Value) -> Result<Bundle> {
-    let bundle: Bundle =
-        serde_json::from_value(lease["projection"].clone()).map_err(|_| "云端凭据格式无效")?;
-    bundle.cloud_metadata()?;
-    Ok(bundle)
+    checked_projection(lease).map(|(bundle, _)| bundle)
+}
+fn checked_projection(lease: &Value) -> Result<(Bundle, Metadata)> {
+    let bundle = Bundle::deserialize(&lease["projection"]).map_err(|_| "云端凭据格式无效")?;
+    let metadata = bundle.cloud_metadata()?;
+    Ok((bundle, metadata))
 }
 #[cfg(not(test))]
 fn client_running(provider: &str) -> bool {
@@ -989,8 +1013,8 @@ pub fn fetch_lease(
     if v["id"] != id || v["expires_at"].as_u64().is_none_or(|t| t <= now() + 60) {
         return Err("云端凭据标识或有效期无效");
     }
-    let b = projection_of(&v)?;
-    let owner = b.cloud_metadata()?.owner;
+    let (b, metadata) = checked_projection(&v)?;
+    let owner = metadata.owner;
     if v["owner"] != owner || cfg.owners.get(id).is_some_and(|s| s != &owner) {
         return Err("云端账号身份已变化，已停止领取");
     }

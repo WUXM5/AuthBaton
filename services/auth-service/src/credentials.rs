@@ -13,7 +13,7 @@ pub struct Bundle {
     pub credential: Value,
     pub identity: Value,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Metadata {
     pub owner: String,
     pub display: String,

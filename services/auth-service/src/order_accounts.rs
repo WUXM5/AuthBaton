@@ -113,18 +113,26 @@ impl Accounts {
             && !self.rule(&current.id).is_some_and(|r| r.participate)
     }
 
+    pub(super) fn manual_code_desktop(&self, current: &Account) -> Option<DesktopIdentity> {
+        if self.manual_code(current) {
+            self.claude_desktop.desktop_identity()
+        } else {
+            None
+        }
+    }
+
     /// When the Code tab follows the CLI, both must be able to take the same target.
     pub(super) fn code_target_filter(
         &self,
         current: &Account,
+        desktop: Option<&DesktopIdentity>,
     ) -> impl Fn(&Account) -> bool + use<> {
         let same_team = self.manual_code(current)
             && self.claude_desktop.code_relay_enabled()
             && self.claude_desktop.running() != Some(false);
         let team = if same_team {
-            self.claude_desktop
-                .desktop_identity()
-                .and_then(|d| d.org_uuid)
+            desktop
+                .and_then(|d| d.org_uuid.clone())
                 .filter(|org| Some(org.as_str()) == organization(current))
         } else {
             None
@@ -139,12 +147,20 @@ impl Accounts {
 
     /// Same-Team candidates only. A manual source never appears in this list.
     pub(super) fn relay_fallback_order(&self, current: &Account) -> Vec<String> {
+        self.relay_fallback_order_for(current, self.manual_code_desktop(current).as_ref())
+    }
+
+    pub(super) fn relay_fallback_order_for(
+        &self,
+        current: &Account,
+        desktop: Option<&DesktopIdentity>,
+    ) -> Vec<String> {
         if !self.db.automation.config.enabled.claude
             || !(self.rule(&current.id).is_some_and(|r| r.participate) || self.manual_code(current))
         {
             return vec![];
         }
-        self.relay_candidates(current, self.fable_in_use(current))
+        self.relay_candidates_for(current, self.fable_in_use(current), desktop)
             .filter_map(|(id, above)| {
                 let target = self.db.accounts.iter().find(|a| a.id == id)?;
                 (above == Some(true)

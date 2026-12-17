@@ -45,9 +45,9 @@ impl Accounts {
         }
         // Quit before its startup has finished, the desktop shows "failed to start" and stays open.
         if running
-            && let Some((pid, age)) = (self.desktop.process)()?
-            && age <= desktop::STARTUP_WAIT_SECS
-            && (self.desktop.startup_finished)(&self.home, pid, age).is_none()
+            && let Some(instance) = (self.desktop.process)(None)?
+            && instance.age() <= desktop::STARTUP_WAIT_SECS
+            && (self.desktop.startup_finished)(&self.home, instance.pid, instance.age()).is_none()
         {
             return Err("Codex 桌面还在启动，等它启动完再点");
         }
@@ -956,25 +956,32 @@ impl Accounts {
             return false;
         }
         self.desktop.last_watch = now();
-        let Ok(Some((pid, age))) = (self.desktop.process)() else {
+        let Ok(observed) = (self.desktop.process)(self.desktop.settled) else {
             return false;
         };
-        if self.desktop.settled_pid == Some(pid)
-            || crate::desktop_host::known_desktop(&self.root, pid)
-        {
+        if self.desktop.settled == observed {
             return false;
         }
+        self.desktop.settled = None;
+        let Some(instance) = observed else {
+            return false;
+        };
+        if crate::desktop_host::known_desktop(&self.root, instance) {
+            self.desktop.settled = observed;
+            return false;
+        }
+        let (pid, age) = (instance.pid, instance.age());
         // Quitting a desktop before its startup finishes makes it show "failed to start" and stay
         // open, so look again on the next round.
         let Some(started) = (self.desktop.startup_finished)(&self.home, pid, age) else {
             if age > desktop::STARTUP_WAIT_SECS {
-                self.desktop.settled_pid = Some(pid);
+                self.desktop.settled = observed;
             }
             return false;
         };
-        self.desktop.settled_pid = Some(pid);
+        self.desktop.settled = observed;
         if now().saturating_sub(started) > desktop::FRESH_DESKTOP_SECS
-            // `ps` rounds the age down to whole seconds.
+            // The age is rounded down to whole seconds.
             || desktop::turns_started_since(&self.sources.codex_home, now().saturating_sub(age + 1))
                 .unwrap_or(true)
         {

@@ -1751,6 +1751,67 @@ fn a_refusal_names_the_version_held_once_a_minute_and_never_a_lease_just_in() {
     assert_eq!(named(), [1, 2]);
 }
 
+#[test]
+fn cloud_metadata_follows_the_accepted_lease_even_at_the_same_version() {
+    let f = Fixture::new();
+    let mut m = paired(&f);
+    let key = "cloud-ada";
+    let first = bundle("ada", "SYNTHETIC", now() + 3600);
+    add_cloud_row(&mut m, "ada", key, &first, "other");
+    let expires = now() + 7200;
+    let next = lease_of(key, &bundle("ada", "SYNTHETIC", expires));
+    assert_eq!(
+        m.cloud.lease_metadata(key).unwrap().expires_at,
+        first.metadata().unwrap().expires_at
+    );
+    let response = next.clone();
+    worker(move |action, _, _| {
+        assert_eq!(action, "lease");
+        Ok(response.clone())
+    });
+    m.cloud
+        .start_light("lease:cloud-ada", f.platform.clone(), |cfg, p| {
+            crate::cloud::lease(cfg, p, "cloud-ada".into(), None)
+        })
+        .unwrap();
+    finish_cloud(&mut m);
+    assert_eq!(
+        m.cloud.lease_metadata(key).unwrap().expires_at,
+        Some(expires)
+    );
+    assert_eq!(
+        row(&m, "ada").metadata.as_ref().unwrap().expires_at,
+        Some(expires)
+    );
+
+    // A full operation replaces the lease too. A response cannot keep the
+    // previous metadata usable past the one-minute safety margin.
+    let mut expired = next.clone();
+    expired["expires_at"] = json!(now() + 60);
+    m.cloud
+        .start(f.platform.clone(), move |config, _, _| {
+            Ok(crate::cloud::Update {
+                config,
+                leases: [(key.to_string(), expired)].into(),
+            })
+        })
+        .unwrap();
+    finish_cloud(&mut m);
+    assert!(m.cloud.lease_metadata(key).is_none());
+    assert!(m.cloud.lease_bundle(key).is_err());
+
+    let mut invalid = next.clone();
+    invalid["projection"]["credential"]["refreshToken"] = json!("SYNTHETIC");
+    m.cloud.set_lease(key, invalid);
+    assert!(m.cloud.lease_metadata(key).is_none());
+    assert!(m.cloud.lease_bundle(key).is_err());
+    m.cloud.set_lease(key, next);
+    assert_eq!(
+        m.cloud.lease_metadata(key).unwrap().expires_at,
+        Some(expires)
+    );
+}
+
 /// The routine sync of the account in use and a lease naming a refused version can be out side by
 /// side. The sync read the lease from before the renewal and may come in after the one from after
 /// it: its access is revoked already.

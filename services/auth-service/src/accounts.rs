@@ -1,3 +1,4 @@
+use crate::claude_desktop::DesktopIdentity;
 use crate::credentials::{Bundle, Metadata, NativeStore, SIGNED_OUT, external_client_running};
 use crate::login::LoginManager;
 use crate::maintenance::{Outcome, Quota, Work};
@@ -1754,13 +1755,17 @@ impl Accounts {
             .collect();
         self.claude_desktop
             .tick_quota(|uuid| owners.iter().any(|account| account == uuid));
-        self.tick_claude_desktop_relay();
+        let reread = self.poll_claude_desktop_relay();
+        // Resolve the session directory once, after processing switches. Keep this
+        // observation local to the tick so commands always see a fresh identity.
+        let desktop = self.claude_desktop.desktop_identity();
+        self.sync_relay_for_desktop(reread, desktop.as_ref());
         let time = now();
         // Automatic warm-up follows the person's working hours, learned from Claude use here.
         self.antigravity
             .tick(time, || self.db.activity.habits(time));
-        self.tick_chrome_sync();
-        self.tick_usage(time);
+        self.tick_chrome_sync(desktop.as_ref());
+        self.tick_usage(time, desktop.as_ref());
         self.network.tick();
         for provider in self.netwatch.tick(now()) {
             self.network_back(provider);
@@ -2029,34 +2034,34 @@ impl Accounts {
         self.quota.stop(now());
     }
 
-    fn tick_chrome_sync(&mut self) {
+    fn tick_chrome_sync(&mut self, desktop: Option<&DesktopIdentity>) {
         if !self.chrome_sync.is_active() {
             return;
         }
         self.chrome_sync.tick();
-        let desktop_id = self.claude_desktop.desktop_identity();
-        let current = desktop_id.as_ref().map(|d| d.account_uuid.clone());
-        match (&self.chrome_last_desktop_account, &current) {
-            (None, Some(now_acct)) => {
+        let Some(desktop) = desktop else {
+            return;
+        };
+        let now_acct = &desktop.account_uuid;
+        match &self.chrome_last_desktop_account {
+            None => {
                 // First observation after service start: record without surprise-switching Chrome.
                 self.chrome_last_desktop_account = Some(now_acct.clone());
             }
-            (Some(prev), Some(now_acct)) if prev != now_acct => {
-                let target_uuid = now_acct.clone();
-                let target_org = desktop_id.as_ref().and_then(|d| d.org_uuid.clone());
-                self.chrome_last_desktop_account = Some(target_uuid.clone());
+            Some(prev) if prev != now_acct => {
+                self.chrome_last_desktop_account = Some(now_acct.clone());
                 if self.claude_desktop.chrome_sync_enabled() {
                     self.chrome_sync
-                        .auto_sync_on_desktop_switch(&target_uuid, target_org.as_deref());
+                        .auto_sync_on_desktop_switch(now_acct, desktop.org_uuid.as_deref());
                 }
             }
             _ => {}
         }
     }
 
-    fn tick_claude_desktop_relay(&mut self) {
+    fn poll_claude_desktop_relay(&mut self) -> bool {
         if !self.claude_desktop_relay.is_active_runtime() {
-            return;
+            return false;
         }
         if self.claude_desktop_relay.poll() {
             let _ = self.claude_desktop.set_code_relay_config(true);
@@ -2128,7 +2133,7 @@ impl Accounts {
         if reread {
             self.relay_wait_sync = Some(std::time::Instant::now());
         }
-        self.sync_claude_desktop_relay(reread);
+        reread
     }
     /// Terminal sessions refused with the default Claude login wait on the relay's `/v1/refused`
     /// until the access in the native store is the one in force (`native_resync`). One round
@@ -2201,10 +2206,14 @@ impl Accounts {
     /// Only a user-selected login can be the primary. With no CLI login, match the actual
     /// Desktop identity; another account on the same Team is not a selection.
     fn code_primary(&self) -> Option<&Account> {
+        self.code_primary_for(self.claude_desktop.desktop_identity().as_ref())
+    }
+
+    fn code_primary_for(&self, desktop: Option<&DesktopIdentity>) -> Option<&Account> {
         if let Some(a) = self.signed_in("claude") {
             return self.relay_ready(a).then_some(a);
         }
-        let desktop = self.claude_desktop.desktop_identity()?;
+        let desktop = desktop?;
         self.db.accounts.iter().find(|a| {
             self.relay_ready(a)
                 && a.metadata
@@ -2218,15 +2227,19 @@ impl Accounts {
     }
 
     fn sync_claude_desktop_relay(&mut self, force: bool) {
+        if self.claude_desktop_relay.is_active_runtime() {
+            self.sync_relay_for_desktop(force, self.claude_desktop.desktop_identity().as_ref());
+        }
+    }
+
+    fn sync_relay_for_desktop(&mut self, force: bool, desktop_id: Option<&DesktopIdentity>) {
         if !self.claude_desktop_relay.is_active_runtime() {
             return;
         }
         let config_enabled = self.claude_desktop.code_relay_enabled();
-        let desktop_id = self.claude_desktop.desktop_identity();
-        let desktop_acct = desktop_id.as_ref().map(|d| d.account_uuid.clone());
-        let desktop_label = desktop_id.as_ref().map(|d| d.display.clone());
+        let desktop_acct = desktop_id.map(|d| d.account_uuid.clone());
+        let desktop_label = desktop_id.map(|d| d.display.clone());
         let desktop_org = desktop_id
-            .as_ref()
             .and_then(|d| d.org_uuid.clone())
             .or_else(|| {
                 let acct = desktop_acct.as_deref()?;
@@ -2261,13 +2274,13 @@ impl Accounts {
             return;
         }
 
-        let active_candidate = self.code_primary().cloned();
+        let active_candidate = self.code_primary_for(desktop_id).cloned();
         let manual = active_candidate
             .as_ref()
             .is_some_and(|a| self.manual_code(a));
         let candidates = active_candidate
             .as_ref()
-            .map(|a| self.relay_fallback_order(a))
+            .map(|a| self.relay_fallback_order_for(a, desktop_id))
             .unwrap_or_default();
         // Gate even the first Fable request, before the service has observed any model use.
         let fable_low: Vec<String> = candidates

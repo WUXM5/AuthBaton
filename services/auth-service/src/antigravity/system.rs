@@ -110,19 +110,7 @@ impl System for Mac {
         self.binary().is_some()
     }
     fn agy_running(&self) -> bool {
-        let Ok(bytes) = platform::pipe_command(
-            Path::new("/bin/ps"),
-            &["-axo", "comm="],
-            &[],
-            Duration::from_secs(3),
-        ) else {
-            return false;
-        };
-        String::from_utf8_lossy(&bytes).lines().any(|line| {
-            Path::new(line.trim())
-                .file_name()
-                .is_some_and(|n| n == "agy")
-        })
+        platform::matching_pids(|path| path.ends_with(b"/agy")).is_none_or(|pids| !pids.is_empty())
     }
     fn desktop(&self) -> Option<Endpoint> {
         let dir = self.home.join(".gemini/antigravity/daemon");

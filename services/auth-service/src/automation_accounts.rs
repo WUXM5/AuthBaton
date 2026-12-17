@@ -367,7 +367,17 @@ impl Accounts {
         current: &'a Account,
         fable: bool,
     ) -> impl Iterator<Item = (String, Option<bool>)> + 'a {
-        let can_take_code = self.code_target_filter(current);
+        let desktop = self.manual_code_desktop(current);
+        self.relay_candidates_for(current, fable, desktop.as_ref())
+    }
+
+    pub(super) fn relay_candidates_for<'a>(
+        &'a self,
+        current: &'a Account,
+        fable: bool,
+        desktop: Option<&DesktopIdentity>,
+    ) -> impl Iterator<Item = (String, Option<bool>)> + use<'a> {
+        let can_take_code = self.code_target_filter(current, desktop);
         self.relay_order(&current.provider)
             .into_iter()
             .filter(|id| *id != current.id)

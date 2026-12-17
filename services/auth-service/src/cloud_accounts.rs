@@ -198,7 +198,6 @@ impl Accounts {
             })
             .unwrap_or_default();
         let expires = lease
-            .as_ref()
             .and_then(|l| l["expires_at"].as_u64())
             .or_else(|| directory.and_then(|d| d["expires_at"].as_u64()));
         let ruled = self.rule(&account.id).is_some();
@@ -602,7 +601,7 @@ impl Accounts {
         cloud_id: &str,
     ) -> Result<Value> {
         if let Some(lease) = self.cloud.lease(cloud_id) {
-            let bundle = cloud::projection_of(&lease)?;
+            let bundle = cloud::projection_of(lease)?;
             let owner = bundle.access_metadata()?.owner;
             if account.metadata.as_ref().is_some_and(|m| m.owner != owner) {
                 return Err("云端 Access 与登记账号身份不一致，未向 pi 提供凭据");
@@ -1083,8 +1082,8 @@ impl Accounts {
             }
         }
         for index in 0..self.db.accounts.len() {
-            let id = self.db.accounts[index].id.clone();
-            let binding = self.cloud.config.bindings.get(&id).cloned();
+            let id = &self.db.accounts[index].id;
+            let binding = self.cloud.config.bindings.get(id);
             let (state, message) = match &binding {
                 Some(b) if b.cloud() => ("cloud_managed", CLOUD_ROW),
                 Some(b) if cloud::TO_CLOUD.contains(&b.phase.as_str()) => {
@@ -1112,23 +1111,21 @@ impl Accounts {
             let Some(metadata) = b
                 .cloud_id
                 .as_deref()
-                .and_then(|c| self.cloud.lease_bundle(c).ok())
-                .and_then(|bundle| bundle.cloud_metadata().ok())
+                .and_then(|c| self.cloud.lease_metadata(c))
             else {
                 continue;
             };
-            if b.owner.is_empty()
-                && let Some(binding) = self.cloud.config.bindings.get_mut(&id)
-            {
-                binding.owner = metadata.owner.clone();
-                config = true;
-            }
-            let a = &mut self.db.accounts[index];
-            if serde_json::to_value(&a.metadata).ok() != serde_json::to_value(Some(&metadata)).ok()
-            {
-                a.metadata = Some(metadata);
+            if a.metadata.as_ref() != Some(metadata) {
+                a.metadata = Some(metadata.clone());
                 name_after_email(a);
                 rows = true;
+            }
+            if b.owner.is_empty() {
+                let owner = metadata.owner.clone();
+                if let Some(binding) = self.cloud.config.bindings.get_mut(&a.id) {
+                    binding.owner = owner;
+                    config = true;
+                }
             }
         }
         for provider in ["codex", "claude"] {

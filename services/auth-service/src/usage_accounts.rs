@@ -2,8 +2,8 @@ use super::*;
 
 /// Which account each client uses now, for the usage timeline (`crate::usage`).
 impl Accounts {
-    pub(super) fn tick_usage(&mut self, time: u64) {
-        let current = self.usage_current();
+    pub(super) fn tick_usage(&mut self, time: u64, desktop: Option<&DesktopIdentity>) {
+        let current = self.usage_current(desktop);
         self.usage.note(time, &current);
         if self.usage.due(time) {
             let codex = self.codex_identities();
@@ -30,10 +30,13 @@ impl Accounts {
         Ok(self.usage.pace(tool, codex))
     }
 
-    fn usage_current(&self) -> [(&'static str, Option<String>); 5] {
+    fn usage_current(
+        &self,
+        desktop: Option<&DesktopIdentity>,
+    ) -> [(&'static str, Option<String>); 5] {
         let native = |provider: &str| self.signed_in(provider).map(|a| a.id.clone());
         // Claude Desktop's own sign-in ("Chat 在用"), when it is an account managed here.
-        let chat = self.claude_desktop.desktop_identity().and_then(|desk| {
+        let chat = desktop.and_then(|desk| {
             self.local_claude_owners()
                 .find(|(_, account, org)| {
                     *account == desk.account_uuid

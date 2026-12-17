@@ -964,11 +964,18 @@ fn counted_restart(_: &std::path::Path) -> Result<()> {
     RESTARTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
-fn fresh_desktop() -> Result<crate::desktop::DesktopProcess> {
-    Ok(Some((
-        4242,
-        DESKTOP_AGE.load(std::sync::atomic::Ordering::SeqCst),
-    )))
+fn fresh_desktop(
+    previous: crate::desktop::DesktopProcess,
+) -> Result<crate::desktop::DesktopProcess> {
+    Ok(previous.or_else(|| {
+        Some(crate::desktop::DesktopInstance {
+            pid: 4242,
+            started: std::time::SystemTime::now()
+                - std::time::Duration::from_secs(
+                    DESKTOP_AGE.load(std::sync::atomic::Ordering::SeqCst),
+                ),
+        })
+    }))
 }
 pub(super) fn iso(secs: u64) -> String {
     let time = secs as libc::time_t;
@@ -1059,7 +1066,7 @@ fn only_a_turn_started_since_the_desktop_launched_keeps_it_from_restarting() {
     )
     .unwrap();
     open_turn(&manager, "rollout-cli.jsonl", now() - 600);
-    manager.desktop.settled_pid = None;
+    manager.desktop.settled = None;
     manager.desktop.last_watch = 0;
     manager.desktop_tick();
     finish(&mut manager);
@@ -1095,7 +1102,7 @@ fn reopening_restarts_an_idle_desktop_and_leaves_a_busy_one_running() {
     // A second click while it restarts starts nothing.
     assert!(manager.launch_desktop().is_err());
     // The desktop that comes back uses the private server.
-    manager.desktop.process = || Ok(None);
+    manager.desktop.process = |_| Ok(None);
     finish(&mut manager);
     assert_eq!(RESTARTS.load(SeqCst), before + 1);
     // The restarted desktop is polled at once; once it answers there is nothing to reopen.
@@ -1138,7 +1145,12 @@ fn a_failed_restart_is_not_retried() {
             .message
             .starts_with("Codex 桌面未能重新打开")
     );
-    manager.desktop.process = || Ok(Some((4343, 2)));
+    manager.desktop.process = |_| {
+        Ok(Some(crate::desktop::DesktopInstance {
+            pid: 4343,
+            started: std::time::SystemTime::now(),
+        }))
+    };
     manager.desktop.last_watch = 0;
     manager.desktop_tick();
     assert!(manager.desktop.job.is_none());
@@ -1164,7 +1176,7 @@ fn a_desktop_is_restarted_only_once_its_startup_has_finished() {
     let before = RESTARTS.load(SeqCst);
     manager.desktop_tick();
     assert!(manager.desktop.job.is_none());
-    assert_eq!(manager.desktop.settled_pid, None);
+    assert_eq!(manager.desktop.settled, None);
     STARTED_AGO.store(0, SeqCst);
     manager.desktop.last_watch = 0;
     manager.desktop_tick();
@@ -1188,14 +1200,14 @@ fn a_slow_startup_counts_as_just_started_from_when_it_finished() {
     manager.desktop_tick();
     assert!(manager.desktop.job.is_none());
     // Still starting long after launch: left alone for good.
-    manager.desktop.settled_pid = None;
+    manager.desktop.settled = None;
     manager.desktop.last_watch = 0;
     DESKTOP_AGE.store(STARTUP_WAIT_SECS + 1, SeqCst);
     STARTED_AGO.store(u64::MAX, SeqCst);
     manager.desktop_tick();
-    assert_eq!(manager.desktop.settled_pid, Some(4242));
+    assert_eq!(manager.desktop.settled.map(|p| p.pid), Some(4242));
     // A slow startup that has just finished.
-    manager.desktop.settled_pid = None;
+    manager.desktop.settled = None;
     manager.desktop.last_watch = 0;
     DESKTOP_AGE.store(200, SeqCst);
     STARTED_AGO.store(5, SeqCst);

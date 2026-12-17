@@ -249,10 +249,10 @@ pub struct Runtime {
     pub pending_switch: Option<(String, u64)>,
     // When the desktop may next be checked for a login AuthManager made but did not record.
     pub finish_after: u64,
-    pub process: fn() -> Result<DesktopProcess>,
+    pub process: fn(DesktopProcess) -> Result<DesktopProcess>,
     pub startup_finished: fn(&Path, u32, u64) -> Option<u64>,
     // The last such desktop already handled: restarted, or left running.
-    pub settled_pid: Option<u32>,
+    pub settled: DesktopProcess,
     pub last_watch: u64,
     pub restart_failed: bool,
     pub skip_quit_confirmation: fn(bool) -> Result<()>,
@@ -292,13 +292,13 @@ impl Default for Runtime {
             #[cfg(not(test))]
             process: desktop_process,
             #[cfg(test)]
-            process: || Ok(None),
+            process: |_| Ok(None),
             #[cfg(not(test))]
             startup_finished,
             // Tests treat every desktop as having finished starting when it launched.
             #[cfg(test)]
             startup_finished: |_, _, age| Some(crate::status::now().saturating_sub(age)),
-            settled_pid: None,
+            settled: None,
             last_watch: 0,
             restart_failed: false,
             #[cfg(not(test))]
@@ -483,17 +483,57 @@ pub fn open_desktop(app: &str, socket: &Path) -> std::process::Command {
         ));
     open
 }
-pub fn desktop_running() -> Result<bool> {
-    let output = std::process::Command::new("/bin/ps")
-        .args(["-axo", "comm="])
-        .output()
-        .map_err(|_| "无法检查桌面进程")?;
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .any(|s| desktop_host::DESKTOP == s.trim()))
+const PROCESS_CHECK_FAILED: &str = "无法检查桌面进程";
+fn is_desktop(path: &[u8]) -> bool {
+    path == desktop_host::DESKTOP.as_bytes()
 }
-// PID and age in seconds of the running desktop.
-pub type DesktopProcess = Option<(u32, u64)>;
+fn desktop_pids() -> Result<Vec<u32>> {
+    crate::platform::matching_pids(is_desktop).ok_or(PROCESS_CHECK_FAILED)
+}
+pub fn desktop_running() -> Result<bool> {
+    Ok(!desktop_pids()?.is_empty())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DesktopInstance {
+    pub pid: u32,
+    pub started: std::time::SystemTime,
+}
+pub type DesktopProcess = Option<DesktopInstance>;
+
+impl DesktopInstance {
+    fn read(pid: u32) -> DesktopProcess {
+        // SAFETY: proc_pidinfo fills the supplied BSD info struct. Only a
+        // complete record for this user and the official desktop is accepted.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of_val(&info) as i32;
+        let bytes = unsafe {
+            libc::proc_pidinfo(
+                pid as i32,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut info as *mut libc::proc_bsdinfo).cast(),
+                size,
+            )
+        };
+        if bytes != size
+            || info.pbi_pid != pid
+            || info.pbi_uid != unsafe { libc::geteuid() }
+            || !desktop_host::executable(pid, desktop_host::DESKTOP)
+        {
+            return None;
+        }
+        let started = std::time::UNIX_EPOCH
+            + Duration::from_secs(info.pbi_start_tvsec)
+            + Duration::from_micros(info.pbi_start_tvusec);
+        Some(Self { pid, started })
+    }
+
+    pub fn age(self) -> u64 {
+        self.started.elapsed().unwrap_or_default().as_secs()
+    }
+}
+
 // Seconds after its startup finished that a desktop counts as just started; one running longer
 // may be in use.
 pub const FRESH_DESKTOP_SECS: u64 = 60;
@@ -552,42 +592,27 @@ fn utc_day(secs: u64) -> Option<String> {
         tm.tm_mday
     ))
 }
-// Tests use a synthetic process list instead, so they never restart the person's desktop.
-#[cfg_attr(test, allow(dead_code))]
-pub fn desktop_process() -> Result<DesktopProcess> {
-    let output = std::process::Command::new("/bin/ps")
-        .args(["-axo", "pid=,etime=,comm="])
-        .output()
-        .map_err(|_| "无法检查桌面进程")?;
-    if !output.status.success() {
-        return Err("无法检查桌面进程");
+// A positive match only skips rediscovery. Every connection still verifies
+// the app-server and its peer. Never cache absence across watcher rounds.
+pub fn desktop_process(previous: DesktopProcess) -> Result<DesktopProcess> {
+    observe_desktop(previous, DesktopInstance::read, desktop_pids)
+}
+fn observe_desktop(
+    previous: DesktopProcess,
+    read: impl Fn(u32) -> DesktopProcess,
+    discover: impl FnOnce() -> Result<Vec<u32>>,
+) -> Result<DesktopProcess> {
+    if let Some(instance) = previous
+        && read(instance.pid) == Some(instance)
+    {
+        return Ok(previous);
     }
-    Ok(process_in(&String::from_utf8_lossy(&output.stdout)))
-}
-fn process_in(listing: &str) -> DesktopProcess {
-    listing.lines().find_map(|line| {
-        let mut fields = line.split_whitespace();
-        let pid = fields.next()?.parse().ok()?;
-        let age = elapsed(fields.next()?)?;
-        (fields.next()? == desktop_host::DESKTOP).then_some((pid, age))
-    })
-}
-// `ps` elapsed time: [[dd-]hh:]mm:ss.
-fn elapsed(text: &str) -> Option<u64> {
-    let (days, clock) = match text.split_once('-') {
-        Some((days, clock)) => (days.parse::<u64>().ok()?, clock),
-        None => (0, text),
-    };
-    let parts: Vec<u64> = clock
-        .split(':')
-        .map(|part| part.parse().ok())
-        .collect::<Option<_>>()?;
-    let (hours, minutes, seconds) = match parts[..] {
-        [minutes, seconds] => (0, minutes, seconds),
-        [hours, minutes, seconds] => (hours, minutes, seconds),
-        _ => return None,
-    };
-    Some(((days * 24 + hours) * 60 + minutes) * 60 + seconds)
+    match discover()?.as_slice() {
+        [] => Ok(None),
+        [pid] => read(*pid).map(Some).ok_or(PROCESS_CHECK_FAILED),
+        // Do not choose a process to restart when more than one matches.
+        _ => Err(PROCESS_CHECK_FAILED),
+    }
 }
 // Quits a running desktop the normal way (never forcibly), then starts it on the private socket.
 pub fn relaunch(root: &Path) -> Result<()> {
@@ -800,16 +825,36 @@ mod tests {
     }
 
     #[test]
-    fn only_the_official_desktop_process_is_reported() {
-        assert_eq!(
-            process_in("101 02-01:16:00 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT"),
-            Some((101, 2 * 86400 + 3600 + 960))
+    fn desktop_watch_reuses_only_the_same_verified_process() {
+        let now = std::time::SystemTime::now();
+        let old = DesktopInstance {
+            pid: 42,
+            started: now - Duration::from_secs(600),
+        };
+        let new = DesktopInstance {
+            pid: 42,
+            started: now,
+        };
+        assert!(is_desktop(
+            b"/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
+        ));
+        assert!(!is_desktop(b"/tmp/ChatGPT"));
+        assert!(old.age() >= 600);
+        let same = observe_desktop(
+            Some(old),
+            |pid| (pid == old.pid).then_some(old),
+            || panic!("stable process must not enumerate other PIDs"),
         );
-        assert_eq!(process_in("104 00:07 /tmp/ChatGPT"), None);
-        assert_eq!(elapsed("1:02:03"), Some(3723));
-        for bad in ["", "7", "a:01", "1-2", "1:2:3:4"] {
-            assert_eq!(elapsed(bad), None);
-        }
+        assert_eq!(same, Ok(Some(old)));
+        let recycled = observe_desktop(Some(old), |_| Some(new), || Ok(vec![42]));
+        assert_eq!(recycled, Ok(Some(new)));
+        let closed = observe_desktop(Some(old), |_| None, || Ok(vec![]));
+        assert_eq!(closed, Ok(None));
+        let reopened = observe_desktop(None, |_| Some(new), || Ok(vec![42]));
+        assert_eq!(reopened, Ok(Some(new)));
+        assert!(observe_desktop(None, |_| None, || Ok(vec![42])).is_err());
+        assert!(observe_desktop(None, |_| Some(new), || Ok(vec![42, 43])).is_err());
+        assert!(observe_desktop(None, |_| None, || Err(PROCESS_CHECK_FAILED)).is_err());
     }
     #[test]
     fn startup_finished_reads_the_line_from_this_processs_own_log() {
