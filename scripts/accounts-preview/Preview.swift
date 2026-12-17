@@ -1381,11 +1381,11 @@ extension NSWindow {
         return text().filter { normalize($0).contains(key) }.count
     }
 
-    static func click(_ window: NSWindow, _ point: NSPoint, settle wait: Double = 0.5) {
-        drag(window, from: point, to: point, settle: wait)
+    static func click(_ window: NSWindow, _ point: NSPoint, settle wait: Double = 0.5, throughApp: Bool = false) {
+        drag(window, from: point, to: point, settle: wait, throughApp: throughApp)
     }
 
-    static func drag(_ window: NSWindow, from start: NSPoint, to end: NSPoint, settle wait: Double = 0.25) {
+    static func drag(_ window: NSWindow, from start: NSPoint, to end: NSPoint, settle wait: Double = 0.25, throughApp: Bool = false) {
         func event(_ type: NSEvent.EventType, _ point: NSPoint) -> NSEvent {
             NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
@@ -1400,7 +1400,9 @@ extension NSWindow {
             NSApp.postEvent(event(.leftMouseDragged, end), atStart: false)
         }
         NSApp.postEvent(event(.leftMouseUp, end), atStart: false)
-        window.sendEvent(event(.leftMouseDown, start))
+        // Window dispatch skips application-local event monitors.
+        let down = event(.leftMouseDown, start)
+        if throughApp { NSApp.sendEvent(down) } else { window.sendEvent(down) }
         while let next = NSApp.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: Date(), inMode: .default, dequeue: true) {
             window.sendEvent(next)
             if next.type == .leftMouseUp { break }
@@ -4568,6 +4570,7 @@ extension NSWindow {
         main.recalculateKeyViewLoop()
         main.selectNextKeyView(nil)
         Driver.settle(0.3)
+        let advanceButton = main.firstResponder
         state.calls.removeAll()
         let space = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                      windowNumber: main.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ",
@@ -4578,7 +4581,13 @@ extension NSWindow {
         check.expect(calls.count == 1 && calls[0].contains("\"c-a\""), "再按 Tab 后空格只触发一次「提前换」")
         Driver.escape(main)
         check.expect(highlight.open == nil && !Driver.visible("提前换", wait: 0.25), "Esc 关闭接力详情并清除高亮")
-        main.makeFirstResponder(nil)
+        check.expect(main.firstResponder !== strip && main.firstResponder !== advanceButton, "Esc 释放提示条和提前换按钮的键盘焦点")
+        main.makeFirstResponder(strip)
+        Driver.settle(0.3)
+        check.expect(highlight.open == "c-a", "退出后可再次聚焦接力提示条")
+        let blank = NSPoint(x: strip.convert(strip.bounds, to: nil).midX, y: queueY - 2)
+        Driver.click(main, blank, throughApp: true)
+        check.expect(highlight.open == nil && main.firstResponder !== strip, "点击队列标题旁的空白处收起键盘打开的详情")
         state.calls.removeAll()
         highlight.previewOpen = true
         Driver.settle(0.2)
@@ -4591,22 +4600,27 @@ extension NSWindow {
         Driver.click(main, title.center, settle: 0.15)
         let clicked = highlight.open == "c-a"
         check.expect(clicked && check.lastCall("accounts.activate") == nil, "点击摘要立即查看详情，不换号")
-        main.makeFirstResponder(nil)
         highlight.previewOpen = false
         Driver.settle(0.4)
+        check.expect(highlight.open == nil && main.firstResponder !== strip, "点击摘要后移开自动收起，不留焦点框")
         highlight.previewOpen = true
-        Driver.settle(0.3)
+        Driver.settle(0.15)
         let waiting = highlight.open == nil
         check.expect(waiting, "鼠标刚进入时保留摘要，不提前高亮队列")
+        Driver.settle(0.27)
+        let revealed = highlight.open == "c-a"
+        check.expect(revealed, "持续悬停 300 毫秒后展示详情")
         check.expect(highlight.open == "c-a", "重新悬停能展开详情")
         highlight.previewOpen = false
         Driver.settle(0.1)
         highlight.previewOpen = true
         Driver.settle(0.15)
         check.expect(highlight.open == "c-a" && Driver.visible("提前换"), "快速移出再移入不会误收起")
+        Driver.click(main, title.center, settle: 0.1)
         highlight.previewOpen = false
         Driver.settle(0.4)
-        check.expect(highlight.open == nil && !Driver.visible("提前换", wait: 0.25), "移开后收起详情")
+        check.expect(highlight.open == nil && main.firstResponder !== strip && !Driver.visible("提前换", wait: 0.25),
+                     "点击详情背景后移开也能收起，不留焦点框")
         highlight.previewOpen = true
         check.expect(highlight.open == "c-a", "停留后才高亮原目标")
         publish("inuse") { $0["next_claude"] = "c-b2" }

@@ -911,11 +911,10 @@ private struct RelayNextStrip: View {
 
     @State private var hovering = RelayHighlight.shared.previewOpen
     @State private var hoverChange: Task<Void, Never>?
-    @State private var dismissed = false
     @FocusState private var focus: Part?
     private enum Part: Hashable { case strip, button }
 
-    private var open: Bool { (hovering || focus != nil) && !dismissed }
+    private var open: Bool { hovering || focus != nil }
     private var canAdvance: Bool {
         !service.accountBusy && directory.primaryAction(for: account) == .switchTo && !directory.switchDisabled(for: account)
     }
@@ -924,12 +923,6 @@ private struct RelayNextStrip: View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         ZStack {
             summary
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    hoverChange?.cancel()
-                    hovering = true
-                    dismissed = false
-                }
                 .modifier(StripFace(progress: open ? 1 : 0, detail: false, reduceMotion: reduceMotion))
                 .allowsHitTesting(!open)
                 .accessibilityHidden(open)
@@ -942,8 +935,18 @@ private struct RelayNextStrip: View {
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, minHeight: 62)
         .background(open ? Palette.card : Palette.wash, in: shape)
+        .background {
+            if open { RelayStripDismissal(dismiss: dismiss).allowsHitTesting(false) }
+        }
         .overlay(shape.strokeBorder(open ? Palette.brand : Palette.brandLine, lineWidth: open ? 1.2 : 1).allowsHitTesting(false))
         .contentShape(shape)
+        // A click on either face can give the strip keyboard focus. Keep it a
+        // pointer preview so leaving still collapses it, even over blank space.
+        .onTapGesture {
+            hoverChange?.cancel()
+            hovering = true
+            focus = nil
+        }
         .onHover(perform: hover)
         .onChange(of: highlight.previewOpen) { _, inside in hover(inside) }
         // The strip also reveals information. Tab must reach it with Keyboard Navigation off.
@@ -951,18 +954,13 @@ private struct RelayNextStrip: View {
         .focused($focus, equals: .strip)
         .onKeyPress(.escape) {
             guard open else { return .ignored }
-            if focus == .button { focus = .strip }
-            cancelHover()
-            dismissed = true
+            dismiss()
             return .handled
-        }
-        .onChange(of: focus) { old, now in
-            if old == nil || now == nil { dismissed = false }
         }
         .onChange(of: open, initial: true) { _, now in mark(now) }
         .onChange(of: account.id) { mark(open) }
         .onDisappear {
-            cancelHover()
+            dismiss()
             mark(false)
         }
         .animation(reduceMotion ? Motion.fade : .easeInOut(duration: open ? 0.235 : 0.218), value: open)
@@ -983,16 +981,16 @@ private struct RelayNextStrip: View {
             return
         }
         hoverChange = Task {
-            try? await Task.sleep(for: .milliseconds(inside ? 450 : 150))
+            try? await Task.sleep(for: .milliseconds(inside ? 300 : 150))
             guard !Task.isCancelled else { return }
             hovering = inside
-            if inside { dismissed = false }
         }
     }
 
-    private func cancelHover() {
+    private func dismiss() {
         hoverChange?.cancel()
         hovering = false
+        focus = nil
     }
 
     private var position: some View {
@@ -1153,6 +1151,39 @@ private struct RelayNextStrip: View {
         default: break
         }
         return ("待换回", "等待换回")
+    }
+}
+
+// Clicking a non-focusable part of a macOS window does not move keyboard focus.
+// Watch only while expanded and leave the outside click to its original target.
+private struct RelayStripDismissal: NSViewRepresentable {
+    let dismiss: () -> Void
+
+    final class Area: NSView {
+        var monitor: Any?
+        var dismiss: (() -> Void)?
+    }
+
+    func makeNSView(context: Context) -> Area {
+        let area = Area()
+        area.monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak area] event in
+            guard let area, let window = area.window, event.window === window else { return event }
+            if event.type == .keyDown {
+                // A pointer preview has no first responder to receive onKeyPress.
+                guard event.keyCode == 53 else { return event }
+                area.dismiss?()
+                return nil
+            }
+            if !area.bounds.contains(area.convert(event.locationInWindow, from: nil)) { area.dismiss?() }
+            return event
+        }
+        return area
+    }
+
+    func updateNSView(_ area: Area, context: Context) { area.dismiss = dismiss }
+
+    static func dismantleNSView(_ area: Area, coordinator: ()) {
+        if let monitor = area.monitor { NSEvent.removeMonitor(monitor) }
     }
 }
 
