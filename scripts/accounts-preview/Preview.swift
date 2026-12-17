@@ -4464,9 +4464,16 @@ extension NSWindow {
         sweep.change(to: 0.25, at: 12.1)
         check.expect(sweep.position(at: 12.1) == changing, "变速过程中再次调整，位置也不跳变")
         sweep.change(to: 0, at: 12.2)
-        check.expect(sweep.position(at: 12.2) == sweep.position(at: 80), "空闲时光点保持原位")
+        check.expect(sweep.position(at: 12.2) == sweep.position(at: 80), "空闲时保留位置，恢复后从原处继续")
 
         let window = main as! KeyWindow
+        func activeLaps() -> [Double] {
+            window.contentView!.subviewsDeep.flatMap { view in
+                (view.layer?.sublayers ?? []).compactMap { layer in
+                    (layer.animation(forKey: "lap") as? CAKeyframeAnimation)?.duration
+                }
+            }
+        }
         defer { window.simulatedVisibility = nil; PreviewUsageBackend.observePace(false) }
         window.simulatedVisibility = true
         PreviewUsageBackend.observePace(true)
@@ -4479,6 +4486,13 @@ extension NSWindow {
         check.expect(PreviewUsageBackend.paceRequests.isEmpty, "窗口完全被遮住时不读取最近用量")
         window.simulatedVisibility = true
         check.expect(PreviewUsageBackend.paceRequests.last == "claude", "窗口重新可见后读取 Claude 自己的用量")
+        let tokens = Int(ProcessInfo.processInfo.environment["RELAY_TOKENS"] ?? "12000") ?? 0
+        let expected: Double = tokens < 5000 ? 8 : (tokens > 24000 ? 2 : 4)
+        check.expect(activeLaps() == (tokens > 0 ? [expected] : []), "光头按对应周期交给系统播放，空闲时没有动画")
+        window.simulatedVisibility = false
+        Driver.settle(0.25)
+        check.expect(activeLaps().isEmpty, "窗口被遮住后移除动画")
+        window.simulatedVisibility = true
         select(.codex)
         check.expect(PreviewUsageBackend.paceRequests.last == "codex", "切到 Codex 后读取 Codex 自己的用量")
         Fixture.load("antigravity", into: state)
@@ -5087,9 +5101,12 @@ struct PreviewUsageBackend: UsageBackend {
     static var paceRequests: [String] { lock.withLock { observedPace ?? [] } }
 
     func relayPace(provider: String) async -> RelayPaceReply? {
-        Self.lock.withLock { Self.observedPace?.append(provider) }
+        let observing = Self.lock.withLock {
+            Self.observedPace?.append(provider)
+            return Self.observedPace != nil
+        }
         // Synthetic activity, independent of the real usage store.
-        let tokens = Int(ProcessInfo.processInfo.environment["RELAY_TOKENS"] ?? "0") ?? 0
+        let tokens = Int(ProcessInfo.processInfo.environment["RELAY_TOKENS"] ?? "") ?? (observing ? 12000 : 0)
         return RelayPaceReply(pending: false, sample: .init(tokens: tokens, activeUntil: Date().timeIntervalSince1970 + 60,
                                                           bands: .init(low: 5_000, high: 24_000)))
     }

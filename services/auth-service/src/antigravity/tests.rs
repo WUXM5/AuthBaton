@@ -762,6 +762,71 @@ fn relay_leave_counts_only_running_trajectories() {
 }
 
 #[test]
+fn warmup_placement_rechecks_order_logins_fixed_spans_and_habits_within_one_second() {
+    let mut state = State::default();
+    for id in ["a", "b", "c"] {
+        let mut a = Account {
+            id: id.into(),
+            ..Default::default()
+        };
+        a.warmup.mode = WarmMode::Auto;
+        state.accounts.push(a);
+    }
+    let mut live = Live::default();
+    let now = NOW;
+    let queue = || vec!["b".into(), "a".into()];
+    refresh_board(&state, &mut live, habits(), vec!["a".into()], now);
+    let fixed = live.board["a"].spans[1].clone();
+    assert!(fixed.queued && !live.board["b"].spans[1].queued);
+    refresh_board(&state, &mut live, habits(), queue(), now);
+    assert_eq!(live.board["b"].spans[1].rank, 0);
+    assert_eq!(live.board["a"].spans[1].rank, 1);
+    state.accounts[0].warmup.fixed = Some(fixed.clone());
+    state.accounts[2].needs_login = true;
+    refresh_board(&state, &mut live, habits(), queue(), now);
+    assert_eq!(live.board["a"].spans[1], fixed);
+    assert!(!live.board.contains_key("c"));
+    assert_eq!(live.board["b"].spans[1].count, 2);
+    let before = live.board["b"].spans[1].start;
+    let mut later = habits();
+    later.weekday.start += 60;
+    later.weekend.start += 60;
+    refresh_board(&state, &mut live, later, queue(), now);
+    assert_eq!(live.board["b"].spans[1].start, before + 3600);
+    assert_eq!(live.board["a"].spans[1], fixed);
+    state.accounts[0].warmup.mode = WarmMode::Off;
+    refresh_board(&state, &mut live, later, queue(), now);
+    assert_eq!(live.board.len(), 1);
+    assert_eq!(live.board["b"].spans[1].count, 1);
+}
+
+#[test]
+fn a_cached_schedule_does_not_delay_a_new_quota_rejection() {
+    let mut lab = Lab::new();
+    let (nova, orbit) = lab.two_accounts();
+    lab.rule(&nova, true, Order::SwitchFirst, 5);
+    lab.rule(&orbit, true, Order::SwitchFirst, 5);
+    lab.relay(true);
+    lab.settle(NOW);
+    let shared = lab.runtime.shared.as_ref().unwrap();
+    for a in &mut shared.state.lock().unwrap().accounts {
+        a.warmup.mode = WarmMode::Auto;
+    }
+    assert!(plan(shared, NOW, habits).is_none());
+    assert!(plan(shared, NOW, habits).is_none());
+    let low = quota(0.03, Some("2026-12-07T16:00:00Z"), 0.5, json!([]));
+    shared
+        .live
+        .lock()
+        .unwrap()
+        .quota
+        .get_mut(&nova)
+        .unwrap()
+        .summary = summary::parse(&low).unwrap();
+    assert!(matches!(plan(shared, NOW, habits), Some(Job::Switch { to, .. }) if to == orbit));
+}
+
+#[test]
 fn the_relay_switches_away_when_gemini_reaches_its_line() {
     let mut lab = Lab::new();
     let (nova, orbit) = lab.two_accounts();

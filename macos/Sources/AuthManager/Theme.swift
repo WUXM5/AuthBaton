@@ -12,8 +12,7 @@ enum Palette {
     static let wash = dynamic(0xE8F2FA, 0x1B3245)
     static let brandLine = dynamic(0xACCEE1, 0x345673)
     enum RelaySwitch {
-        static let trail = dynamic(0x19799D, 0x75D8FF)
-        static let tip = dynamic(0x138DB7, 0xB3EFFF)
+        static let light = dynamic(0x00ABD9, 0x3BDAFF)
         static let offEdge = dynamic(0xE2BC84, 0x775B37)
         static let reminder = dynamic(0xB76D14, 0xF1B966)
         static let on = dynamic(0x267799, 0x27698E)

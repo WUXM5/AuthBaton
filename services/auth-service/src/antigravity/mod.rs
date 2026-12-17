@@ -26,7 +26,7 @@ pub mod system;
 mod tests;
 
 use crate::automation::{Action, Order};
-use crate::habit::{self, Auto, Habits, Snap, Span};
+use crate::habit::{self, Auto, Habits, Span};
 use crate::platform::{self, Platform, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -186,6 +186,7 @@ struct Live {
     due: HashMap<String, u64>,
     operation: Option<Operation>,
     board: HashMap<String, Auto>,
+    board_inputs: Option<BoardInputs>,
     relay_after: u64,
     claim_after: u64,
     /// Cards an automatic rule already tried this run.
@@ -898,8 +899,17 @@ fn plan(shared: &Shared, now: u64, habits: impl FnOnce() -> Habits) -> Option<Jo
             });
         }
     }
-    if state.relay.enabled && !look.agy && now >= live.relay_after {
-        if let Some(job) = relay_job(&state, live, &look, now) {
+    let relay_due = state.relay.enabled && !look.agy && now >= live.relay_after;
+    let autos = automatic_accounts(&state).next().is_some();
+    let queue = if state.relay.enabled
+        && (autos || (relay_due && matches!(look.signed, Signed::Known(_))))
+    {
+        queue_ids(&state, live, now)
+    } else {
+        vec![]
+    };
+    if relay_due {
+        if let Some(job) = relay_job(&state, live, &look, &queue, now) {
             return Some(job);
         }
         // 可用重置卡: only the person spends its cards.
@@ -919,20 +929,12 @@ fn plan(shared: &Shared, now: u64, habits: impl FnOnce() -> Habits) -> Option<Jo
             }
         }
     }
-    let autos = state
-        .accounts
-        .iter()
-        .any(|a| a.warmup.mode == WarmMode::Auto);
-    live.board = if autos {
-        let queue = if state.relay.enabled {
-            queue_ids(&state, live, now)
-        } else {
-            vec![]
-        };
-        board(&state, &habits(), &queue, now)
+    if autos {
+        refresh_board(&state, live, habits(), queue, now);
     } else {
-        HashMap::new()
-    };
+        live.board.clear();
+        live.board_inputs = None;
+    }
     let mut wanted = vec![];
     for account in state.accounts.iter().filter(|a| !a.needs_login) {
         let Some(quota) = live.quota.get(&account.id) else {
@@ -1040,7 +1042,7 @@ fn candidates<'a>(state: &'a State, live: &'a Live, queue: &[String]) -> Vec<rel
         .collect()
 }
 
-fn relay_job(state: &State, live: &Live, look: &Look, now: u64) -> Option<Job> {
+fn relay_job(state: &State, live: &Live, look: &Look, queue: &[String], now: u64) -> Option<Job> {
     let Signed::Known(id) = &look.signed else {
         return None;
     };
@@ -1050,12 +1052,11 @@ fn relay_job(state: &State, live: &Live, look: &Look, now: u64) -> Option<Job> {
     }
     let quota = fresh(live, id, now)?;
     let action = {
-        let queue = queue_ids(state, live, now);
         let current = state.account(id).ok()?;
         relay::act(
             current,
             &quota.summary,
-            &candidates(state, live, &queue),
+            &candidates(state, live, queue),
             now,
         )
     };
@@ -1129,74 +1130,54 @@ fn warm_step(
     ))
 }
 
-/// Automatic warm-up's spans: the relay queue's order, then the other automatic accounts, each
-/// day laid out from the person's working hours (`crate::habit`).
-fn board(state: &State, habits: &Habits, queue: &[String], now: u64) -> HashMap<String, Auto> {
-    let autos: Vec<&Account> = state
+/// The service often ticks dozens of times at the same second. Only memoize placement:
+/// quota, eligibility to send, and retry deadlines are checked on every pass.
+struct BoardInputs {
+    at: u64,
+    habits: Habits,
+    queue: Vec<String>,
+    accounts: Vec<(String, Option<Span>)>,
+}
+
+fn automatic_accounts(state: &State) -> impl Iterator<Item = &Account> {
+    state
         .accounts
         .iter()
         .filter(|a| a.warmup.mode == WarmMode::Auto && !a.needs_login)
-        .collect();
-    let mut order: Vec<String> = queue
-        .iter()
-        .filter(|id| autos.iter().any(|a| a.id == **id))
-        .cloned()
-        .collect();
-    let rest: Vec<String> = autos
-        .iter()
-        .filter(|a| !order.contains(&a.id))
-        .map(|a| a.id.clone())
-        .collect();
-    order.extend(rest);
-    let today = habit::day_of(now).0;
-    let count = order.len();
-    let mut board = HashMap::new();
-    for (rank, id) in order.iter().enumerate() {
-        let fixed = autos
-            .iter()
-            .find(|a| a.id == *id)
-            .and_then(|a| a.warmup.fixed.clone());
-        let spans: Vec<Span> = (today - 1..=today + 1)
-            .map(|day| {
-                if let Some(fixed) = fixed.clone().filter(|f| f.day == day) {
-                    return fixed;
-                }
-                let habit = habits.of(day);
-                let layout = habit::layout(habit, count);
-                let next = habit::layout(habits.of(day + 1), count);
-                let start = layout.starts[rank];
-                Span {
-                    day,
-                    start: habit::at(day, start),
-                    stop: habit::stop(day, habit, start, next.starts[rank]),
-                    rank,
-                    count,
-                    step: if rank == 0 {
-                        0
-                    } else {
-                        start - layout.starts[rank - 1]
-                    },
-                    snap: if rank == 0 { layout.snap } else { Snap::None },
-                    alone: false,
-                    queued: queue.contains(id),
-                }
-            })
-            .collect();
-        let explain = spans
-            .iter()
-            .find(|s| s.stop >= now)
-            .map(|s| habit::explain(s, habits.of(s.day), now))
-            .unwrap_or_default();
-        board.insert(
-            id.clone(),
-            Auto {
-                spans,
-                skipped: false,
-                explain,
-            },
-        );
+}
+
+fn refresh_board(state: &State, live: &mut Live, habits: Habits, queue: Vec<String>, now: u64) {
+    if live.board_inputs.as_ref().is_some_and(|last| {
+        last.at == now
+            && last.habits == habits
+            && last.queue == queue
+            && last
+                .accounts
+                .iter()
+                .map(|(id, fixed)| (id, fixed))
+                .eq(automatic_accounts(state).map(|a| (&a.id, &a.warmup.fixed)))
+    }) {
+        return;
     }
-    board
+    // Queued accounts first in relay order. Stable sorting leaves the rest in their own order.
+    let mut order: Vec<_> = automatic_accounts(state)
+        .map(|a| (a, queue.iter().position(|id| id == &a.id)))
+        .collect();
+    order.sort_by_key(|(_, rank)| rank.unwrap_or(usize::MAX));
+    let schedule = habit::Schedule::new(&habits, now, order.len());
+    live.board.clear();
+    for (rank, (a, queued)) in order.into_iter().enumerate() {
+        let auto = schedule.place(rank, a.warmup.fixed.as_ref(), queued.is_some(), false);
+        live.board.insert(a.id.clone(), auto);
+    }
+    live.board_inputs = Some(BoardInputs {
+        at: now,
+        habits,
+        queue,
+        accounts: automatic_accounts(state)
+            .map(|a| (a.id.clone(), a.warmup.fixed.clone()))
+            .collect(),
+    });
 }
 
 fn warm_view(account: &Account, quota: Option<&Quota>, auto: Option<&Auto>, now: u64) -> Value {
@@ -1422,6 +1403,7 @@ fn delete(shared: &Shared, id: &str) -> Result<()> {
     live.due.remove(id);
     live.dirty.remove(id);
     live.board.remove(id);
+    live.board_inputs = None;
     Ok(())
 }
 

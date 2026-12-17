@@ -258,7 +258,7 @@ fn accounts_are_skipped_for_an_unstarted_week_the_line_login_idleness_and_a_quie
     assert!(!board["spare"].shown(t).unwrap().queued);
     // Three whole days without any use pause every account until the next use.
     m.db.activity.since = t - 10 * 86400;
-    m.db.activity.slots.clear();
+    m.db.activity.clear_slots();
     let paused = m.warmup_board(t);
     assert!(paused["a"].skipped && paused["spare"].skipped && paused["a"].spans.is_empty());
     assert_eq!(
@@ -391,7 +391,7 @@ fn an_automatic_plan_sends_within_its_span_and_its_own_window_is_not_use() {
     read(&mut m, "a", (1.0, Some(opened)), 10.0, now());
     m.warmup_observe("a");
     assert_eq!(m.warmup.seen["a"].resets_at, Some(opened));
-    assert!(m.db.activity.slots.is_empty() && m.db.activity.used.is_empty());
+    assert!(m.db.activity.slots().is_empty() && m.db.activity.used.is_empty());
     // The card: automatic, where the day started, the sentence, and the next one as the window
     // resets.
     let view = m.snapshot()["accounts"][0]["warmup"].clone();
@@ -510,7 +510,7 @@ fn use_is_recorded_from_readings_reports_and_switches_at_the_five_hour_line() {
     };
     m.mod_report(report());
     let slot = now() / habit::SLOT;
-    assert!(m.db.activity.slots.get(&slot).is_some_and(|s| s[1] >= 1));
+    assert!(m.db.activity.slots().get(&slot).is_some_and(|s| s[1] >= 1));
     assert!(m.db.activity.used["a"] + 5 >= now());
     assert!(m.warmup.dirty.get().is_some());
     // Saved within 10 minutes however quiet the rest is.
@@ -528,7 +528,7 @@ fn use_is_recorded_from_readings_reports_and_switches_at_the_five_hour_line() {
             .is_some_and(|s| !s.is_empty())
     );
     // The relay switching a off at its five-hour line counts as use; at the week's line it does not.
-    m.db.activity.slots.clear();
+    m.db.activity.clear_slots();
     m.client_running = |_| false;
     m.configure_strategy(
         Config {
@@ -549,11 +549,11 @@ fn use_is_recorded_from_readings_reports_and_switches_at_the_five_hour_line() {
     m.automation.next_check = 0;
     m.automation_tick();
     assert!(m.db.accounts.iter().find(|a| a.id == "b").unwrap().native);
-    let exhausted: u32 = m.db.activity.slots.values().map(|s| s[3]).sum();
+    let exhausted: u32 = m.db.activity.slots().values().map(|s| s[3]).sum();
     assert_eq!(exhausted, 2);
-    m.db.activity.slots.clear();
+    m.db.activity.clear_slots();
     m.warmup_exhausted("b", 5.0);
-    assert!(m.db.activity.slots.is_empty());
+    assert!(m.db.activity.slots().is_empty());
 }
 
 #[test]
@@ -590,7 +590,7 @@ fn only_accounts_in_use_on_this_mac_teach_the_habit() {
         }
     }
     // Only a's and c's count: one open each where the window started, 5 points each in between.
-    let slots = &m.db.activity.slots;
+    let slots = m.db.activity.slots();
     assert_eq!(slots.len(), 2);
     assert_eq!(slots[&((t - 1700) / habit::SLOT)], [0, 0, 2, 0]);
     assert_eq!(slots[&((t - 150) / habit::SLOT)], [10, 0, 0, 0]);

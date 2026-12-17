@@ -1757,9 +1757,8 @@ impl Accounts {
         self.tick_claude_desktop_relay();
         let time = now();
         // Automatic warm-up follows the person's working hours, learned from Claude use here.
-        self.antigravity.tick(time, || {
-            crate::habit::learn(&self.db.activity, crate::habit::day_of(time).0)
-        });
+        self.antigravity
+            .tick(time, || self.db.activity.habits(time));
         self.tick_chrome_sync();
         self.tick_usage(time);
         self.network.tick();

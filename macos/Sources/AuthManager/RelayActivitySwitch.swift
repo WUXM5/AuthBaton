@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 struct RelayPaceReply: Decodable, Sendable {
@@ -31,7 +32,7 @@ struct RelayPace: Decodable, Sendable {
 // Integrate a short change in velocity from the current position. A rate change
 // does not restart the lap, even when it interrupts a previous change.
 struct RelaySweep {
-    private static let ramp = 0.48
+    fileprivate static let ramp = 0.48
     private var start = 0.0
     private var origin = 0.18
     private var initial = 0.0
@@ -81,14 +82,12 @@ struct RelayActivitySwitch: View {
         .padding(.leading, 9).padding(.trailing, 6).frame(height: 26)
         .background(Palette.card, in: Capsule(style: .circular))
         .overlay {
-            Canvas { context, size in
-                let edge = enabled ? Palette.brandLine : (interactive ? Palette.RelaySwitch.offEdge : Palette.ring)
-                let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5)
-                context.stroke(Path(roundedRect: rect, cornerRadius: rect.height / 2), with: .color(edge), lineWidth: 1)
-            }
-            .allowsHitTesting(false)
-            if enabled {
-                RelayLight(sweep: sweep, running: watching != nil && sweep.rate > 0)
+            let edge = enabled ? Palette.brandLine : (interactive ? Palette.RelaySwitch.offEdge : Palette.ring)
+            Capsule(style: .circular).strokeBorder(edge, lineWidth: 1).allowsHitTesting(false)
+            // Idle keeps the blue switch. Remove the light instead of freezing a stray line.
+            if watching != nil && sweep.rate > 0 {
+                RelayLight(sweep: sweep)
+                    .padding(-RelayLight.margin)
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
@@ -137,30 +136,126 @@ struct RelayActivitySwitch: View {
     }
 }
 
-private struct RelayLight: View {
+// Two system animations on a static path. The compositor repeats one trail dot with a
+// small delay. No SwiftUI display link, per-frame path trimming or offscreen blur.
+private struct RelayLight: NSViewRepresentable {
+    static let margin: CGFloat = 7
     let sweep: RelaySweep
-    let running: Bool
 
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !running)) { _ in
-            let head = sweep.position(at: ProcessInfo.processInfo.systemUptime)
-            Canvas { context, size in
-                let path = Capsule(style: .circular).path(in: CGRect(origin: .zero, size: size).insetBy(dx: 0.65, dy: 0.65))
-                // Keep a single continuous trail as the light crosses the path's seam.
-                func trace(_ length: Double, width: CGFloat, color: Color) {
-                    let style = StrokeStyle(lineWidth: width, lineCap: .round)
-                    if head < length {
-                        context.stroke(path.trimmedPath(from: 1 + head - length, to: 1), with: .color(color), style: style)
-                    }
-                    context.stroke(path.trimmedPath(from: max(0, head - length), to: head), with: .color(color), style: style)
+    func makeNSView(context: Context) -> LightView { LightView(frame: .zero) }
+    func updateNSView(_ view: LightView, context: Context) { view.set(sweep) }
+
+    final class LightView: NSView {
+        private let trail = CAReplicatorLayer()
+        private let dot = CALayer()
+        private let beacon = CALayer()
+        private var sweep = RelaySweep()
+        private var lastSize = CGSize.zero
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layer?.masksToBounds = false
+            trail.instanceCount = 45
+            trail.instanceAlphaOffset = -1 / Float(trail.instanceCount)
+            dot.bounds = CGRect(x: 0, y: 0, width: 1.9, height: 1.9)
+            dot.cornerRadius = 0.95
+            trail.addSublayer(dot)
+            layer?.addSublayer(trail)
+            beacon.bounds = CGRect(x: 0, y: 0, width: 15, height: 15)
+            layer?.addSublayer(beacon)
+            effectiveAppearance.performAsCurrentDrawingAppearance { updateColors() }
+        }
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            effectiveAppearance.performAsCurrentDrawingAppearance { updateColors() }
+        }
+
+        private func updateColors() {
+            let tint = NSColor(Palette.RelaySwitch.light)
+            dot.backgroundColor = tint.cgColor
+            // A small, pre-drawn halo. A white core and a saturated rim stay distinct on white.
+            let colors = [NSColor.white.cgColor, NSColor.white.cgColor, tint.cgColor,
+                          tint.withAlphaComponent(0.85).cgColor, tint.withAlphaComponent(0.25).cgColor,
+                          tint.withAlphaComponent(0).cgColor]
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let gradient = CGGradient(colorsSpace: space, colors: colors as CFArray,
+                                           locations: [0, 0.11, 0.18, 0.23, 0.38, 1]),
+                  let image = CGContext(data: nil, width: 60, height: 60, bitsPerComponent: 8, bytesPerRow: 0,
+                                       space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            let center = CGPoint(x: 30, y: 30)
+            image.drawRadialGradient(gradient, startCenter: center, startRadius: 0, endCenter: center, endRadius: 30, options: [])
+            beacon.contents = image.makeImage()
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func set(_ value: RelaySweep) {
+            guard value.rate != sweep.rate else { return }
+            sweep = value
+            run()
+        }
+
+        override func layout() {
+            super.layout()
+            if lastSize != bounds.size { run() }
+        }
+
+        private func run() {
+            let rect = bounds.insetBy(dx: Self.inset, dy: Self.inset)
+            guard rect.width >= rect.height, rect.height > 0, sweep.rate > 0 else { return }
+            lastSize = bounds.size
+            let period = 1 / sweep.rate
+            let now = ProcessInfo.processInfo.systemUptime
+            let clock = CACurrentMediaTime()
+            let tail = 0.22 * period
+            let point = track(in: rect)
+            // A slow lap moves only ~26 points per second. Avoid asking a high-refresh
+            // display to composite this small highlight on every refresh.
+            let fps: Float = period >= 8 ? 15 : 30
+            func motion(from offset: Double, duration: Double, steps: Int) -> CAKeyframeAnimation {
+                let animation = CAKeyframeAnimation(keyPath: "position")
+                animation.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: fps, preferred: fps)
+                animation.values = (0...steps).map { step in
+                    let t = offset + duration * Double(step) / Double(steps)
+                    // Fill the replicas behind the head even on the very first frame.
+                    let phase = t < 0 ? sweep.position(at: now) + 1 + t / period : sweep.position(at: now + t)
+                    return NSValue(point: point(phase.truncatingRemainder(dividingBy: 1)))
                 }
-                trace(0.12, width: 3, color: Palette.RelaySwitch.trail.opacity(0.09))
-                for i in 1...16 {
-                    trace(Double(17 - i) * 0.0155, width: 1.05 + Double(i) * 0.033,
-                          color: Palette.RelaySwitch.trail.opacity(0.05 + Double(i) * 0.009))
-                }
-                trace(0.02, width: 1.45, color: Palette.RelaySwitch.tip.opacity(0.75))
-                trace(0.002, width: 2.3, color: Palette.RelaySwitch.tip)
+                animation.duration = duration
+                animation.beginTime = clock + offset
+                return animation
+            }
+            let ramp = motion(from: -tail, duration: tail + RelaySweep.ramp, steps: 64)
+            let lap = motion(from: RelaySweep.ramp, duration: period, steps: 128)
+            lap.repeatCount = .infinity
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            trail.frame = bounds
+            trail.instanceDelay = tail / Double(trail.instanceCount)
+            for light in [dot, beacon] {
+                light.add(ramp, forKey: "ramp")
+                light.add(lap, forKey: "lap")
+            }
+            CATransaction.commit()
+        }
+
+        private static let inset = RelayLight.margin + 0.65
+
+        // Distance along the capsule's two straights and two semicircles, clockwise in AppKit.
+        private func track(in rect: CGRect) -> (Double) -> CGPoint {
+            let r = rect.height / 2
+            let line = rect.width - rect.height
+            let half = line + .pi * r
+            return { phase in
+                let upper = phase < 0.5
+                let d = phase * 2 * half - (upper ? 0 : half)
+                let angle = max(0, d - line) / r
+                let x = min(d, line) - line / 2 + r * sin(angle)
+                let y = r * cos(angle)
+                return CGPoint(x: rect.midX + (upper ? x : -x), y: rect.midY + (upper ? y : -y))
             }
         }
     }

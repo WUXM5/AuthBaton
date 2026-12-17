@@ -1,5 +1,5 @@
 use super::*;
-use crate::habit::{self, Auto, Snap, Span};
+use crate::habit::{self, Auto, Schedule, Span};
 use crate::warmup::{Plan, Step};
 
 /// The hour the app offers first. A plan made to show a warm-up by hand starts off with it, and a
@@ -556,8 +556,7 @@ impl Accounts {
         if autos.is_empty() {
             return board;
         }
-        let today = habit::day_of(time).0;
-        let habits = habit::learn(&self.db.activity, today);
+        let habits = self.db.activity.habits(time);
         let idle = self.db.activity.idle_days(time);
         let queue = if self.db.automation.config.enabled.claude {
             self.relay_order("claude")
@@ -602,55 +601,24 @@ impl Accounts {
                 .unwrap_or(u64::MAX)
         });
         order.extend(rest);
-        let place = |id: &str, rank: usize, count: usize, alone: bool| {
+        let place = |schedule: &Schedule<'_>, id: &str, rank: usize, alone: bool| {
             let fixed = self
                 .db
                 .accounts
                 .iter()
                 .find(|a| a.id == id)
                 .and_then(|a| a.warmup.as_ref()?.fixed.as_ref());
-            let spans: Vec<Span> = (today - 1..=today + 1)
-                .map(|day| {
-                    if let Some(fixed) = fixed.filter(|f| f.day == day) {
-                        return fixed.clone();
-                    }
-                    let habit = habits.of(day);
-                    let layout = habit::layout(habit, count);
-                    let next = habit::layout(habits.of(day + 1), count);
-                    let start = layout.starts[rank];
-                    Span {
-                        day,
-                        start: habit::at(day, start),
-                        stop: habit::stop(day, habit, start, next.starts[rank]),
-                        rank,
-                        count,
-                        step: if rank == 0 {
-                            0
-                        } else {
-                            start - layout.starts[rank - 1]
-                        },
-                        snap: if rank == 0 { layout.snap } else { Snap::None },
-                        alone,
-                        queued: queue.iter().any(|q| q == id),
-                    }
-                })
-                .collect();
-            let explain = spans
-                .iter()
-                .find(|s| s.stop >= time)
-                .map(|s| habit::explain(s, habits.of(s.day), time))
-                .unwrap_or_default();
-            Auto {
-                spans,
-                skipped: false,
-                explain,
-            }
+            schedule.place(rank, fixed, queue.iter().any(|q| q == id), alone)
         };
+        let schedule = Schedule::new(&habits, time, order.len());
         for (rank, id) in order.iter().enumerate() {
-            board.insert(id.clone(), place(id, rank, order.len(), false));
+            board.insert(id.clone(), place(&schedule, id, rank, false));
         }
         if let Some(id) = alone {
-            board.insert(id.clone(), place(&id, 0, 1, true));
+            board.insert(
+                id.clone(),
+                place(&Schedule::new(&habits, time, 1), &id, 0, true),
+            );
         }
         board
     }

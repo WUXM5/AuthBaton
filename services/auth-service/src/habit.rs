@@ -5,6 +5,7 @@
 //! worked out in the local time zone when read, the day running from 04:00. AuthBaton's own
 //! warm-ups never count as use: with only warm-ups and no person, every slot stays empty.
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 /// Slot length. Claude counts a five-hour window from its first request rounded down to it.
@@ -35,7 +36,10 @@ pub struct Activity {
     /// Slots (unix time / `SLOT`) with any use: points the five-hour quota fell, companion-mod
     /// reports, windows the person opened, and relay switches at the five-hour line (2 each).
     #[serde(default)]
-    pub slots: BTreeMap<u64, [u32; 4]>,
+    slots: BTreeMap<u64, [u32; 4]>,
+    /// Claude and Antigravity share one estimate. Only completed local days feed it.
+    #[serde(skip)]
+    learned: Cell<Option<Learned>>,
     /// Each account's last real use.
     #[serde(default)]
     pub used: BTreeMap<String, u64>,
@@ -47,7 +51,15 @@ pub struct Activity {
     pub offset: Option<i64>,
     /// When that offset last moved by two hours or more: older days count less.
     #[serde(default)]
-    pub moved: Option<u64>,
+    moved: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+struct Learned {
+    day: i64,
+    offset: i64,
+    since: u64,
+    habits: Habits,
 }
 /// One successful reading of an account's five-hour window.
 #[derive(Clone, Copy, Debug)]
@@ -64,12 +76,54 @@ impl Seen {
     }
 }
 impl Activity {
+    pub fn habits(&self, time: u64) -> Habits {
+        let offset = offset(time);
+        let day = local_day(time, offset).0;
+        if let Some(entry) = self.learned.get()
+            && entry.day == day
+            && entry.offset == offset
+            && entry.since == self.since
+        {
+            return entry.habits;
+        }
+        let habits = learn(self, day);
+        self.learned.set(Some(Learned {
+            day,
+            offset,
+            since: self.since,
+            habits,
+        }));
+        habits
+    }
+
     fn add(&mut self, time: u64, kind: usize, amount: u32) {
-        let slot = self.slots.entry(time / SLOT).or_default();
+        let index = time / SLOT;
+        let slot = self.slots.entry(index).or_default();
+        let previous = slot[kind];
         slot[kind] = slot[kind].saturating_add(amount);
         if kind == TURNS {
             slot[kind] = slot[kind].min(TURNS_MAX);
         }
+        // A late window reading can belong to yesterday, even just after the 04:00 cut.
+        // Use the same slot timestamp as days(), including in fractional-hour time zones.
+        if slot[kind] != previous
+            && self
+                .learned
+                .get()
+                .is_some_and(|h| day_of(index * SLOT).0 < h.day)
+        {
+            self.learned.set(None);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn slots(&self) -> &BTreeMap<u64, [u32; 4]> {
+        &self.slots
+    }
+    #[cfg(test)]
+    pub fn clear_slots(&mut self) {
+        self.slots.clear();
+        self.learned.set(None);
     }
     fn used_by(&mut self, id: &str, time: u64) {
         let last = self.used.entry(id.into()).or_default();
@@ -135,7 +189,15 @@ impl Activity {
     /// Drops what is too old to matter and accounts no longer here; true when anything went.
     pub fn prune(&mut self, time: u64, ids: &[String]) -> bool {
         let before = (self.slots.len(), self.sent.len(), self.used.len());
-        self.slots = self.slots.split_off(&(time.saturating_sub(KEEP) / SLOT));
+        let cutoff = time.saturating_sub(KEEP) / SLOT;
+        if self
+            .slots
+            .first_key_value()
+            .is_some_and(|(&first, _)| first < cutoff)
+        {
+            self.slots = self.slots.split_off(&cutoff);
+            self.learned.set(None);
+        }
         self.sent.retain(|(_, t)| *t + SENT_KEEP > time);
         self.used.retain(|id, _| ids.contains(id));
         before != (self.slots.len(), self.sent.len(), self.used.len())
@@ -149,6 +211,7 @@ impl Activity {
             self.moved = Some(time);
         }
         self.offset = Some(offset);
+        self.learned.set(None);
         true
     }
     /// Whole days without any use since the last (or since recording began), today not counted.
@@ -173,7 +236,8 @@ impl Activity {
             if day >= today || day < today - 56 || day < first {
                 continue;
             }
-            let cell = &mut days.entry(day).or_insert([[0; 4]; 144])[(minute / 10) as usize];
+            let cell =
+                &mut days.entry(day).or_insert_with(|| [[0; 4]; 144])[(minute / 10) as usize];
             for (c, n) in cell.iter_mut().zip(counts) {
                 *c = c.saturating_add(*n);
             }
@@ -227,7 +291,7 @@ pub struct Habit {
     /// Days with use it was learned from; under 3 it leans on the defaults.
     pub samples: usize,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Habits {
     pub weekday: Habit,
     pub weekend: Habit,
@@ -466,6 +530,74 @@ pub fn stop(day: i64, habit: &Habit, start: i32, next: i32) -> u64 {
         .min(at(day, start + 1150))
 }
 
+/// One layout per kind of day, shared by every rank in this queue. Claude and
+/// Antigravity use the same placement rules, including spans fixed by prior use.
+pub struct Schedule<'a> {
+    habits: &'a Habits,
+    time: u64,
+    today: i64,
+    weekday: Layout,
+    weekend: Layout,
+}
+
+impl<'a> Schedule<'a> {
+    pub fn new(habits: &'a Habits, time: u64, count: usize) -> Self {
+        Self {
+            habits,
+            time,
+            today: day_of(time).0,
+            weekday: layout(&habits.weekday, count),
+            weekend: layout(&habits.weekend, count),
+        }
+    }
+
+    fn layout(&self, day: i64) -> &Layout {
+        if weekend(day) {
+            &self.weekend
+        } else {
+            &self.weekday
+        }
+    }
+
+    pub fn place(&self, rank: usize, fixed: Option<&Span>, queued: bool, alone: bool) -> Auto {
+        let spans: Vec<Span> = (self.today - 1..=self.today + 1)
+            .map(|day| {
+                if let Some(span) = fixed.filter(|f| f.day == day) {
+                    return span.clone();
+                }
+                let layout = self.layout(day);
+                let start = layout.starts[rank];
+                let next = self.layout(day + 1).starts[rank];
+                Span {
+                    day,
+                    start: at(day, start),
+                    stop: stop(day, self.habits.of(day), start, next),
+                    rank,
+                    count: layout.starts.len(),
+                    step: if rank == 0 {
+                        0
+                    } else {
+                        start - layout.starts[rank - 1]
+                    },
+                    snap: if rank == 0 { layout.snap } else { Snap::None },
+                    alone,
+                    queued,
+                }
+            })
+            .collect();
+        let explain = spans
+            .iter()
+            .find(|s| s.stop >= self.time)
+            .map(|s| explain(s, self.habits.of(s.day), self.time))
+            .unwrap_or_default();
+        Auto {
+            spans,
+            skipped: false,
+            explain,
+        }
+    }
+}
+
 /// The automatic span of one day for one account. Kept with the plan once the day's first window
 /// starts, so the day is not reordered.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -595,17 +727,16 @@ fn localtime(time: i64) -> libc::tm {
 /// 04:00) and its minute after that cut, both read off the local clock: on a day the clocks change,
 /// 05:00 is still an hour after the cut.
 pub fn day_of(time: u64) -> (i64, i32) {
-    let tm = localtime(time as i64);
-    let mut date = tm;
-    (date.tm_hour, date.tm_min, date.tm_sec) = (0, 0, 0);
-    // SAFETY: timegm only reads and normalises the struct given.
-    let day = unsafe { libc::timegm(&mut date) }.div_euclid(86400);
-    let minute = tm.tm_hour * 60 + tm.tm_min - CUT;
-    if minute < 0 {
-        (day - 1, minute + 1440)
-    } else {
-        (day, minute)
-    }
+    local_day(time, offset(time))
+}
+// The offset at this instant already gives the local wall clock. Reconstructing
+// midnight with timegm for every slot used to dominate the service loop.
+fn local_day(time: u64, offset: i64) -> (i64, i32) {
+    let local = time as i64 + offset - i64::from(CUT) * 60;
+    (
+        local.div_euclid(86400),
+        (local.rem_euclid(86400) / 60) as i32,
+    )
 }
 /// The moment `minute` minutes after the cut of `day` (counting on past the day, or back
 /// before it when negative), on the local clock.
@@ -895,6 +1026,64 @@ mod tests {
             resets_at,
             remaining,
         }
+    }
+
+    #[test]
+    fn learning_reuses_finished_days_and_follows_the_four_am_cut() {
+        let day = weekday(2);
+        let mut a = Activity {
+            since: at(day - 8, 0),
+            ..Default::default()
+        };
+        work(&mut a, day - 1, "10:00", "20:00");
+        let first = a.habits(at(day, 0));
+        assert_eq!(first.weekday.samples, 1);
+        work(&mut a, day, "09:00", "19:00");
+        a.warmed("a", at(day, 30));
+        a.exhausted("a", at(day, 600));
+        assert!(
+            a.learned.get().is_some(),
+            "today's activity cannot affect finished days"
+        );
+        let cut = at(day + 1, 0);
+        assert_eq!(a.habits(cut - 1), first);
+        assert_eq!(a.habits(cut), learn(&a, day + 1));
+        assert_eq!(a.habits(cut).weekday.samples, 2);
+        assert_eq!(a.habits(cut - 1), first, "clock moved back across the cut");
+        let saved = serde_json::to_value(&a).unwrap();
+        assert!(saved.get("learned").is_none());
+        let restored: Activity = serde_json::from_value(saved).unwrap();
+        assert!(restored.learned.get().is_none());
+        assert_eq!(restored.habits(cut), a.habits(cut));
+    }
+
+    #[test]
+    fn late_readings_pruning_and_zone_changes_invalidate_learning() {
+        let day = weekday(2);
+        let time = at(day, 1);
+        let mut a = Activity {
+            since: at(day - 60, 0),
+            ..Default::default()
+        };
+        a.zone(offset(time), time);
+        assert_eq!(a.habits(time).weekday.samples, 0);
+        // A reading arriving just after the cut describes an opening before it.
+        let reset = at(day - 1, m("23:30")) + WINDOW;
+        assert!(a.reading(
+            "a",
+            &seen(time - 10, None, 100.0),
+            &seen(time, Some(reset), 99.0)
+        ));
+        assert_eq!(a.habits(time).weekday.samples, 1);
+        assert_eq!(a.habits(time), learn(&a, day));
+        a.turn(None, at(day - 56, 10));
+        a.habits(time);
+        assert!(a.prune(at(day, 70), &["a".into()]));
+        assert!(a.learned.get().is_none());
+        assert_eq!(a.habits(time), learn(&a, day));
+        assert!(a.zone(offset(time) + 7200, time));
+        assert!(a.learned.get().is_none());
+        assert_eq!(a.habits(time), learn(&a, day));
     }
 
     #[test]
