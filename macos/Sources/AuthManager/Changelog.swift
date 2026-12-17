@@ -21,6 +21,18 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.51.0", month: 12, day: 17, items: [
+            .init(title: "移出在用账号时自动换号",
+                  detail: "开启自动接力后，移出在用账号时会先尝试换到队列里的可用账号。"),
+            .init(title: "手动换到 Code 后也能接力",
+                  detail: "开启自动接力后，手动换上的队列外账号用完额度时，Claude Code 会尝试换回队列里的可用账号。原账号仍留在队列外。"),
+            .init(title: "多个任务同时遇到限流",
+                  detail: "在 Claude 页点「更新插件」后，Claude 桌面的多个 Code 任务换号时会一起跳过已被限流的账号。"),
+            .init(title: "从自动接力开关看用量",
+                  detail: "开关上的流光随最近一分钟的用量变速，空闲时停转。"),
+            .init(title: "预热更省资源",
+                  detail: "后台预热会沿用上次的作息分析结果，减少重复计算。"),
+        ]),
         ReleaseNote(version: "0.50.0", month: 12, day: 16, items: [
             .init(title: "账号卡片原地展开",
                   detail: "点接力队列里账号右侧的箭头，卡片就在这一行展开。展开到一半也能收起。"),
