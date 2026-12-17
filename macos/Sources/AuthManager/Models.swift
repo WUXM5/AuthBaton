@@ -59,6 +59,7 @@ struct LoginParams: Encodable, Sendable {
     var endpoint: String? = nil
     var cloud_account_id: String? = nil
     var strategy: CodexStrategyInput? = nil
+    var leave_token: String? = nil
     var before: String? = nil
     var limit: Int? = nil
     var hour: Int? = nil
@@ -349,6 +350,8 @@ struct CodexStrategyStatus: Decodable, Equatable, Sendable {
     // Where the rules would move each tool's login if its account reached its line now; the account each page
     // marks with ▶ 第 N 位 beside 在用.
     var nextClaude: String? = nil
+    // Set only for an explicitly selected Code login which will hand off at zero.
+    var manualCode: String? = nil
     var nextCodex: String? = nil
     // A switch from the tool's account would have nowhere to go now: every other account in its queue that could
     // take over is at its line. Missing from an older service, which says nothing.
@@ -766,4 +769,11 @@ struct AccountResult: Decodable, Sendable {
     let attempt: LoginAttempt?
     // accounts.external disconnect: the external row in use that has to be switched away from first.
     var needsSwitch: String? = nil
+    var relayLeave: RelayLeave? = nil
+}
+struct RelayLeave: Decodable, Sendable {
+    let state: String
+    let count: Int?
+    let token: String?
+    let target: String?
 }

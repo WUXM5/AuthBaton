@@ -85,7 +85,7 @@ private final class FixtureIPC: @unchecked Sendable {
         peak = 0
     }
 
-    func accounts(method: String, id: String?) throws -> AccountResult {
+    func accounts(method: String, id: String?, params: LoginParams?) throws -> AccountResult {
         let key = "\(method):\(id ?? "all")"
         condition.lock()
         calls[key, default: 0] += 1
@@ -100,6 +100,17 @@ private final class FixtureIPC: @unchecked Sendable {
         condition.unlock()
         if lost { throw ServiceError.connection }
         if fail { throw ServiceError.requestFailed("合成请求失败：\(key)") }
+        if method == "accounts.relay_leave" {
+            precondition(params?.confirm != true && params?.strategy == nil)
+            let json: String
+            if let token = params?.leave_token {
+                precondition(token == "synthetic-probe")
+                json = #"{"relay_leave":{"state":"retained"}}"#
+            } else {
+                json = #"{"relay_leave":{"state":"checking","token":"synthetic-probe"}}"#
+            }
+            return try decoder.decode(AccountResult.self, from: Data(json.utf8))
+        }
         let attempt = method == "accounts.login"
             ? LoginAttempt(attemptId: "synthetic-attempt", provider: "codex", phase: "succeeded", message: "合成登录已完成", verificationUrl: nil, userCode: nil)
             : nil
@@ -143,7 +154,7 @@ enum IPCClient {
     }
 
     static func accounts(method: String = "accounts.list", params: LoginParams? = nil, socketPath: String) throws -> AccountResult {
-        try fixture.accounts(method: method, id: params?.id)
+        try fixture.accounts(method: method, id: params?.id, params: params)
     }
 
     static func snapshot(socketPath: String) throws -> Snapshot {
@@ -222,6 +233,15 @@ enum Stub {
         let firstKey = "accounts.quota:\(first)"
         let secondKey = "accounts.quota:\(second)"
         let sweepKey = "accounts.quota:all"
+
+        IPCClient.fixture.configure()
+        await controller.accountOperation("accounts.relay_leave", params: LoginParams(id: first))
+        precondition(IPCClient.fixture.count("accounts.relay_leave:\(first)") == 2)
+        precondition(controller.relayNotice?.text.contains("Codex · a") == true)
+        precondition(!controller.accountBusy && controller.accountError == nil)
+        IPCClient.fixture.configure(failures: ["accounts.relay_leave:\(first)"])
+        await controller.accountOperation("accounts.relay_leave", params: LoginParams(id: first))
+        precondition(controller.relayNotice == nil && controller.accountError != nil && controller.accountErrorID == nil)
 
         IPCClient.fixture.configure(failures: ["accounts.update:\(first)"])
         await controller.accountOperation("accounts.update", params: LoginParams(id: first))
@@ -417,6 +437,7 @@ enum Stub {
 
         let report: [String: Any] = [
             "assertionsPassed": true,
+            "relayLeaveChecksBeforeRemoval": true,
             "sequentialQuotaRequests": 10,
             "globalBusyPublications": busyChanges,
             "sameAccountRequestsDeduplicated": true,

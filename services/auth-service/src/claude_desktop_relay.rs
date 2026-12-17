@@ -20,7 +20,7 @@
 //!   sign-in (12-10). A login that is renewed has its earlier access token refused at once, so the
 //!   Mod reports the 401 with the lease's `gen` and leases again naming it: `/v1/lease` never
 //!   hands a refused token out again, waits for the one that replaces it, then moves the request to
-//!   the next same-Team account, or answers inactive and the Desktop's own request goes out.
+//!   the next eligible same-Team member, or blocks the request without borrowing Desktop's login.
 //! - Fail-Open: whenever AuthBaton is stopped, disabled, or refuses cross-Team traffic, `/v1/lease`
 //!   returns `active: false` (or is unreachable) and the Mod immediately returns `next(e)`.
 //! - In a terminal session (`cli`, `sdk-cli`) the Mod changes nothing. Such a session follows the
@@ -136,6 +136,9 @@ fn zero_string(s: &mut String) {
 #[derive(Clone, Default)]
 pub struct RelaySyncInput {
     pub enabled: bool,
+    pub manual: bool,
+    pub unavailable: bool,
+    pub fable_low: Vec<String>,
     pub desktop_account_uuid: Option<String>,
     pub desktop_org_uuid: Option<String>,
     pub desktop_label: Option<String>,
@@ -162,6 +165,11 @@ pub enum RelayEvent {
 #[derive(Default)]
 struct SharedState {
     enabled: bool,
+    /// The current login was explicitly selected outside the relay. Only a quota
+    /// rejection may take it into the queue, never a 401 or a prior cooldown.
+    manual: bool,
+    unavailable: bool,
+    fable_low: Vec<String>,
     install_state: InstallState,
     desktop_account_uuid: Option<String>,
     desktop_org_uuid: Option<String>,
@@ -184,6 +192,18 @@ enum Lease<'a> {
 }
 
 impl SharedState {
+    fn manual_primary(&self) -> Option<&RelayAccount> {
+        self.active.as_ref().filter(|_| self.manual)
+    }
+
+    fn manual_exhausted(&self) -> bool {
+        self.manual_primary().is_some_and(|a| {
+            self.cooldowns
+                .get(&a.id)
+                .is_some_and(|until| Instant::now() < *until)
+        })
+    }
+
     fn same_team(&self) -> Option<bool> {
         let active = self.effective_active()?;
         if let Some(desk_org) = self.desktop_org_uuid.as_deref() {
@@ -245,12 +265,38 @@ impl SharedState {
     /// Who a request is leased, in relay order; a refused token is never leased again. While the
     /// account first in line holds one, a request that has not moved past it (`named`: it met the
     /// refusal itself) waits for the token that replaces it. After that it gets the next account,
-    /// as a 429 gives it; with none left the Desktop's own request goes out.
-    fn lease(&self, exclude: &[String], named: Option<&str>, now: Instant) -> Lease<'_> {
-        let ordered = self.ordered(exclude);
+    /// as a 429 gives it. With none left a managed request must stop.
+    fn lease(
+        &self,
+        exclude: &[String],
+        named: Option<&str>,
+        now: Instant,
+        fable: bool,
+    ) -> Lease<'_> {
+        // A retry from before a manual switch must not borrow the new, private login.
+        if self.fallbacks.is_empty()
+            && (!exclude.is_empty() || named.is_some())
+            && !self
+                .active
+                .as_ref()
+                .is_some_and(|a| Some(a.id.as_str()) == named)
+        {
+            return Lease::None;
+        }
+        let mut ordered = self.ordered(exclude);
+        if fable {
+            ordered.retain(|a| !self.fable_low.contains(&a.id));
+        }
         let Some(head) = ordered.first() else {
             return Lease::None;
         };
+        // A 401 retry names the old account but can have an empty exclusion list.
+        // It may renew that account, never borrow a newly selected private login.
+        if self.manual_primary().is_some_and(|a| a.id == head.id)
+            && named.is_some_and(|id| id != head.id)
+        {
+            return Lease::None;
+        }
         let usable: Vec<&RelayAccount> = ordered
             .iter()
             .copied()
@@ -269,7 +315,17 @@ impl SharedState {
             }
         }
         match usable.first() {
-            Some(account) => Lease::Give(account, usable.len() > 1),
+            Some(account) => {
+                // Only advertise the possibility of a retry. Never lease a backup
+                // on the first request or while renewing the manual login.
+                let manual_backup = self.manual_primary().is_some_and(|a| a.id == account.id)
+                    && self.fallbacks.iter().any(|a| {
+                        a.org_uuid == account.org_uuid
+                            && self.refused_at(a).is_none()
+                            && (!fable || !self.fable_low.contains(&a.id))
+                    });
+                Lease::Give(account, usable.len() > 1 || manual_backup)
+            }
             None => Lease::None,
         }
     }
@@ -283,10 +339,19 @@ impl SharedState {
         let Some(primary) = self.effective_active() else {
             return Vec::new();
         };
+        if self.manual_primary().is_some_and(|a| a.id == primary.id) {
+            if exclude.is_empty() {
+                return vec![primary];
+            }
+            if !exclude.contains(&primary.id) || !self.manual_exhausted() {
+                return Vec::new();
+            }
+        }
         let target_org = primary.org_uuid.as_str();
         let mut all: Vec<&RelayAccount> = Vec::new();
         all.push(primary);
         if let Some(active) = self.active.as_ref()
+            && !self.manual
             && active.id != primary.id
             && active.org_uuid == target_org
         {
@@ -477,6 +542,15 @@ impl Runtime {
         self.enabled && self.ctx.is_some()
     }
 
+    pub fn wants_switch(&self, id: &str) -> bool {
+        self.ctx.as_ref().is_some_and(|ctx| {
+            let state = ctx.state.read().unwrap();
+            state.is_relay_active()
+                && state.effective_active().is_some_and(|a| a.id == id)
+                && state.fallbacks.iter().any(|a| a.id == id)
+        })
+    }
+
     /// A lease is waiting for the token that replaces a refused one.
     pub fn waiting(&self) -> bool {
         self.ctx
@@ -599,12 +673,23 @@ impl Runtime {
         };
         let mut state = ctx.state.write().unwrap();
         state.enabled = input.enabled;
+        if input.manual
+            && (!state.manual
+                || input.active.as_ref().map(|a| &a.id) != state.active.as_ref().map(|a| &a.id))
+            && let Some(a) = &input.active
+        {
+            state.cooldowns.remove(&a.id);
+        }
+        state.manual = input.manual;
+        state.unavailable = input.enabled && input.unavailable;
+        state.fable_low = input.fable_low;
         state.desktop_account_uuid = input.desktop_account_uuid;
         state.desktop_org_uuid = input.desktop_org_uuid;
         state.desktop_label = input.desktop_label;
         if input.enabled {
             if let Some((override_id, _)) = &state.override_active
-                && input.active.as_ref().is_some_and(|a| a.id == *override_id)
+                && (input.active.as_ref().map(|a| &a.id) != state.active.as_ref().map(|a| &a.id)
+                    || !input.fallbacks.iter().any(|a| a.id == *override_id))
             {
                 state.override_active = None;
             }
@@ -1165,9 +1250,10 @@ fn accept_loop(listener: UnixListener, ctx: Arc<BrokerContext>, stop: Arc<Atomic
     }
 }
 
-/// The Mod also names the request's `model`, which nothing here reads.
 #[derive(Deserialize, Default)]
 struct LeaseRequest {
+    #[serde(default)]
+    model: Option<String>,
     #[serde(default)]
     exclude: Vec<String>,
     /// The lease this request used before, whose token got a 401.
@@ -1256,11 +1342,15 @@ fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<
                     .refuse(&refused.id, &refused.r#gen);
             }
             let named = named.map(|r| r.id.as_str());
+            let fable = req
+                .model
+                .as_deref()
+                .is_some_and(|m| m.to_ascii_lowercase().contains("fable"));
             let mut waiting = None;
             let reply = loop {
                 {
                     let state = ctx.state.read().unwrap();
-                    match state.lease(&req.exclude, named, Instant::now()) {
+                    match state.lease(&req.exclude, named, Instant::now(), fable) {
                         Lease::Give(account, has_fallback) => {
                             break json!({
                                 "active": true,
@@ -1272,7 +1362,9 @@ fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<
                                 "gen": account.generation(),
                             });
                         }
-                        Lease::None => break json!({"active": false}),
+                        Lease::None => {
+                            break json!({"active":false,"blocked":state.unavailable || state.is_relay_active()});
+                        }
                         Lease::Wait => {}
                     }
                 }
@@ -1346,24 +1438,34 @@ fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) {
 
     if outcome.status == 429 {
         let mut state = ctx.state.write().unwrap();
-        state
-            .cooldowns
-            .insert(outcome.id.clone(), Instant::now() + RATE_LIMIT_COOLDOWN);
+        // A bare rate limit may be transient. It still prompts a fresh quota
+        // check, but only quota evidence unlocks a manual login's in-request retry.
+        if !state.manual_primary().is_some_and(|a| a.id == outcome.id)
+            || primary_used.is_some_and(|used| used >= 100.0)
+            || outcome.rl_status.as_deref() == Some("rejected")
+        {
+            state
+                .cooldowns
+                .insert(outcome.id.clone(), Instant::now() + RATE_LIMIT_COOLDOWN);
+        }
     } else if outcome.status > 0 {
         ctx.relayed_count.fetch_add(1, Ordering::Relaxed);
     }
 
-    if outcome.switched && outcome.status != 429 && outcome.status != 401 {
-        let now_secs = unix_secs();
+    if outcome.switched && (200..300).contains(&outcome.status) {
+        let mut state = ctx.state.write().unwrap();
+        if state.is_relay_active()
+            && (!state.manual || state.manual_exhausted())
+            && state.fallbacks.iter().any(|a| a.id == outcome.id)
         {
-            let mut state = ctx.state.write().unwrap();
             state.override_active =
                 Some((outcome.id.clone(), Instant::now() + OVERRIDE_ACTIVE_TTL));
-            state.last_switch_at = Some(now_secs);
+            state.last_switch_at = Some(unix_secs());
+            drop(state);
+            ctx.push_event(RelayEvent::Switched {
+                to_id: outcome.id.clone(),
+            });
         }
-        ctx.push_event(RelayEvent::Switched {
-            to_id: outcome.id.clone(),
-        });
     }
 
     if outcome.status == 401 {
@@ -1760,6 +1862,148 @@ mod tests {
     }
 
     #[test]
+    fn manual_code_only_a_quota_429_can_start_a_one_way_handoff() {
+        let dir = temp_dir("manual-code");
+        let ctx = relay_ctx(&dir, vec![relay_account("acct-b", "b")]);
+        ctx.state.write().unwrap().manual = true;
+        let first = || exchange(&ctx, "/v1/lease", &json!({}));
+        let retry = || exchange(&ctx, "/v1/lease", &json!({"exclude":["acct-a"]}));
+        assert_eq!(first()["id"], "acct-a");
+        assert_eq!(first()["has_fallback"], true);
+        assert_eq!(retry()["active"], false);
+        exchange(
+            &ctx,
+            "/v1/outcome",
+            &json!({"id":"acct-a","status":429,"rl_5h":0.97}),
+        );
+        assert_eq!(retry()["active"], false);
+        assert_eq!(first()["id"], "acct-a");
+        exchange(
+            &ctx,
+            "/v1/outcome",
+            &json!({"id":"acct-b","status":200,"switched":true}),
+        );
+        assert!(ctx.state.read().unwrap().override_active.is_none());
+        exchange(
+            &ctx,
+            "/v1/outcome",
+            &json!({"id":"acct-a","status":429,"rl_status":"rejected"}),
+        );
+        assert_eq!(retry()["id"], "acct-b");
+        exchange(
+            &ctx,
+            "/v1/outcome",
+            &json!({"id":"acct-b","status":503,"switched":true}),
+        );
+        assert_eq!(first()["id"], "acct-a");
+        exchange(
+            &ctx,
+            "/v1/outcome",
+            &json!({"id":"acct-b","status":200,"switched":true}),
+        );
+        assert_eq!(first()["id"], "acct-b");
+        assert_eq!(first()["has_fallback"], false);
+        assert_eq!(
+            exchange(&ctx, "/v1/lease", &json!({"exclude":["acct-b"]}))["active"],
+            false
+        );
+        let switches = ctx
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, RelayEvent::Switched {to_id} if to_id=="acct-b"))
+            .count();
+        assert_eq!(switches, 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn manual_code_401_cannot_use_the_queue_and_a_new_selection_ignores_old_cooldowns() {
+        let dir = temp_dir("manual-code-401");
+        let ctx = relay_ctx(&dir, vec![]);
+        exchange(
+            &ctx,
+            "/v1/outcome",
+            &json!({"id":"acct-a","status":429,"rl_7d":1.0}),
+        );
+        let mut runtime = runtime_over(ctx.clone());
+        runtime.sync(RelaySyncInput {
+            enabled: true,
+            manual: true,
+            desktop_org_uuid: Some("org-same".into()),
+            active: Some(relay_account("acct-a", "synthetic-secret-a")),
+            fallbacks: vec![relay_account("acct-b", "b")],
+            ..Default::default()
+        });
+        assert_eq!(
+            exchange(&ctx, "/v1/lease", &json!({"exclude":["acct-a"]}))["active"],
+            false
+        );
+        let prior = json!({"refused":{"id":"previous","gen":"old"}});
+        assert_eq!(exchange(&ctx, "/v1/lease", &prior)["active"], false);
+        let generation = refuse_first_lease(&ctx);
+        age(&ctx, "acct-a", WAIT_ALONE);
+        let named = json!({"refused":{"id":"acct-a","gen":generation}});
+        assert_eq!(exchange(&ctx, "/v1/lease", &named)["blocked"], true);
+        assert!(runtime.leased_id().is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn relay_leave_first_fable_request_already_skips_members_at_their_fable_line() {
+        let dir = temp_dir("first-fable");
+        let ctx = relay_ctx(&dir, vec![relay_account("acct-b", "b")]);
+        ctx.state.write().unwrap().fable_low.push("acct-b".into());
+        let next = exchange(
+            &ctx,
+            "/v1/lease",
+            &json!({"exclude":["acct-a"],"model":"claude-fable-5-2"}),
+        );
+        assert_eq!(next["active"], false);
+        let other = exchange(
+            &ctx,
+            "/v1/lease",
+            &json!({"exclude":["acct-a"],"model":"other"}),
+        );
+        assert_eq!(other["id"], "acct-b");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relay_leave_ignores_failed_or_late_success_and_never_borrows_a_private_login() {
+        let dir = temp_dir("late-relay");
+        let ctx = relay_ctx(&dir, vec![relay_account("acct-b", "b")]);
+        for status in [0, 403, 500] {
+            exchange(
+                &ctx,
+                "/v1/outcome",
+                &json!({"id":"acct-b","status":status,"switched":true}),
+            );
+        }
+        ctx.state.write().unwrap().fallbacks.clear();
+        exchange(
+            &ctx,
+            "/v1/outcome",
+            &json!({"id":"acct-b","status":200,"switched":true}),
+        );
+        assert!(ctx.state.read().unwrap().override_active.is_none());
+        assert!(
+            !ctx.events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, RelayEvent::Switched { .. }))
+        );
+        assert_eq!(
+            exchange(&ctx, "/v1/lease", &json!({"exclude":["acct-b"]}))["active"],
+            false
+        );
+        assert_eq!(exchange(&ctx, "/v1/lease", &json!({}))["id"], "acct-a");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn without_fallbacks_a_429_gets_no_other_account_and_nothing_switches() {
         let dir = temp_dir("no-fallback");
         let ctx = relay_ctx(&dir, vec![]);
@@ -1898,8 +2142,11 @@ mod tests {
         {
             let state = ctx.state.read().unwrap();
             let now = Instant::now();
-            assert!(matches!(state.lease(&[], Some("acct-a"), now), Lease::Wait));
-            assert!(matches!(state.lease(&[], None, now), Lease::Wait));
+            assert!(matches!(
+                state.lease(&[], Some("acct-a"), now, false),
+                Lease::Wait
+            ));
+            assert!(matches!(state.lease(&[], None, now, false), Lease::Wait));
         }
 
         // The short wait is nearly over: the request waits out the rest, then moves.
@@ -1938,7 +2185,7 @@ mod tests {
     }
 
     #[test]
-    fn with_no_other_account_the_wait_is_the_long_one_then_the_desktop_login_serves() {
+    fn with_no_other_account_the_wait_is_the_long_one_then_the_request_stops() {
         let dir = temp_dir("refused-alone");
         let ctx = relay_ctx(&dir, vec![]);
         let generation = refuse_first_lease(&ctx);
@@ -1949,14 +2196,18 @@ mod tests {
         {
             let state = ctx.state.read().unwrap();
             let now = Instant::now();
-            assert!(matches!(state.lease(&[], Some("acct-a"), now), Lease::Wait));
-            assert!(matches!(state.lease(&[], None, now), Lease::Wait));
+            assert!(matches!(
+                state.lease(&[], Some("acct-a"), now, false),
+                Lease::Wait
+            ));
+            assert!(matches!(state.lease(&[], None, now, false), Lease::Wait));
         }
 
         // The long wait is over: no account at all, at once, for every request.
         age(&ctx, "acct-a", WAIT_ALONE);
         let started = Instant::now();
         assert_eq!(exchange(&ctx, "/v1/lease", &named)["active"], false);
+        assert_eq!(exchange(&ctx, "/v1/lease", &named)["blocked"], true);
         assert_eq!(
             exchange(&ctx, "/v1/lease", &json!({"exclude": []}))["active"],
             false

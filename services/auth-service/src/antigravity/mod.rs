@@ -105,6 +105,7 @@ enum By {
 #[derive(Clone, Debug, PartialEq)]
 enum Job {
     Quota(Vec<String>),
+    LeaveRelay(String),
     Switch {
         to: String,
         by: By,
@@ -170,6 +171,7 @@ struct Operation {
     running: bool,
     ok: Option<bool>,
     message: Option<String>,
+    active_turns: Option<usize>,
     /// Signing in: the page the person opens.
     login_url: Option<String>,
 }
@@ -522,6 +524,17 @@ impl Runtime {
                 };
                 self.queue(&shared, job, kind, Some(id))?
             }
+            "rule" if command.rule.is_some_and(|r| !r.participate) => {
+                let id = id()?;
+                let state = shared.state.lock().unwrap();
+                let leaving = state.relay.enabled && state.account(id)?.rule.participate;
+                drop(state);
+                if leaving {
+                    self.queue(&shared, Job::LeaveRelay(id.into()), "leave_relay", Some(id))?;
+                } else {
+                    edit(&shared, &command, now)?;
+                }
+            }
             "dismiss" => {
                 let mut live = shared.live.lock().unwrap();
                 if live.operation.as_ref().is_some_and(|o| !o.running) {
@@ -556,6 +569,7 @@ impl Runtime {
         }
         live.operation = Some(Operation {
             kind,
+            active_turns: None,
             account: account.map(str::to_string),
             running: true,
             ok: None,
@@ -581,6 +595,7 @@ impl Runtime {
             }
             live.operation = Some(Operation {
                 kind: "login",
+                active_turns: None,
                 account: None,
                 running: true,
                 ok: None,
@@ -669,7 +684,7 @@ impl Runtime {
         };
         let operation = live.operation.as_ref().map(|o| {
             json!({"kind": o.kind, "account": o.account, "running": o.running, "ok": o.ok,
-                   "message": o.message, "login_url": o.login_url})
+                   "message": o.message, "login_url": o.login_url, "active_turns":o.active_turns})
         });
         let records: Vec<Value> = state
             .records
@@ -1017,7 +1032,7 @@ fn candidates<'a>(state: &'a State, live: &'a Live, queue: &[String]) -> Vec<rel
             Some(relay::Candidate {
                 id: &account.id,
                 rule: account.rule,
-                ready: !account.needs_login,
+                ready: !account.needs_login && account.switchable(),
                 summary: quota.map(|q| &q.summary),
                 checked_at: quota.map(|q| q.checked_at),
             })
@@ -1219,6 +1234,10 @@ fn warm_view(account: &Account, quota: Option<&Quota>, auto: Option<&Auto>, now:
 /// Runs one job in the worker thread and records how it went.
 fn run(shared: &Shared, job: Job, now: u64) {
     match job {
+        Job::LeaveRelay(id) => {
+            let result = leave_relay(shared, &id, now);
+            finish(shared, "leave_relay", Some(&id), result, now);
+        }
         Job::Quota(ids) => {
             let person = person(shared, "refresh");
             let result = quota_round(shared, &ids, now);
@@ -1719,8 +1738,100 @@ fn import(shared: &Shared, now: u64) -> Result<String> {
     })
 }
 
-/// Keeps the sign-in there now, writes the target's, and tells the desktop's language server.
+fn relay_handoff(state: &State, live: &Live, id: &str, now: u64) -> Result<Option<String>> {
+    let queue = queue_ids(state, live, now);
+    let rows = candidates(state, live, &queue);
+    match relay::next(id, &rows, now) {
+        relay::Next::To(to) => Ok(Some(to)),
+        relay::Next::Unknown
+            if rows
+                .iter()
+                .any(|r| r.id != id && r.ready && r.rule.participate) =>
+        {
+            Err("尚未查到其他账号的 Gemini 可用额度，请稍后重试")
+        }
+        _ => Ok(None),
+    }
+}
+
+fn running_turns(all: &Value) -> Result<usize> {
+    let unknown = "无法确认 Antigravity 对话状态，请稍后重试";
+    let mut count = 0;
+    for summary in all["trajectorySummaries"]
+        .as_object()
+        .ok_or(unknown)?
+        .values()
+    {
+        match summary["status"].as_str() {
+            Some("CASCADE_RUN_STATUS_IDLE") => {}
+            Some("CASCADE_RUN_STATUS_RUNNING" | "CASCADE_RUN_STATUS_BUSY") => count += 1,
+            _ => return Err(unknown),
+        }
+    }
+    Ok(count)
+}
+
+fn leave_relay(shared: &Shared, id: &str, now: u64) -> Result<String> {
+    look(shared);
+    let (target, desktop, email) = {
+        let mut state = shared.state.lock().unwrap();
+        let mut live = shared.live.lock().unwrap();
+        let current = live.look.as_ref().ok_or("尚未确认当前登录")?.clone();
+        if current.signed == Signed::Unreadable {
+            return Err("无法确认 Antigravity 当前登录，请稍后重试");
+        }
+        if !state.relay.enabled || current.signed != Signed::Known(id.into()) {
+            state.account_mut(id)?.rule.participate = false;
+            store::save(&shared.root, &state)?;
+            return Ok("已移出自动接力".into());
+        }
+        if current.agy {
+            return Err(AGY_LEAVE);
+        }
+        let target = relay_handoff(&state, &live, id, now).inspect_err(|_| {
+            for a in &state.accounts {
+                if a.id != id && a.rule.participate {
+                    live.due.insert(a.id.clone(), now);
+                }
+            }
+        })?;
+        (target, current.desktop, state.account(id)?.email.clone())
+    };
+    if let Some(to) = target {
+        return switch_login(shared, &to, By::Person, now, Some(id));
+    }
+    if let Some(at) = desktop {
+        let system = &*shared.system;
+        if email_of(system, &at)? != email {
+            return Err("桌面登录已变化，请重新移出");
+        }
+        let all = system.call(&at, "GetAllCascadeTrajectories", &json!({}), SHORT)?;
+        let active = running_turns(&all)?;
+        if active > 0 {
+            if let Some(op) = shared.live.lock().unwrap().operation.as_mut() {
+                op.active_turns = Some(active);
+            }
+            return Err("请先在 Antigravity 停止当前回合，再移出账号");
+        }
+    }
+    let mut state = shared.state.lock().unwrap();
+    state.account_mut(id)?.rule.participate = false;
+    store::save(&shared.root, &state)?;
+    Ok("已移出自动接力，保留当前登录".into())
+}
+
 fn switch(shared: &Shared, to: &str, by: By, now: u64) -> Result<String> {
+    switch_login(shared, to, by, now, None)
+}
+
+/// Keeps the sign-in there now, writes the target's, and tells the desktop's language server.
+fn switch_login(
+    shared: &Shared,
+    to: &str,
+    by: By,
+    now: u64,
+    leaving: Option<&str>,
+) -> Result<String> {
     let _signing = shared.signing.lock().unwrap();
     let system = &*shared.system;
     if system.agy_running() {
@@ -1728,6 +1839,16 @@ fn switch(shared: &Shared, to: &str, by: By, now: u64) -> Result<String> {
     }
     let (email, target) = credential(shared, to)?;
     let from = absorb(shared, now)?;
+    if let Some(id) = leaving {
+        let state = shared.state.lock().unwrap();
+        if from.as_ref().is_none_or(|(old, _)| old != id)
+            || !state.relay.enabled
+            || !state.account(id)?.rule.participate
+            || relay_handoff(&state, &shared.live.lock().unwrap(), id, now)?.as_deref() != Some(to)
+        {
+            return Err("账号或队列已变化，请重新移出");
+        }
+    }
     if let Some((id, new)) = &from {
         if *new {
             let label = shared.state.lock().unwrap().account(id)?.email.clone();
@@ -1748,11 +1869,17 @@ fn switch(shared: &Shared, to: &str, by: By, now: u64) -> Result<String> {
     if let Some(at) = system.desktop() {
         let _ = system.call(&at, "HasAuthToken", &json!({}), SHORT);
         if !wait_for(system, &at, &email, TAKE).unwrap_or(false) {
+            if leaving.is_some() {
+                return Err("登录已写入，尚未确认桌面换号成功，原账号仍在队列里");
+            }
             message = format!("已写入 {email} 的登录；桌面还没换过来，最晚在它下次续期时换上");
         }
     }
     {
         let mut state = shared.state.lock().unwrap();
+        if let Some(id) = leaving {
+            state.account_mut(id)?.rule.participate = false;
+        }
         if by == By::Auto
             && let Some((old, _)) = &from
             && let Ok(account) = state.account_mut(old)

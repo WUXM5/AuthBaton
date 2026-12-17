@@ -29,6 +29,14 @@ struct AntigravityPage: View {
             if let status { content(status) } else { Text("正在载入…").font(.system(size: 12)).foregroundStyle(Palette.ink3) }
         }
         .overlay(alignment: .bottom) { RelayUndoToast(provider: "antigravity") }
+        .alert("自动接力队列暂无可用账号", isPresented: Binding(
+            get: { status?.operation?.activeTurns != nil && status?.operation?.running == false },
+            set: { if !$0 { Task { await service.antigravity("dismiss") } } }
+        )) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text("还有 \(status?.operation?.activeTurns ?? 0) 个对话正在进行。请先在 Antigravity 停止当前回合，再移出账号。")
+        }
         .sheet(item: $sheet) { item in
             AgSheetView(item: item, close: { sheet = nil }, present: { sheet = $0 }).environmentObject(service)
         }
@@ -102,6 +110,9 @@ struct AntigravityPage: View {
         }
         if let operation = status.operation, operation.running, operation.kind == "switch" {
             IssueStrip(busy: true, text: "正在把桌面换到 \(operation.account.flatMap { status.account($0)?.label } ?? "新账号")…", tone: .neutral)
+        }
+        if let operation = status.operation, operation.running, operation.kind == "leave_relay" {
+            IssueStrip(busy: true, text: "正在核对可用账号和对话…", tone: .neutral)
         }
         // The desktop's backend takes the new sign-in at once, but its window reads the account only when it loads and
         // every 10 minutes (12-09): say so for those 10 minutes after a switch the person made.

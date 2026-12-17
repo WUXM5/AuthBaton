@@ -572,7 +572,8 @@ struct StrategyStartSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .loopPanel(radius: 10)
             // With auto order on (12-01, Gemini 稿): the queue may switch back before the account in use is at its line.
-            if directory?.queue(provider)?.on == true { order }
+            let joined = rules.filter { tool($0.id) == provider && $0.participate }
+            if directory?.queue(provider)?.on == true, joined.count > 1, joined.contains(where: { $0.order.switches }) { order }
             SheetError()
         } actions: {
             Button("暂不开启", action: close).buttonStyle(.pill(.secondary, height: 27)).keyboardShortcut(.cancelAction)
@@ -591,16 +592,14 @@ struct StrategyStartSheet: View {
 extension StrategyStartSheet {
     private var order: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(provider == "codex"
-                 ? "按周额度到期自动排序，快重置且用不完的号排前面。就算当前号还没见底，只要排第 1 的号更紧且满足条件，也会在 Codex 没有任务在跑时换回它，不暂停任何对话。"
-                 : "默认按周额度到期自动排序，快重置且用不完的号排前面。就算当前号还没见底，只要排第 1 的号更紧且满足条件，也会自动换回它。")
+            Text("\(RelayOrderCopy.title)。\(RelayOrderCopy.priority(provider))")
                 .font(.system(size: 11.5)).foregroundStyle(Palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 12).padding(.trailing, 10).padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Palette.wash.opacity(0.55))
                 .overlay(alignment: .leading) { Rectangle().fill(Palette.brand).frame(width: 3) }
-            Text("手动拖动队列或手动换号后，会按你的顺序保持 10 小时；可在队列标题的排序菜单里随时关闭。")
+            Text("拖动调整顺序或手动换号后，自动排序暂停 10 小时，见底时仍按规则接力。按提示提前换回不暂停排序。可在队列标题旁的菜单里关闭自动排序。")
                 .font(.system(size: 11)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
         }
     }

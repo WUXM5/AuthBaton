@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { register } from './authbaton/hooks/register.ts'
 
 type Lease = Record<string, unknown>
-type Hook = (...args: unknown[]) => Promise<{ value?: { status: number } }>
+type Hook = (...args: unknown[]) => Promise<{ value?: { status: number }; deny?: string }>
 
 const UID = (account: string) => `user_abc_account_${account}_session_s1`
 const A = '00000000-0000-4000-8000-0000000000aa'
@@ -82,6 +82,24 @@ test('a 401 names the refused token and goes out again on the one that replaced 
   assert.deepEqual(d.api.map(r => r.authorization), ['Bearer tok-a1', 'Bearer tok-a2'])
   assert.deepEqual(d.outcomes().map(o => [o.status, o.gen ?? null]), [[401, 'g-tok-a1'], [200, null]])
   assert.deepEqual(d.leased()[1].refused, { id: 'a', gen: 'g-tok-a1' })
+})
+
+test('no Desktop sign-in after a leased 401, including when the original lease has expired', async () => {
+  const d = desk([lease('a', A, 'tok-a'), { active: false }], [401])
+  assert.ok((await d.send()).deny)
+  assert.deepEqual(d.api.map(r => r.authorization), ['Bearer tok-a'])
+  const blocked = desk([{ active: false, blocked: true }], [])
+  assert.ok((await blocked.send()).deny)
+  assert.equal(blocked.api.length, 0)
+  const off = desk([{ active: false }], [200])
+  assert.equal((await off.send()).value?.status, 200)
+  assert.deepEqual(off.api.map(r => r.authorization), ['Bearer desk'])
+})
+
+test('exhausted retries never submit a fourth request with Desktop credentials', async () => {
+  const d = desk([lease('a', A, 'a1', { has_fallback: true }), lease('b', B, 'b1'), lease('b', B, 'b2')], [429, 401, 401])
+  assert.ok((await d.send()).deny)
+  assert.deepEqual(d.api.map(r => r.authorization), ['Bearer a1', 'Bearer b1', 'Bearer b2'])
 })
 
 test('only the top-level metadata.user_id changes, byte for byte elsewhere', async () => {

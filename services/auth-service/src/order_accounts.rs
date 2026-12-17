@@ -103,20 +103,57 @@ impl Accounts {
                 .collect()
         }
     }
-    /// Claude accounts in the order Code 无感换号 tries them after a 429: the relay's order now (the
-    /// person's while auto order is off or held), then the accounts that take no part. None while
-    /// Claude's relay is off: the 429 reaches Claude 桌面 and the login stays where it is (12-07).
-    pub(super) fn relay_fallback_order(&self) -> Vec<String> {
-        if !self.db.automation.config.enabled.claude {
+    /// A manual Code login can leave for the relay. Merely removing the current
+    /// account (or importing an existing login) must never opt it into switching.
+    pub(super) fn manual_code(&self, current: &Account) -> bool {
+        current.provider == "claude"
+            && current.native
+            && self.db.automation.config.enabled.claude
+            && self.db.automation.manual_code.as_deref() == Some(&current.id)
+            && !self.rule(&current.id).is_some_and(|r| r.participate)
+    }
+
+    /// When the Code tab follows the CLI, both must be able to take the same target.
+    pub(super) fn code_target_filter(
+        &self,
+        current: &Account,
+    ) -> impl Fn(&Account) -> bool + use<> {
+        let same_team = self.manual_code(current)
+            && self.claude_desktop.code_relay_enabled()
+            && self.claude_desktop.running() != Some(false);
+        let team = if same_team {
+            self.claude_desktop
+                .desktop_identity()
+                .and_then(|d| d.org_uuid)
+                .filter(|org| Some(org.as_str()) == organization(current))
+        } else {
+            None
+        };
+        move |target| {
+            !same_team
+                || team
+                    .as_deref()
+                    .is_some_and(|org| organization(target) == Some(org))
+        }
+    }
+
+    /// Same-Team candidates only. A manual source never appears in this list.
+    pub(super) fn relay_fallback_order(&self, current: &Account) -> Vec<String> {
+        if !self.db.automation.config.enabled.claude
+            || !(self.rule(&current.id).is_some_and(|r| r.participate) || self.manual_code(current))
+        {
             return vec![];
         }
-        let mut ids = self.relay_order("claude");
-        for a in &self.db.accounts {
-            if a.provider == "claude" && !ids.contains(&a.id) {
-                ids.push(a.id.clone());
-            }
-        }
-        ids
+        self.relay_candidates(current, self.fable_in_use(current))
+            .filter_map(|(id, above)| {
+                let target = self.db.accounts.iter().find(|a| a.id == id)?;
+                (above == Some(true)
+                    && organization(current).is_some()
+                    && organization(current) == organization(target)
+                    && self.relay_ready(target))
+                .then_some(id)
+            })
+            .collect()
     }
     /// A changed order of one tool's participating accounts: the person dragged the queue.
     pub(super) fn order_moved(&self, old: &Config, new: &Config, provider: &str) -> bool {
@@ -140,7 +177,27 @@ impl Accounts {
     pub fn activate_by_person(&mut self, id: &str, confirmed: bool) -> Result<()> {
         let pending = self.person_switch(id)?;
         self.activate(id, confirmed)?;
+        self.remember_code_selection(id)?;
         self.await_person_switch(pending);
+        Ok(())
+    }
+
+    /// Record a selection only once the login has landed, including delayed external leases.
+    pub(super) fn remember_code_selection(&mut self, id: &str) -> Result<()> {
+        if self.signed_in("claude").is_some_and(|a| a.id == id) {
+            let outside = !self.rule(id).is_some_and(|r| r.participate);
+            if !outside && self.db.automation.manual_code.is_none() {
+                return Ok(());
+            }
+            self.db.automation.manual_code = outside.then(|| id.into());
+            if outside && self.db.automation.config.enabled.claude {
+                self.automation.next_check = 0;
+                self.automation.retry_after.remove(id);
+                self.quota.request(id, now());
+            }
+            self.sync_claude_desktop_relay(true);
+            self.save()?;
+        }
         Ok(())
     }
     pub fn relaunch_by_person(&mut self, id: &str) -> Result<()> {
@@ -223,6 +280,12 @@ impl Accounts {
             claude: signed_in("claude"),
         };
         let mut changed = false;
+        if self.db.automation.manual_code.is_some()
+            && self.db.automation.manual_code != current.claude
+        {
+            self.db.automation.manual_code = None;
+            changed = true;
+        }
         if let Some(seen) = &self.automation.seen {
             for provider in ["codex", "claude"] {
                 if current.get(provider).is_some() && seen.get(provider) != current.get(provider) {
@@ -521,10 +584,7 @@ impl Accounts {
             t.week_due(time),
             auto_order::percent(t.week_left.unwrap_or(0.0))
         );
-        let room = match t.slack {
-            Some(s) if s >= 1.0 => format!("富余约 {}", auto_order::span((s * 3600.0) as u64)),
-            _ => "没有富余时间".into(),
-        };
+        let room = t.slack_text();
         let (waiting, at) = if refill
             || t.five_left
                 .is_some_and(|f| f < line + auto_order::FIVE_HEADROOM)

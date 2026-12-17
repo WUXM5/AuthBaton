@@ -438,6 +438,19 @@ impl Runtime {
             .map(|a| a.account_id.clone())
     }
 
+    pub fn running(&self) -> Option<bool> {
+        Some(
+            self.shared
+                .as_ref()?
+                .overview
+                .lock()
+                .unwrap()
+                .as_ref()?
+                .desktop
+                .running,
+        )
+    }
+
     pub fn desktop_identity(&self) -> Option<DesktopIdentity> {
         let shared = self.shared.as_ref()?;
         let overview = shared.overview.lock().unwrap();

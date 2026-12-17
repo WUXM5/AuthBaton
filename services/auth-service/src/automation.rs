@@ -202,6 +202,10 @@ pub struct Run {
     pub tasks: Vec<Task>,
     pub created_at: u64,
     pub cancel_requested: bool,
+    /// Explicit removal. Equal source/target means stop the approved turns without changing
+    /// the login. Such a batch never sends turn/start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leave_source: bool,
     /// The source's latch that the batch's switch latch replaced, put back if the batch ends
     /// without having switched.
     #[serde(default)]
@@ -229,6 +233,10 @@ pub struct Latch {
 #[serde(default)]
 pub struct Store {
     pub config: Config,
+    /// An explicit Code selection outside the relay. It can hand off once at zero,
+    /// but is never a queue member, a reset candidate or a destination.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manual_code: Option<String>,
     pub run: Option<Run>,
     #[serde(alias = "reset_latches")]
     pub latches: HashMap<String, Latch>,
@@ -252,6 +260,7 @@ impl Default for Store {
     fn default() -> Self {
         Self {
             config: Config::default(),
+            manual_code: None,
             run: None,
             latches: HashMap::new(),
             last_message: String::new(),
@@ -273,7 +282,7 @@ impl Default for Store {
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
-    /// Back to an account ahead in the queue while the signed-in one still had quota.
+    /// Back to an account ahead, or back into the queue after a manual Code login ran out.
     SwitchBack,
     /// At the line, a card kept because its window resets soon anyway; switched instead.
     CardKept,
@@ -296,8 +305,18 @@ pub struct Job {
     pub stage: &'static str,
     pub handle: JoinHandle<Result<Value>>,
 }
+/// Short-lived plan returned by a read-only Codex probe. The UI sees only its nonce and count.
+pub struct LeaveProbe {
+    pub id: String,
+    pub source: String,
+    pub owner: String,
+    pub instance: String,
+    pub until: u64,
+    pub result: Option<Result<Vec<Task>>>,
+}
 #[derive(Default)]
 pub struct Runtime {
+    pub leave_probe: Option<LeaveProbe>,
     pub job: Option<Job>,
     pub next_check: u64,
     pub message: String,

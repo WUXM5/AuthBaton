@@ -743,7 +743,7 @@ fn a_signed_in_account_that_needs_signing_in_is_not_switched_away_from_by_the_qu
 }
 
 #[test]
-fn code_seamless_switching_tries_accounts_in_the_relays_order_then_the_rest() {
+fn code_seamless_switching_uses_only_eligible_members_in_queue_order() {
     let f = Fixture::new();
     let mut m = f.manager();
     claude_accounts(
@@ -769,10 +769,17 @@ fn code_seamless_switching_tries_accounts_in_the_relays_order_then_the_rest() {
     read(&mut m, "c", (10.0, Some(3)), (10.0, Some(150)));
     read(&mut m, "d", (0.0, None), (40.0, Some(100)));
     read(&mut m, "e", (0.0, None), (40.0, Some(20)));
-    // x takes no part in the relay: it comes after the queue.
-    assert_eq!(m.relay_fallback_order(), ["e", "d", "c", "x"]);
+    read(&mut m, "x", (0.0, None), (40.0, Some(30)));
+    let current = m.signed_in("claude").unwrap().clone();
+    assert_eq!(m.relay_fallback_order(&current), ["e", "d"]);
     m.hold("claude");
-    assert_eq!(m.relay_fallback_order(), ["c", "d", "e", "x"]);
+    assert_eq!(m.relay_fallback_order(&current), ["d", "e"]);
+    read(&mut m, "d", (99.0, Some(2)), (40.0, Some(100)));
+    assert_eq!(m.relay_fallback_order(&current), ["e"]);
+    assert!(
+        m.relay_fallback_order(&m.db.accounts[m.index("x").unwrap()])
+            .is_empty()
+    );
 }
 
 #[test]
@@ -783,9 +790,11 @@ fn code_seamless_switching_offers_no_other_account_while_claudes_relay_is_off() 
     let both = rules(&[("c", Order::SwitchOnly), ("d", Order::SwitchOnly)]);
     // Codex's relay on does not count for Claude.
     relay(&mut m, true, false, both.clone());
-    assert!(m.relay_fallback_order().is_empty());
+    read(&mut m, "d", (0.0, None), (40.0, Some(100)));
+    let current = m.signed_in("claude").unwrap().clone();
+    assert!(m.relay_fallback_order(&current).is_empty());
     relay(&mut m, true, true, both);
-    assert_eq!(m.relay_fallback_order().len(), 2);
+    assert_eq!(m.relay_fallback_order(&current), ["d"]);
 }
 
 /// Codex accounts a (signed in) and b, with the desktop connected on a.
@@ -882,4 +891,257 @@ fn waiting_for_codex_turns_reads_the_rollouts_at_most_once_a_minute() {
     tick(&mut m);
     assert_eq!(READS.load(Ordering::SeqCst), 2);
     assert_eq!(signed_in(&m, "codex"), "a");
+}
+
+#[test]
+fn relay_leave_switches_immediately_and_manual_code_returns_even_with_saved_reset_only() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(
+        &f,
+        &mut m,
+        &[("c", "org-1"), ("d", "org-1"), ("x", "org-1")],
+    );
+    relay(
+        &mut m,
+        false,
+        true,
+        rules(&[("c", Order::ResetOnly), ("d", Order::SwitchOnly)]),
+    );
+    read(&mut m, "c", (0.0, None), (20.0, Some(40)));
+    read(&mut m, "d", (10.0, Some(1)), (20.0, Some(80)));
+    read(&mut m, "x", (0.0, None), (10.0, Some(60)));
+    let mut stale = m.db.automation.config.clone();
+    stale.accounts[0].participate = false;
+    assert!(m.check_relay_edit(&stale).is_err());
+    assert_eq!(
+        m.leave_relay("c", None, false).unwrap()["relay_leave"]["state"],
+        "switched"
+    );
+    assert_eq!(signed_in(&m, "claude"), "d");
+    assert!(!m.rule("c").unwrap().participate);
+    assert_eq!(m.rule("c").unwrap().order, Order::ResetOnly);
+    assert!(!m.holding("claude"));
+    assert!(m.reset_job.is_none());
+    assert_eq!(m.db.accounts.len(), 3);
+    m.activate_by_person("c", true).unwrap();
+    read(&mut m, "c", (99.5, Some(2)), (40.0, Some(80)));
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "c");
+    assert_eq!(
+        m.relay_fallback_order(m.signed_in("claude").unwrap()),
+        ["d"]
+    );
+    assert_eq!(m.strategy_snapshot()["next_claude"], "d");
+    assert_eq!(m.strategy_snapshot()["manual_code"], "c");
+    assert!(queue(&m, "claude")["switch_back"].is_null());
+    let card = grant(json!(["five_hour"]), None);
+    m.quota.record_reading(
+        "c",
+        (100.0, Some(now() + 2 * H)),
+        (40.0, Some(now() + 80 * H)),
+        None,
+        Some(&card),
+        now(),
+    );
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "d");
+    assert!(!m.rule("c").unwrap().participate);
+    assert_eq!(m.rule("c").unwrap().order, Order::ResetOnly);
+    assert!(
+        m.relay_fallback_order(m.signed_in("claude").unwrap())
+            .is_empty()
+    );
+    assert!(m.reset_job.is_none());
+    assert!(m.db.automation.manual_code.is_none());
+}
+
+#[test]
+fn manual_code_waits_for_queue_recovery_while_order_is_held_and_never_joins() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(&f, &mut m, &[("queued", "team"), ("manual", "team")]);
+    let mut config = rules(&[("queued", Order::SwitchOnly), ("manual", Order::SwitchOnly)]);
+    config[1].participate = false;
+    relay(&mut m, false, true, config);
+    read(&mut m, "queued", (98.0, Some(1)), (40.0, Some(60)));
+    read(&mut m, "manual", (0.0, None), (40.0, Some(70)));
+    m.activate_by_person("manual", true).unwrap();
+    tick(&mut m);
+    assert!(!m.rule("manual").unwrap().participate);
+    read(&mut m, "manual", (100.0, Some(2)), (40.0, Some(70)));
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "manual");
+    assert!(m.relay_fallback_order(m.signed_in("claude").unwrap()).is_empty());
+    assert!(m.strategy_snapshot()["next_claude"].is_null());
+    assert_eq!(m.strategy_snapshot()["depleted_claude"], true);
+    assert!(queue(&m, "claude")["switch_back"].is_null());
+    assert!(m.holding("claude"));
+    read(&mut m, "queued", (0.0, None), (40.0, Some(60)));
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "queued");
+    assert!(!m.rule("manual").unwrap().participate);
+    assert_eq!(m.relay_order("claude"), ["queued"]);
+    read(&mut m, "manual", (0.0, None), (20.0, Some(70)));
+    read(&mut m, "queued", (100.0, Some(1)), (40.0, Some(60)));
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "queued");
+}
+
+#[test]
+fn manual_code_without_a_rule_uses_fresh_quota_and_survives_restart() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(&f, &mut m, &[("a", "team"), ("b", "team"), ("x", "team")]);
+    relay(
+        &mut m,
+        false,
+        true,
+        rules(&[("a", Order::SwitchOnly), ("b", Order::SwitchOnly)]),
+    );
+    m.auto_order_command("claude", "off").unwrap();
+    m.activate_by_person("x", true).unwrap();
+    assert!(m.rule("x").is_none());
+    drop(m);
+    let mut m = f.manager();
+    m.native_override = Some(f.native());
+    assert_eq!(m.db.automation.manual_code.as_deref(), Some("x"));
+    assert_eq!(m.quota_line("x"), Some(0.0));
+    read(&mut m, "a", (97.0, Some(1)), (10.0, Some(60)));
+    read(&mut m, "b", (20.0, Some(1)), (10.0, Some(60)));
+    m.quota
+        .record_claude("x", Some(now() + H), 100.0, now() - 301);
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "x");
+    m.mod_report(crate::claude_mod::Report {
+        limited: true,
+        windows: vec![],
+        model: None,
+    });
+    assert!(m.quota.requested("x"));
+    read(&mut m, "x", (25.0, Some(1)), (100.0, Some(60)));
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "b");
+    assert!(m.rule("x").is_none());
+    assert!(m.db.automation.manual_code.is_none());
+}
+
+#[test]
+fn manual_code_is_distinct_from_an_idle_removal_and_respects_the_master_switch() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(&f, &mut m, &[("a", "team"), ("b", "team")]);
+    let config = rules(&[("a", Order::SwitchOnly), ("b", Order::SwitchOnly)]);
+    relay(&mut m, false, true, config.clone());
+    m.client_running = |_| false;
+    read(&mut m, "a", (30.0, Some(1)), (40.0, Some(60)));
+    read(&mut m, "b", (100.0, Some(1)), (40.0, Some(60)));
+    m.leave_relay("a", None, false).unwrap();
+    read(&mut m, "a", (100.0, Some(1)), (40.0, Some(60)));
+    read(&mut m, "b", (10.0, Some(1)), (40.0, Some(60)));
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "a");
+    assert!(
+        m.relay_fallback_order(m.signed_in("claude").unwrap())
+            .is_empty()
+    );
+    m.activate_by_person("b", true).unwrap();
+    m.activate_by_person("a", true).unwrap();
+    m.stop_strategy("claude", true).unwrap();
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "a");
+    assert!(m.strategy_snapshot()["manual_code"].is_null());
+    assert!(
+        m.relay_fallback_order(m.signed_in("claude").unwrap())
+            .is_empty()
+    );
+    relay(&mut m, false, true, config);
+    assert!(m.db.automation.manual_code.is_none());
+}
+
+#[test]
+fn manual_code_fable_zero_only_matters_when_in_use_and_skips_depleted_fable_targets() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(&f, &mut m, &[("a", "team"), ("b", "team"), ("x", "team")]);
+    relay(
+        &mut m,
+        false,
+        true,
+        rules(&[("a", Order::SwitchOnly), ("b", Order::SwitchOnly)]),
+    );
+    m.activate_by_person("x", true).unwrap();
+    for (id, used) in [("a", 99.), ("b", 25.), ("x", 100.)] {
+        m.quota.record_reading(
+            id,
+            (60., Some(now() + H)),
+            (40., Some(now() + 50 * H)),
+            Some(used),
+            None,
+            now(),
+        );
+    }
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "x");
+    m.claude_mod.fable_at = Some(now());
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "b");
+    assert!(m.rule("x").is_none());
+}
+
+#[test]
+fn relay_leave_standby_off_and_last_idle_keep_native_login_and_switch() {
+    for enabled in [true, false] {
+        let f = Fixture::new();
+        let mut m = f.manager();
+        claude_accounts(&f, &mut m, &[("c", "org-1"), ("d", "org-1")]);
+        relay(
+            &mut m,
+            false,
+            enabled,
+            rules(&[("c", Order::SwitchOnly), ("d", Order::SwitchOnly)]),
+        );
+        if enabled {
+            assert_eq!(
+                m.leave_relay("d", None, false).unwrap()["relay_leave"]["state"],
+                "removed"
+            );
+            m.client_running = |_| false;
+        }
+        assert_eq!(
+            m.leave_relay("c", None, false).unwrap()["relay_leave"]["state"],
+            if enabled { "retained" } else { "removed" }
+        );
+        assert_eq!(signed_in(&m, "claude"), "c");
+        assert_eq!(m.db.automation.config.enabled.claude, enabled);
+        assert!(!m.rule("c").unwrap().participate);
+        assert_eq!(m.db.accounts.len(), 2);
+    }
+}
+
+#[test]
+fn relay_leave_unknown_quota_rechecks_and_failed_handoff_keeps_membership() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(&f, &mut m, &[("c", "org-1"), ("d", "org-2")]);
+    relay(
+        &mut m,
+        false,
+        true,
+        rules(&[("c", Order::SwitchOnly), ("d", Order::SwitchOnly)]),
+    );
+    assert_eq!(
+        m.leave_relay("c", None, false).unwrap()["relay_leave"]["token"],
+        "quota"
+    );
+    assert!(m.rule("c").unwrap().participate);
+    read(&mut m, "d", (0.0, None), (20.0, Some(80)));
+    assert!(
+        m.relay_fallback_order(m.signed_in("claude").unwrap())
+            .is_empty()
+    );
+    m.platform.vault_write("d", &json!("broken")).unwrap();
+    assert!(m.leave_relay("c", Some("quota"), false).is_err());
+    assert!(m.rule("c").unwrap().participate);
+    assert_eq!(signed_in(&m, "claude"), "c");
 }

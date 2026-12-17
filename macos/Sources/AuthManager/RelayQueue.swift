@@ -3,7 +3,7 @@ import SwiftUI
 
 // The relay that 换号与重置 used to hold, now on each tool's own page (11-25, Gemini 稿): the queue's header
 // with this tool's switch (11-28: Codex and Claude no longer share one) and the run history, each row's line and 见底时 opened in place, a drop that takes effect
-// as it lands, and the account that takes over beside 在用. Every change sends the whole config, confirm=true.
+// as it lands, and the account that takes over beside 在用. Leaving is a service decision, never a bulk rewrite.
 
 // MARK: 规则
 
@@ -26,6 +26,13 @@ enum RelayRules {
                 await service.antigravity("order", ids: order, drag: drag)
             }
             if holdUntil == 0 { await service.antigravity("resume") }
+            return
+        }
+        if provider == nil, let old = service.directory?.strategy?.config,
+           let leaving = config.accounts.first(where: { rule in
+               !rule.participate && old.accounts.contains { $0.id == rule.id && $0.participate }
+           }) {
+            await service.accountOperation("accounts.relay_leave", params: LoginParams(id: leaving.id))
             return
         }
         await service.accountOperation("accounts.strategy", params: LoginParams(
@@ -56,7 +63,7 @@ enum RelayRules {
         var points = ["在用的账号降到自己的见底线时，按它的「见底时」处理。"]
         var switching: [String] = []
         if joined.contains(where: { $0.order.switches && tool($0.id) == "codex" }) {
-            switching.append("Codex 换号前先暂停桌面里正在跑的任务，换完逐个接续")
+            switching.append("Codex 见底换号前先暂停桌面里正在跑的任务，换完逐个接续")
         }
         if joined.contains(where: { $0.prioritizesCredits && tool($0.id) == "codex" }) {
             points.append("开启积分优先的 Codex 账号有可用积分时，见底后继续用这个账号。套餐额度用完后，Codex 会自动扣积分。")
@@ -64,7 +71,7 @@ enum RelayRules {
         if joined.contains(where: { $0.order.switches && tool($0.id) == "claude" }) {
             switching.append("Claude 直接换默认登录，运行中的会话约 30 秒内改用新账号，被额度打断的会话要在原会话按一次回车继续；从不自动换 Claude 桌面对话")
         }
-        if !switching.isEmpty { points.append("换号从第 1 位往下找第一个没见底、能换的同类账号。" + switching.joined(separator: "；") + "。") }
+        if !switching.isEmpty { points.append("见底换号时，从第 1 位往下找第一个没见底、能换的同类账号。" + switching.joined(separator: "；") + "。") }
         if joined.contains(where: \.order.resets) {
             points.append("设成先重置、先换号或只重置的账号会自动用掉重置卡，不逐次弹窗：见底时用；卡离到期不到 30 分钟、额度用过时也会用。"
                           + (joined.contains { $0.order.resets && tool($0.id) == "claude" } ? "Claude 账号用的是官方排的下一张，不能选类别。" : ""))
@@ -100,7 +107,7 @@ extension AccountDirectory {
         return provider == "claude" ? strategy?.queue?.claude : provider == "codex" ? strategy?.queue?.codex : nil
     }
 
-    // The queue follows the week resets now: this tool's relay and its auto order on, and the person's order not held.
+    // The queue follows weekly slack now: this tool's relay and its auto order on, and the person's order not held.
     func autoOrdering(_ provider: String) -> Bool {
         relayOn(provider) && queue(provider)?.on == true && queue(provider)?.holdUntil == nil
     }
@@ -130,14 +137,14 @@ extension AccountDirectory {
         return back
     }
 
-    // While the person's order holds, the accounts whose week resets before they could use it up: the menu bar
+    // While the person's order holds, the accounts with little weekly slack: the menu bar
     // counts them among what needs a hand and opens the queue's page.
     var orderIssues: [Issue] {
         ["codex", "claude"].flatMap { provider -> [Issue] in
             guard relayOn(provider), let queue = queue(provider), queue.on, queue.holdUntil != nil else { return [] }
             return (queue.urgent ?? []).compactMap { id in
                 accounts.first { $0.id == id }.map {
-                    Issue(id: "order-\(id)", summary: "\($0.displayName) 周额度快过期", account: nil, page: provider == "claude" ? .claude : .codex)
+                    Issue(id: "order-\(id)", summary: "\($0.displayName) 周额度富余时间紧张", account: nil, page: provider == "claude" ? .claude : .codex)
                 }
             }
         }
@@ -231,7 +238,13 @@ struct RelayUndoToast: View {
     let provider: String
 
     var body: some View {
-        if let item = undo.item, item.provider == provider {
+        if let notice = service.relayNotice, notice.provider == provider {
+            Text(notice.text)
+                .font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.ink)
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(.regularMaterial, in: Capsule()).shadow(color: .black.opacity(0.12), radius: 9, y: 3)
+                .padding(.bottom, 14).allowsHitTesting(false)
+        } else if let item = undo.item, item.provider == provider {
             HStack(spacing: 9) {
                 Circle().fill(Palette.brand).frame(width: 6, height: 6)
                 AccountText(item.text).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
@@ -374,7 +387,28 @@ struct RelayQueueHeader: View {
 
 // MARK: 排序
 
-// ⇅ 按周额度 ⌄ or 固定顺序 ⌄ beside the queue's title (12-01, Gemini 稿): the order the queue follows, and in its popover
+enum RelayOrderCopy {
+    static let title = "按周额度富余时间自动排序"
+    static let early = "当前账号未见底也可能提前切换。"
+
+    static func priority(_ provider: String) -> String {
+        if provider == "antigravity" {
+            return "根据 Gemini 额度的消耗速度和重置时间，优先使用富余时间更少的账号。见底时才按队列换号。"
+        }
+        return "根据消耗速度和重置时间，优先使用富余时间更少的账号。"
+            + (provider == "codex" ? "只有在 Codex 没有任务运行时，才可能在见底前换号。" : early)
+    }
+
+    static func explanation(_ provider: String) -> String {
+        switch provider {
+        case "antigravity": priority(provider) + "拖动调整顺序后，自动排序暂停 10 小时。"
+        case "codex": priority(provider) + "手动调整顺序或另选账号后，自动排序暂停 10 小时。"
+        default: priority(provider) + "手动调整后保持 10 小时。"
+        }
+    }
+}
+
+// ⇅ 按富余时间 ⌄ or 固定顺序 ⌄ beside the queue's title (12-01, Gemini 稿): the order the queue follows, and in its popover
 // the switch with what it does for this tool. Turning it on or off takes effect at once.
 struct RelayOrderMenu: View {
     let provider: String
@@ -383,7 +417,7 @@ struct RelayOrderMenu: View {
 
     var body: some View {
         let held = queue.on && queue.holdUntil != nil
-        let title = queue.on ? (held ? "按周额度（已暂停）" : "按周额度") : "固定顺序"
+        let title = queue.on ? (held ? "按富余时间（已暂停）" : "按富余时间") : "固定顺序"
         Button { open.toggle() } label: {
             HStack(spacing: 4) {
                 Icon(.sort, size: 11, color: queue.on ? Palette.deep : Palette.ink2, weight: 2)
@@ -412,18 +446,15 @@ struct RelayOrderPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Text("按周额度到期自动排序").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
+                Text(RelayOrderCopy.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
                 Spacer(minLength: 0)
-                Toggle("按周额度到期自动排序", isOn: Binding(get: { on }, set: { value in
+                Toggle(RelayOrderCopy.title, isOn: Binding(get: { on }, set: { value in
                     Task { await RelayRules.order(value ? "on" : "off", provider, service) }
                 }))
                 .labelsHidden().toggleStyle(.switch).controlSize(.mini)
                 .disabled(service.accountBusy)
             }
-            Text(provider == "codex"
-                 ? "快重置且用不完的号排前面；只在 Codex 没有任务在跑时换回，不暂停任何对话。关掉时按固定顺序、见底才换。"
-                 : provider == "antigravity" ? "快重置且用不完的号排前面，见底时先换到它。手动改顺序后保持 10 小时。"
-                 : "快重置且用不完的号排前面；5 小时回满后自动换回第 1 位。手动改顺序后保持 10 小时。")
+            Text(RelayOrderCopy.explanation(provider))
                 .font(.system(size: 11)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
@@ -433,7 +464,7 @@ struct RelayOrderPanel: View {
 }
 
 // Under the queue's title, only when there is something to say (12-01, Gemini 稿): Claude's one-time word that the
-// queue now follows the week resets, and the person's order holding, amber when an account's week runs out unused.
+// queue now follows weekly slack, and the person's order holding, amber when an account has little slack.
 struct RelayOrderNotes: View {
     @EnvironmentObject private var service: ServiceController
     let directory: AccountDirectory
@@ -449,7 +480,7 @@ struct RelayOrderNotes: View {
     private var notice: some View {
         HStack(spacing: 9) {
             Icon(.sort, size: 13, color: Palette.brand, weight: 2)
-            Text("队列现在默认按周额度到期自动排序：快重置的号排前面，5 小时回满后自动换回第 1 位。")
+            Text("Claude 队列现在默认\(RelayOrderCopy.title)。富余时间越少越靠前，当前账号还没见底也可能提前换号。")
                 .font(.system(size: 11)).foregroundStyle(Palette.deep).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("关掉自动排序") { Task { await RelayRules.order("off", provider, service) } }
@@ -464,16 +495,17 @@ struct RelayOrderNotes: View {
 
     private func hold(_ until: Double, urgent: [ManagedAccount], queue: QueueStatus) -> some View {
         let left = When.span(to: Date(timeIntervalSince1970: until))
+        let resume = "已保留你的顺序，\(left)后恢复自动排序"
         let text: String
         if let first = urgent.first {
             let week = first.primaryWindows.first(where: \.isWeek)
             let resets = queue.accounts.first { $0.id == first.id }?.weekResetsAt
                 .flatMap { When.due(Date(timeIntervalSince1970: $0)) }.map { " \($0.text("重置"))，" } ?? ""
-            let who = urgent.count > 1 ? "\(first.displayName) 等 \(urgent.count) 个号周额度用不完。"
-                : "\(first.displayName) 周额度\(resets)" + (week.map { "还剩 \($0.remaining)% " } ?? "") + "用不完。"
-            text = who + "按你的顺序保持中，剩 \(left)恢复。"
+            let who = urgent.count > 1 ? "\(first.displayName) 等 \(urgent.count) 个账号的周额度"
+                : "\(first.displayName) 周额度" + (week.map { "还剩 \($0.remaining)%，" } ?? "") + resets
+            text = who + "富余时间紧张。" + resume
         } else {
-            text = "按你的顺序保持中，\(left)后恢复自动排序"
+            text = resume
         }
         let amber = !urgent.isEmpty
         return HStack(spacing: 9) {
@@ -483,7 +515,7 @@ struct RelayOrderNotes: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("现在恢复") { Task { await RelayRules.order("resume", provider, service) } }
                 .buttonStyle(.pill(amber ? .onAttention : .soft)).disabled(service.accountBusy)
-                .help("不再保持你的顺序，马上按周额度重新排")
+                .help("立即恢复按周额度富余时间排序")
         }
         .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 7)
         .background(amber ? Palette.attentionWash : Palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -655,7 +687,7 @@ struct RelayRuleEditor: View {
             Text("参与").font(.system(size: 11)).foregroundStyle(Palette.ink2)
             Toggle("参与", isOn: Binding(get: { rule.participate }, set: { on in change { $0.participate = on } }))
                 .labelsHidden().toggleStyle(.switch).controlSize(.mini)
-                .help("关掉就移出接力：见底时不会自动换走，也不会自动用重置卡")
+                .help("自动接力开启时，移出在用账号会先尝试换到队内可用账号。移出后只能手动换上。")
         }
     }
 
@@ -723,16 +755,20 @@ extension CodexStrategyOrder {
 
 // A pending switch back takes precedence over the next account selected for depletion.
 enum RelayPreview {
-    case next(ManagedAccount, rank: Int, rule: CodexStrategyConfig.Rule, back: QueueStatus.SwitchBack? = nil)
+    // A manual Code source has no active rule, even if it still has a saved one.
+    case next(ManagedAccount, rank: Int, rule: CodexStrategyConfig.Rule?, back: QueueStatus.SwitchBack? = nil)
     case empty
 }
 
 extension AccountDirectory {
     func relayPreview(for current: ManagedAccount) -> RelayPreview? {
         let provider = current.provider
-        guard let rule = rule(for: current.id), relayOn(provider), rule.participate, rule.order.switches else { return nil }
+        guard relayOn(provider) else { return nil }
+        let manual = provider == "claude" && strategy?.manualCode == current.id
+        let rule = manual ? nil : rule(for: current.id)
+        guard manual || (rule?.participate == true && rule?.order.switches == true) else { return nil }
         let order = relayOrder(provider)
-        if let back = switchBack(provider), let account = accounts.first(where: { $0.id == back.target }) {
+        if !manual, let back = switchBack(provider), let account = accounts.first(where: { $0.id == back.target }) {
             return .next(account, rank: (order.firstIndex(of: back.target) ?? 0) + 1, rule: rule, back: back)
         }
         if let id = relayNext(provider), let account = accounts.first(where: { $0.id == id }) {
@@ -868,7 +904,7 @@ private struct RelayNextStrip: View {
     let current: ManagedAccount
     let account: ManagedAccount
     let rank: Int
-    let rule: CodexStrategyConfig.Rule
+    let rule: CodexStrategyConfig.Rule?
     let directory: AccountDirectory
     let back: QueueStatus.SwitchBack?
     let switchNow: () -> Void
@@ -944,8 +980,10 @@ private struct RelayNextStrip: View {
     }
 
     private var position: some View {
-        PointerRank(text: "第 \(rank) 位", small: false,
-                    help: back == nil ? "当前账号见底时按规则接力" : "自动排序正在等待换回这个账号")
+        let help = if back != nil { "自动排序正在等待换回这个账号" }
+                   else if rule == nil { "额度用完后换回队列" }
+                   else { "当前账号见底时按规则接力" }
+        return PointerRank(text: "第 \(rank) 位", small: false, help: help)
     }
 
     private var summary: some View {
@@ -960,13 +998,17 @@ private struct RelayNextStrip: View {
             Rectangle().fill(Palette.brandLine).frame(width: 1, height: 24)
             if let back {
                 Text(Self.waiting(back).short).fontWeight(.semibold).monospacedDigit().foregroundStyle(Palette.deep)
-            } else {
+            } else if let rule {
                 HStack(spacing: 4) {
                     AccountText(name: current.displayName).lineLimit(1).truncationMode(.middle)
                     Text("额度降至 \(rule.below)% 时\(rule.relaySummary)").fixedSize()
                 }
                 .fontWeight(.medium).foregroundStyle(Palette.ink2)
                 .help(current.displayName + " · " + rule.explanation)
+            } else {
+                Text("额度用完后换回队列")
+                    .fontWeight(.medium).foregroundStyle(Palette.ink2)
+                    .help("手动换上的账号仍不参与接力。额度用完后，会自动换回队列里的可用账号。")
             }
             Spacer(minLength: 0)
             ViewThatFits(in: .horizontal) {
@@ -1072,7 +1114,7 @@ private struct RelayNextStrip: View {
                         Text(window.shortLabel).font(.system(size: 11)).foregroundStyle(Palette.ink3)
                     }
                     MiniBar(remaining: window.remaining, below: notch)
-                    Text(window.remaining >= 100 ? "未使用" : window.refill())
+                    Text(window.remaining == 100 && window.resetDate == nil ? "未使用" : window.refill())
                         .font(.system(size: 11)).monospacedDigit().foregroundStyle(Palette.ink3).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity)
@@ -1085,14 +1127,16 @@ private struct RelayNextStrip: View {
     static func waiting(_ back: QueueStatus.SwitchBack, now: Date = Date()) -> (short: String, title: String) {
         switch back.waiting {
         case "stay":
-            guard let at = back.at, let due = When.due(Date(timeIntervalSince1970: at), now: now) else { return ("马上", "马上换回") }
-            return due.minutes ? ("\(due.time) 分钟", "\(due.time) 分钟后换回")
-                : ([due.day, due.time].compactMap { $0 }.joined(separator: " "), due.text("换回"))
-        case "codex_tasks": return ("等任务", "Codex 任务结束后换回")
-        case "codex_blocked": return ("暂缓", "Codex 桌面现在换不了，能换时换回")
-        case "reading": return ("等最新额度", "拿到最新额度后换回")
-        default: return ("马上", "马上换回")
+            if let at = back.at, let due = When.due(Date(timeIntervalSince1970: at), now: now) {
+                return due.minutes ? ("\(due.time) 分钟", "\(due.time) 分钟后再判断是否换回")
+                    : ([due.day, due.time].compactMap { $0 }.joined(separator: " "), due.text("再判断是否换回"))
+            }
+        case "codex_tasks": return ("等任务", "Codex 任务结束后再判断是否换回")
+        case "codex_blocked": return ("暂缓", "Codex 桌面暂时无法换号")
+        case "reading": return ("等最新额度", "等待最新额度读数")
+        default: break
         }
+        return ("待换回", "等待换回")
     }
 }
 
@@ -1297,10 +1341,13 @@ struct RelayRunCard: View {
 
     var body: some View {
         let stuck = status.phase == "attention"
+        let stopping = run.source == run.target
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 9) {
                 if stuck { Icon(.alert, size: 14, color: Palette.attention) } else { ProgressView().controlSize(.small) }
-                AccountText((stuck ? "上次换号没确认完：" : "正在自动换号：") + "\(name(run.source)) → \(name(run.target))")
+                AccountText(stopping
+                            ? (stuck ? "请核对已停止的回合 · " : "正在停止当前回合 · ") + name(run.source)
+                            : (stuck ? "上次换号没确认完：" : "正在自动换号：") + "\(name(run.source)) → \(name(run.target))")
                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(stuck ? Palette.attentionText : Palette.deep).lineLimit(1)
                 Spacer(minLength: 7)
                 if stuck {
@@ -1317,7 +1364,8 @@ struct RelayRunCard: View {
                         HStack {
                             Text("会话 \(task.threadId.prefix(12))").font(.system(size: 11, design: .monospaced)).foregroundStyle(Palette.ink2)
                             Spacer()
-                            Text(task.label).font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                            Text(stopping && task.state == "paused" ? "已停止" : task.label)
+                                .font(.system(size: 11)).foregroundStyle(Palette.ink3)
                         }
                         .frame(height: 24)
                     }

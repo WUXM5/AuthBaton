@@ -71,6 +71,7 @@ struct AntigravityStatus: Decodable, Equatable, Sendable {
 
     // The person's last action, kept until dismissed; a sign-in carries the page to open and, once done, the account.
     struct Operation: Decodable, Equatable, Sendable {
+        let activeTurns: Int?
         let kind: String
         let account: String?
         let running: Bool

@@ -2162,13 +2162,30 @@ impl Accounts {
     /// The default login follows the account the Code relay moved to. An external row goes in
     /// with access leased for this use: asked for first when missing, and the switch follows it.
     fn relay_follow(&mut self, id: &str) {
-        if self.is_external(id)
-            && !self.db.accounts.iter().any(|a| a.id == id && a.native)
-            && self.external_switch_later(id) != Ok(false)
+        // A switch event can wait behind a quota check or a lease. The user may have removed
+        // the account, changed the default login or disabled the queue in the meantime.
+        if !self.claude_desktop_relay.wants_switch(id)
+            || !self.code_primary().is_some_and(|a| {
+                self.relay_fallback_order(a)
+                    .iter()
+                    .any(|candidate| candidate == id)
+            })
         {
             return;
         }
-        let _ = self.activate_native(id);
+        if self.is_external(id) && self.external_use_gate(id).is_err() {
+            self.relay_pending_switch = Some(id.into());
+            return;
+        }
+        if let Some(current) = self
+            .signed_in("claude")
+            .filter(|a| self.manual_code(a))
+            .cloned()
+        {
+            let _ = self.return_to_code_queue(&current, id);
+        } else {
+            let _ = self.activate_native(id);
+        }
     }
     /// An account the Code relay may use: one of this Mac's in good standing, or an external row
     /// in the relay that its source lends now.
@@ -2179,6 +2196,25 @@ impl Accounts {
             } else {
                 switch_target_ready(account).is_ok()
             }
+    }
+
+    /// Only a user-selected login can be the primary. With no CLI login, match the actual
+    /// Desktop identity; another account on the same Team is not a selection.
+    fn code_primary(&self) -> Option<&Account> {
+        if let Some(a) = self.signed_in("claude") {
+            return self.relay_ready(a).then_some(a);
+        }
+        let desktop = self.claude_desktop.desktop_identity()?;
+        self.db.accounts.iter().find(|a| {
+            self.relay_ready(a)
+                && a.metadata
+                    .as_ref()
+                    .and_then(|m| parse_claude_owner(&m.owner))
+                    .is_some_and(|(id, org)| {
+                        id == desktop.account_uuid
+                            && desktop.org_uuid.as_deref().is_none_or(|o| o == org)
+                    })
+        })
     }
 
     fn sync_claude_desktop_relay(&mut self, force: bool) {
@@ -2219,47 +2255,32 @@ impl Accounts {
                         desktop_account_uuid: desktop_acct,
                         desktop_org_uuid: desktop_org,
                         desktop_label,
-                        active: None,
-                        fallbacks: Vec::new(),
+                        ..Default::default()
                     });
             }
             return;
         }
 
-        // An external row takes part once it is in the relay (12-05); outside it stays out of
-        // Claude 桌面.
-        let active_candidate = self
-            .db
-            .accounts
+        let active_candidate = self.code_primary().cloned();
+        let manual = active_candidate
+            .as_ref()
+            .is_some_and(|a| self.manual_code(a));
+        let candidates = active_candidate
+            .as_ref()
+            .map(|a| self.relay_fallback_order(a))
+            .unwrap_or_default();
+        // Gate even the first Fable request, before the service has observed any model use.
+        let fable_low: Vec<String> = candidates
             .iter()
-            .find(|a| a.native && self.relay_ready(a))
-            .or_else(|| {
-                // Pure-Desktop users who added Code accounts without a pre-existing CLI default
-                // login have no `native` account until their first switch; pick a ready same-Team
-                // account (preferring the Desktop's current account UUID) so seamless switching
-                // and 429 failover work immediately.
-                let desk_org = desktop_org.as_deref()?;
-                let same_team = |a: &&Account| {
-                    self.relay_ready(a)
-                        && a.metadata
-                            .as_ref()
-                            .and_then(|m| parse_claude_owner(&m.owner))
-                            .is_some_and(|(_, org)| org == desk_org)
-                };
-                if let Some(desk_uuid) = desktop_acct.as_deref()
-                    && let Some(matched) = self.db.accounts.iter().find(|a| {
-                        same_team(a)
-                            && a.metadata
-                                .as_ref()
-                                .and_then(|m| parse_claude_owner(&m.owner))
-                                .is_some_and(|(acct, _)| acct == desk_uuid)
-                    })
-                {
-                    return Some(matched);
-                }
-                self.db.accounts.iter().find(same_team)
+            .filter(|id| {
+                self.rule(id).is_some_and(|r| {
+                    self.quota
+                        .fable_remaining(id, now())
+                        .is_some_and(|left| left <= f64::from(r.below))
+                })
             })
-            .cloned();
+            .cloned()
+            .collect();
         // An external row's login is renewed at its source and a cloud row's in the cloud: the
         // version leased tells it apart.
         let active_summary = active_candidate
@@ -2281,7 +2302,7 @@ impl Accounts {
             .unwrap_or_default();
         // Claude's relay decides whether there are fallbacks: turning it off drops them at once.
         let fp = format!(
-            "on:{}:{}:{}:{}:{}",
+            "on:{}:{}:{}:{}:{}:{manual}:{candidates:?}:{fable_low:?}",
             desktop_acct.as_deref().unwrap_or(""),
             desktop_org.as_deref().unwrap_or(""),
             active_summary,
@@ -2319,34 +2340,22 @@ impl Accounts {
         };
 
         let active = active_candidate.as_ref().and_then(&extract);
+        let unavailable = active.is_none()
+            && active_candidate
+                .as_ref()
+                .and_then(|a| parse_claude_owner(&a.metadata.as_ref()?.owner))
+                .is_some_and(|(uuid, org)| {
+                    desktop_org
+                        .as_deref()
+                        .map_or_else(|| desktop_acct.as_deref() == Some(uuid), |team| team == org)
+                });
 
         let mut fallbacks = Vec::new();
-        if let Some(active_acct) = &active {
-            for id in self.relay_fallback_order() {
-                if id == active_acct.id {
-                    continue;
-                }
-                let Some(acct) = self.db.accounts.iter().find(|a| a.id == id) else {
-                    continue;
-                };
-                if !self.relay_ready(acct) {
-                    continue;
-                }
-                let Some(owner) = acct.metadata.as_ref().map(|m| m.owner.as_str()) else {
-                    continue;
-                };
-                let Some((_, org_uuid)) = parse_claude_owner(owner) else {
-                    continue;
-                };
-                if org_uuid != active_acct.org_uuid {
-                    continue;
-                }
-                if let Some(obs) = self.quota.automation_observation(&acct.id, time)
-                    && obs.remaining <= 0.5
+        if active.is_some() {
+            for id in candidates {
+                if let Some(acct) = self.db.accounts.iter().find(|a| a.id == id)
+                    && let Some(candidate) = extract(acct)
                 {
-                    continue;
-                }
-                if let Some(candidate) = extract(acct) {
                     fallbacks.push(candidate);
                 }
             }
@@ -2355,6 +2364,9 @@ impl Accounts {
         self.claude_desktop_relay
             .sync(crate::claude_desktop_relay::RelaySyncInput {
                 enabled: true,
+                manual,
+                unavailable,
+                fable_low,
                 desktop_account_uuid: desktop_acct,
                 desktop_org_uuid: desktop_org,
                 desktop_label,
@@ -2387,15 +2399,22 @@ impl Accounts {
         if report.fable() {
             self.claude_mod.fable_at = Some(time);
         }
-        let current = self
-            .signed_in("claude")
-            .map(|a| (a.id.clone(), a.label.clone()));
+        let current = self.signed_in("claude");
+        let query = current.is_some_and(|a| {
+            if self.manual_code(a) {
+                return report.limited || report.primary_used() >= 100.0 || fable_started;
+            }
+            self.rule(&a.id).is_some_and(|rule| {
+                rule.participate
+                    && (report.limited
+                        || report.primary_used() >= 100.0 - f64::from(rule.below)
+                        || (fable_started && rule.order.switches()))
+            })
+        });
+        let current = current.map(|a| (a.id.clone(), a.label.clone()));
         if let Some((id, _)) = &current
             && self.db.automation.config.enabled.claude
-            && let Some(rule) = self.rule(id).filter(|r| r.participate)
-            && (report.limited
-                || report.primary_used() >= 100.0 - f64::from(rule.below)
-                || (fable_started && rule.order.switches()))
+            && query
             && time >= self.claude_mod.last_query + 30
         {
             self.claude_mod.last_query = time;
@@ -2429,12 +2448,14 @@ impl Accounts {
         self.quota.request(id, now());
         Ok(())
     }
-    /// The line at which the local strategy resets this account. Its quota is queried sooner as
-    /// it nears the line; other accounts keep the plain interval.
+    /// Poll sooner near an automatic reset, or near zero for a temporary Code selection.
     fn quota_line(&self, id: &str) -> Option<f64> {
         let config = &self.db.automation.config;
-        let provider = &self.db.accounts.iter().find(|a| a.id == id)?.provider;
-        if !config.enabled.on(provider) {
+        let account = self.db.accounts.iter().find(|a| a.id == id)?;
+        if self.manual_code(account) {
+            return Some(0.0);
+        }
+        if !config.enabled.on(&account.provider) {
             return None;
         }
         self.rule(id)
@@ -2544,6 +2565,8 @@ mod external_accounts;
 mod order_accounts;
 #[path = "pi_accounts.rs"]
 mod pi_accounts;
+#[path = "relay_leave.rs"]
+mod relay_leave;
 #[path = "reset_accounts.rs"]
 mod reset_accounts;
 #[path = "usage_accounts.rs"]

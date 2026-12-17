@@ -398,6 +398,17 @@ impl Runtime {
         Ok(())
     }
 
+    /// Positive evidence only. A quiet request stream does not imply an idle conversation.
+    pub fn live_sessions(&self) -> Vec<String> {
+        let state = self.shared.state.lock().unwrap();
+        state
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.inflight.values().any(|t| t.elapsed() < HEARTBEAT_STALE))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// A model request of a Claude Code session, as the mod reports it.
     pub fn mod_event(&self, event: &ModEvent) -> ModReply {
         let mut state = self.shared.state.lock().unwrap();

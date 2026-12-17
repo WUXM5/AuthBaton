@@ -19,6 +19,7 @@ import Vision
     @Published var quotaErrors: [String: String] = [:]
     @Published var accountError: String?
     @Published var accountErrorID: String?
+    @Published var relayNotice: (provider: String, text: String)?
     @Published var errorText: String?
     @Published var login: LoginAttempt?
     @Published var loginTarget: LoginTarget?
@@ -230,7 +231,7 @@ enum Fixture {
     // Claude's queue as the service ranks it in auto order (12-01, Gemini 稿 PendingGemOrderQueue). "order": ranked by the
     // weeks, a*** first with its five hours used up, beta-2 moved up and next, beta-3 (in use) moved down; "orderback":
     // a*** refilled, the queue waiting out the shortest stay to switch back to it ("orderbackother": across Teams); "orderhold": the person's order held;
-    // "orderurgent": held, with a***'s week running out unused; "ordernotice": the one-time notice; "orderrulesoff":
+    // "orderurgent": held, with little slack left for a***; "ordernotice": the one-time notice; "orderrulesoff":
     // Claude's relay off (its confirmation adds auto order).
     static func order(_ data: inout [String: Any], _ scenario: String, now: Double) {
         let format = ISO8601DateFormatter()
@@ -259,13 +260,13 @@ enum Fixture {
             account["usage"] = usage
             return account
         }
-        let week = held ? "周额度还剩 48%，照平时的用法约 19 小时用完，明天 11:00 重置，没有富余时间"
-            : "周额度还剩 48%，照平时的用法约 19 小时用完，明天 14:00 重置，富余约 2 小时"
+        let week = held ? "周额度还剩 48%，明天 11:00 重置，按历史消耗速度预计 19 小时后到见底线，没有富余时间"
+            : "周额度还剩 48%，明天 14:00 重置，按历史消耗速度预计 19 小时后到见底线，富余约 2 小时"
         let reasons = [
-            "c-a": cooling ? "5 小时额度用完了，回满后接着用它；" + week : week,
-            "c-b2": "周额度还剩 78%，照平时的用法约 37 小时用完，周四 09:00 重置，富余约 11 小时",
-            "c-b3": "周额度还剩 83%，照平时的用法约 40 小时用完，周五 16:00 重置，富余约 32 小时",
-            "c-b1": "周额度还剩 74%，照平时的用法约 35 小时用完，下周一 10:00 重置，富余约 4 天",
+            "c-a": cooling ? "5 小时额度见底，等待回满。" + week : week,
+            "c-b2": "周额度还剩 78%，周四 09:00 重置，按历史消耗速度预计 37 小时后到见底线，富余约 11 小时",
+            "c-b3": "周额度还剩 83%，周五 16:00 重置，按历史消耗速度预计 40 小时后到见底线，富余约 32 小时",
+            "c-b1": "周额度还剩 74%，下周一 10:00 重置，按历史消耗速度预计 35 小时后到见底线，富余约 4 天",
             "c-b4": "周额度见底，周四 09:00 重置",
         ]
         // Held, the relay goes by the person's order and nothing moved.
@@ -313,9 +314,9 @@ enum Fixture {
         let unopened = "周额度还没开始计时，留到最后用，免得提前开始算 7 天"
         let places: [[String: Any]] = [
             ["id": "synthetic-nova", "position": 1, "tier": 0, "slack_hours": 9, "week_resets_at": now + 29 * 3600, "move": "up", "cooling": false,
-             "reason": "周额度还剩 45%，照平时的用法约 20 小时用完，明天 22:00 重置，富余约 9 小时"],
+             "reason": "周额度还剩 45%，明天 22:00 重置，按历史消耗速度预计 20 小时后到见底线，富余约 9 小时"],
             ["id": "synthetic-orbit", "position": 2, "tier": 0, "slack_hours": 50, "week_resets_at": now + 4.6 * 86400, "cooling": false,
-             "reason": "周额度还剩 99%，照平时的用法约 60 小时用完，下周一 10:00 重置，富余约 2 天"],
+             "reason": "周额度还剩 99%，下周一 10:00 重置，按历史消耗速度预计 60 小时后到见底线，富余约 2 天"],
             ["id": "synthetic-team", "position": 3, "tier": 2, "cooling": false, "reason": unopened],
             ["id": "synthetic-p", "position": 4, "tier": 2, "move": "down", "cooling": false, "reason": unopened],
         ]
@@ -2827,7 +2828,7 @@ extension NSWindow {
         let strategy = check.lastCall("accounts.strategy") ?? ""
         check.expect(strategy.contains("\"codex\":true") && strategy.contains("\"confirm\":true"), "确认后打开 Codex 的开关，发送完整规则")
     }
-    section(31, "行内规则：关掉「参与」发送 participate:false；在用的号在队列里只留一行锚点") {
+    section(31, "行内规则：关掉「参与」请求移出；在用的号在队列里只留一行锚点") {
         Fixture.load("connected", into: state)
         select(.codex)
         check.visible("在上方", "在用的 orbit 在队列里留一行锚点")
@@ -2845,9 +2846,8 @@ extension NSWindow {
         // The credit preference switch is below the participation switch.
         if let toggle = toggle(beside: Driver.hits("参与", .exact)) {
             Driver.click(toggle)
-            for _ in 0..<10 where check.lastCall("accounts.strategy") == nil { Driver.settle(0.2) }
-            let rule = sentRules(check.lastCall("accounts.strategy")).first { $0["id"] as? String == "synthetic-p" }
-            check.expect(rule?["participate"] as? Bool == false && main.attachedSheet == nil, "关掉「参与」点了就发 participate:false，不弹框")
+            for _ in 0..<10 where check.lastCall("accounts.relay_leave") == nil { Driver.settle(0.2) }
+            check.expect(check.lastCall("accounts.relay_leave")?.contains("\"id\":\"synthetic-p\"") == true && check.lastCall("accounts.strategy") == nil, "关掉「参与」请求移出，等待服务核对")
         } else {
             check.expect(false, "找到规则行的「参与」开关")
         }
@@ -3494,6 +3494,7 @@ extension NSWindow {
         check.expect(!Driver.visible("默认开启", wait: 0.3), "标题后没有「默认开启」标签")
         check.expect(Driver.visible("为何输密码") && Driver.visible("装了什么") && Driver.visible("随时可撤"), "三点：为何输密码、装了什么、随时可撤")
         check.visible("2个账号已入队", "自动接力已就绪，写入队的号数")
+        check.visible("同时开启自动接力和自动排序", "新手引导区分自动接力和自动排序")
         snap("guide-relay")
         Driver.press("开启Claude桌面Code无感换号", .exact)
         check.expect(!Driver.hits("完成", .exact).isEmpty && !Driver.visible("授权并完成", wait: 0.3), "取消勾选后按钮变「完成」")
@@ -3632,7 +3633,7 @@ extension NSWindow {
             return anchors.contains { $0.window == view.window && abs(rect.midY - $0.rect.midY) < 14 && rect.minX > $0.rect.maxX - 2 && rect.minX - $0.rect.maxX < 40 }
         }
     }
-    section(52, "自动排序队列（12-01 Gemini 稿）：队列按服务给的顺序排，变位的号带 ↑ / ↓，冷却中的第 1 位带 ↺；悬停气泡写服务给的原因，只在自动排序开着时有；队列标题「按周额度」菜单里有开关和 Claude 的说明") {
+    section(52, "自动排序队列（12-01 Gemini 稿）：队列按服务给的顺序排，变位的号带 ↑ / ↓，冷却中的第 1 位带 ↺；悬停气泡写服务给的原因，只在自动排序开着时有；队列标题「按富余时间」菜单里有开关和 Claude 的说明") {
         main.setContentSize(NSSize(width: 1020, height: 1300))
         defer { main.setContentSize(NSSize(width: 1020, height: 765)); RelayHint.shared.id = nil }
         Fixture.load("order", into: state)
@@ -3641,37 +3642,42 @@ extension NSWindow {
                      && state.directory!.relayRules("claude").map(\.id) == ["c-a", "c-b3", "c-b2", "c-b1", "c-b4", "c-lab"], "顺序用服务给的，不用保存的手动顺序")
         check.expect(sameRow("第2位", "beta-2") && sameRow("第3位", "beta-3") && sameRow("第4位", "beta-1"), "队列行按服务顺序：beta-2 第 2 位，beta-3 第 3 位，beta-1 第 4 位")
         check.expect(Driver.count("第3位") >= 2, "在用卡底下也写第 3 位（和队列一致）")
-        // OCR reads 額 for 额 in the small chip now and then.
-        check.visible("按周", "队列标题写「按周额度」")
+        check.expect(RelayOrderCopy.title == "按周额度富余时间自动排序"
+                     && RelayOrderCopy.explanation("claude") == "根据消耗速度和重置时间，优先使用富余时间更少的账号。当前账号未见底也可能提前切换。手动调整后保持 10 小时。",
+                     "Claude 排序标题和完整说明")
+        check.expect(RelayOrderCopy.explanation("antigravity").contains("见底时才按队列换号")
+                     && !RelayOrderCopy.explanation("antigravity").contains("提前"), "Gemini 仅在见底时接力")
+        check.visible("按富余", "队列标题写「按富余时间」")
         check.expect(Driver.count("已见底") == 1, "冷却中的第 1 位不再另挂「已见底」，只有周额度用完的 beta-4 有")
-        check.expect(!Driver.visible("照平时的用法", wait: 0.3), "平时不显示原因")
+        check.expect(!Driver.visible("按历史消耗速度", wait: 0.3), "平时不显示原因")
         RelayHint.shared.id = "c-a"
-        check.expect(Driver.visible("回满后接着用它") && Driver.visible("5小时额度"), "悬停第 1 位：气泡写服务给的原因，另起一行写 5 小时额度几点回满")
+        check.expect(Driver.visible("见底，等待回满") && Driver.visible("5小时额度"), "悬停第 1 位：气泡写服务给的原因，另起一行写 5 小时额度几点回满")
         RelayHint.shared.id = "c-b1"
         check.visible("富余约4天", "紧凑队列里下一行的已见底账号不会挡住排序说明")
         RelayHint.shared.id = "c-b4"
         check.visible("周额度见底", "悬停 beta-4：写周额度见底")
         RelayHint.shared.id = nil
-        check.expect(!Driver.visible("回满后接着用它", wait: 0.3), "移开后气泡收起")
+        check.expect(!Driver.visible("见底，等待回满", wait: 0.3), "移开后气泡收起")
         state.calls.removeAll()
-        if !pressOrderChip("按周") { check.expect(false, "找到「按周额度」") }
-        check.visible("到期自动排序", "点开菜单：标题是按周额度到期自动排序")
-        check.visible("5小时回满后自动换回", "菜单里写 Claude 的说明")
+        if !pressOrderChip("按富余") { check.expect(false, "找到「按富余时间」") }
+        check.visible("富余时间自动排序", "点开菜单：标题是按周额度富余时间自动排序")
+        check.visible("未见底也可能提前切换", "菜单里写 Claude 的说明")
+        snap("order-popover")
         if let toggle = popoverSwitch() { Driver.click(toggle) } else { check.expect(false, "找到菜单里的开关") }
         for _ in 0..<10 where check.lastCall("accounts.auto_order") == nil { Driver.settle(0.2) }
         let off = check.lastCall("accounts.auto_order") ?? ""
         check.expect(off.contains("\"order_action\":\"off\"") && off.contains("\"provider\":\"claude\"") && main.attachedSheet == nil,
                      "关掉自动排序直接发 accounts.auto_order(claude, off)，不弹确认")
-        _ = pressOrderChip("按周")
+        _ = pressOrderChip("按富余")
         check.expect(popoverSwitch() == nil, "再点一下收起菜单")
         print("  → 保持中不排、不给原因")
         Fixture.load("orderhold", into: state)
         RelayHint.shared.id = "c-a"
-        check.expect(!Driver.visible("照平时的用法", wait: 0.4), "保持中（排序暂停）悬停不出原因")
+        check.expect(!Driver.visible("按历史消耗速度", wait: 0.4), "保持中（排序暂停）悬停不出原因")
         RelayHint.shared.id = nil
         print("  → 自动接力关着：没有排序菜单")
         Fixture.load("orderrulesoff", into: state)
-        check.expect(!Driver.visible("按周", wait: 0.4) && Driver.visible("自动接力关着"), "自动接力关着时队列标题没有排序菜单")
+        check.expect(!Driver.visible("按富余", wait: 0.4) && Driver.visible("自动接力关着"), "自动接力关着时队列标题没有排序菜单")
         print("  → Codex")
         Fixture.load("codexorder", into: state)
         select(.codex)
@@ -3679,11 +3685,11 @@ extension NSWindow {
         RelayHint.shared.id = "synthetic-team"
         check.visible("周额度还没开始计时", "悬停 Codex 的号同样写原因")
         RelayHint.shared.id = nil
-        if !pressOrderChip("按周") { check.expect(false, "找到 Codex 的「按周额度」") }
-        check.visible("没有任务在跑", "Codex 的说明写只在没有任务时换回")
-        _ = pressOrderChip("按周")
+        if !pressOrderChip("按富余") { check.expect(false, "找到 Codex 的「按富余时间」") }
+        check.visible("没有任务运行", "Codex 的说明写只在没有任务时换回")
+        _ = pressOrderChip("按富余")
         Fixture.load("codexorderoff", into: state)
-        check.expect(Driver.visible("固定顺序") && !Driver.visible("按周", wait: 0.3), "Codex 关着自动排序：标题写「固定顺序」")
+        check.expect(Driver.visible("固定顺序") && !Driver.visible("按富余", wait: 0.3), "Codex 关着自动排序：标题写「固定顺序」")
         state.calls.removeAll()
         if !pressOrderChip("固定顺序") { check.expect(false, "找到「固定顺序」") }
         if let toggle = popoverSwitch() { Driver.click(toggle) } else { check.expect(false, "找到 Codex 菜单里的开关") }
@@ -3762,10 +3768,20 @@ extension NSWindow {
         defer { main.setContentSize(NSSize(width: 1020, height: 765)); RelayHighlight.shared.previewOpen = false }
         Fixture.load("orderback", into: state)
         select(.claude)
+        // c-a has a running five-hour window with 0% reported usage after warm-up.
+        let five = state.directory?.accounts.first { $0.id == "c-a" }?.primaryWindows.first { !$0.isWeek }
+        guard let five, five.remaining == 100, five.resetDate != nil else {
+            check.expect(false, "合成账号的 5 小时额度满额且已开始计时"); return
+        }
+        let refill = five.refill()
+        check.visible(refill, "紧凑队列的 5 小时额度剩 100% 也显示回满时间")
         check.expect(Driver.text().contains { Driver.normalize($0).range(of: #"\d+分钟$"#, options: .regularExpression) != nil } && !Driver.visible("提前换", wait: 0.3),
                      "静止的提示条只写倒计时（N 分钟）和第 1 位，不露「提前换」")
         RelayHighlight.shared.previewOpen = true
-        check.expect(Driver.visible("分钟后换回") && Driver.visible("富余约2小时"), "展开后写「N 分钟后换回」，下面是服务给的原因")
+        check.expect(Driver.visible("分钟后再判断是否换回") && Driver.visible("富余约2小时"), "展开后写「N 分钟后再判断是否换回」，下面是服务给的原因")
+        check.expect(Driver.count(refill) >= 2 && !Driver.visible("未使用", wait: 0.3),
+                     "接力提示条和队列行都写满额窗口的回满时间")
+        snap("warmup-full-window")
         state.calls.removeAll()
         Driver.press("提前换", .suffix)
         check.expect((check.lastCall("accounts.activate") ?? "").contains("\"c-a\""), "「提前换」现在就换回 a***")
@@ -3776,35 +3792,37 @@ extension NSWindow {
         print("  → 第 1 位还在等 5 小时回满")
         Fixture.load("order", into: state)
         RelayHighlight.shared.previewOpen = true
-        check.expect(!Driver.visible("后换回", wait: 0.4) && Driver.visible("beta-2"), "等回满时提示条仍是见底接手的 beta-2")
+        check.expect(!Driver.visible("再判断是否换回", wait: 0.4) && Driver.visible("beta-2"), "等回满时提示条仍是见底接手的 beta-2")
         RelayHighlight.shared.previewOpen = false
         print("  → Codex")
         Fixture.load("codexorder", into: state)
         select(.codex)
         check.visible("等任务", "Codex 的提示条写「等任务」")
         RelayHighlight.shared.previewOpen = true
-        check.visible("任务结束后换回", "展开后写 Codex 任务结束后换回")
+        check.visible("任务结束后再判断是否换回", "展开后写 Codex 任务结束后再判断是否换回")
         check.visible("明天22:00重置", "展开后写服务给的原因")
         Driver.press("提前换", .suffix)
         check.expect(main.attachedSheet != nil, "Codex 的「提前换」走换号确认框")
         if let sheet = main.attachedSheet { Driver.escape(sheet) }
     }
-    section(54, "保持提示与老用户提示（12-01 Gemini 稿）：拖动或手动换号后保持 10 小时，标题写「已暂停」，白底条写多久后恢复和「现在恢复」；有号快用不完时同一条变琥珀点名；老用户一次性提示「知道了」「关掉自动排序」各发一次") {
-        main.setContentSize(NSSize(width: 1020, height: 1300))
+    section(54, "保持提示与老用户提示（12-01 Gemini 稿）：拖动或手动换号后保持 10 小时，标题写「已暂停」，白底条写多久后恢复和「现在恢复」；有号富余时间紧张时同一条变琥珀点名；老用户一次性提示「知道了」「关掉自动排序」各发一次") {
+        // Vision can omit the whole left half of the queue heading on a 1300 pt capture.
+        main.setContentSize(NSSize(width: 1020, height: 1040))
         defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
         Fixture.load("order", into: state)
         select(.claude)
-        check.expect(!Driver.visible("按你的顺序保持中", wait: 0.3) && !Driver.visible("队列现在默认", wait: 0.3), "正常自动排序时没有提示条")
+        check.expect(!Driver.visible("已保留你的顺序", wait: 0.3) && !Driver.visible("队列现在默认", wait: 0.3), "正常自动排序时没有提示条")
         Fixture.load("orderhold", into: state)
         check.visible("后恢复自动排序", "保持中：白底条写多久后恢复")
-        check.visible("暂停）", "保持中：标题写已暂停")
-        check.expect(!Driver.visible("用不完", wait: 0.3), "没有号快用不完时不点名")
+        snap("order-held")
+        check.visible("按富余时间（已暂停）", "保持中：标题写已暂停")
+        check.expect(!Driver.visible("富余时间紧张", wait: 0.3), "没有号富余时间紧张时不点名")
         state.calls.removeAll()
         if !Driver.press("现在恢复", .exact) { check.expect(false, "找到「现在恢复」") }
         let resume = check.lastCall("accounts.auto_order") ?? ""
         check.expect(resume.contains("\"order_action\":\"resume\"") && resume.contains("\"provider\":\"claude\""), "「现在恢复」发 accounts.auto_order(claude, resume)")
         Fixture.load("orderurgent", into: state)
-        check.visible("用不完", "有号快用不完：同一条变琥珀点名")
+        check.visible("富余时间紧张", "有号富余时间紧张：同一条变琥珀点名")
         check.visible("还剩48%", "点名的号写周额度还剩多少")
         print("  → 撤销拖动连保持一起撤回")
         let directory = state.directory!
@@ -3825,12 +3843,13 @@ extension NSWindow {
         check.expect((check.lastCall("accounts.strategy") ?? "").contains("\"hold_until\":0"), "拖动前没有保持：撤销发 hold_until 0，清掉拖动带来的保持")
         print("  → 老用户一次性提示")
         Fixture.load("ordernotice", into: state)
-        check.visible("队列现在默认按周额度到期自动排序", "老用户升级后队列标题下一条提示")
+        check.visible("队列现在默认按周额度富余时间自动排序", "老用户升级后队列标题下一条提示")
         state.calls.removeAll()
         if !Driver.press("知道了") { check.expect(false, "找到「知道了」") }
         check.expect((check.lastCall("accounts.auto_order") ?? "").contains("\"order_action\":\"dismiss\""), "「知道了」发 dismiss")
         state.calls.removeAll()
-        if !Driver.press("关掉自动排序") { check.expect(false, "找到「关掉自动排序」") }
+        // Vision sometimes reads the last glyph 序 as 厚. The action is asserted below.
+        if !Driver.press("关掉自动排", .prefix) { check.expect(false, "找到「关掉自动排序」") }
         check.expect((check.lastCall("accounts.auto_order") ?? "").contains("\"order_action\":\"off\"") && main.attachedSheet == nil, "「关掉自动排序」发 off，不弹框")
     }
     section(55, "开启自动接力确认框（12-01 Gemini 稿）：自动排序开着时多一段「没见底也可能换回」和保持 10 小时；自动排序关着的一边不写") {
@@ -3838,13 +3857,13 @@ extension NSWindow {
         select(.claude)
         if let toggle = switchBeside("自动接力") { Driver.click(toggle) } else { check.expect(false, "找到 Claude 的自动接力开关") }
         check.visible("开启Claude自动接力", "打开 Claude 的自动接力先弹确认框")
-        check.visible("排第1的号更紧", "确认框写没见底也可能换回")
-        check.visible("保持10小时", "确认框写拖动或手动换号后保持 10 小时")
+        check.visible("未见底也可能提前切换", "确认框写没见底也可能换回")
+        check.visible("暂停10小时", "确认框写拖动或手动换号后暂停自动排序 10 小时")
         if let sheet = main.attachedSheet { Driver.escape(sheet) }
         Fixture.load("off", into: state)
         select(.codex)
         if let toggle = switchBeside("自动接力") { Driver.click(toggle) } else { check.expect(false, "找到 Codex 的自动接力开关") }
-        check.expect(Driver.visible("开启Codex自动接力") && !Driver.visible("就算当前号还没见底", wait: 0.3), "自动排序没开的 Codex 确认框不写这一段")
+        check.expect(Driver.visible("开启Codex自动接力") && !Driver.visible("按周额度富余时间自动排序", wait: 0.3), "自动排序没开的 Codex 确认框不写这一段")
         if let sheet = main.attachedSheet { Driver.escape(sheet) }
     }
     section(56, "执行记录的两种新结果（12-01）：换回写「已换回」，省下重置卡改换号写「已换号」，消息行叫「原因」；不再显示成「未提交」") {
@@ -3858,16 +3877,16 @@ extension NSWindow {
         check.expect(!Driver.visible("未提交", wait: 0.3), "不再显示成「未提交」")
         Driver.press("完成", .exact)
     }
-    section(57, "菜单栏（12-01 Gemini 稿）：保持期间快用不完的号并进「N 件事要处理」；没保持时不点名；换号列表跟队列顺序") {
+    section(57, "菜单栏（12-01 Gemini 稿）：保持期间富余时间紧张的账号并进「N 件事要处理」；没保持时不点名；换号列表跟队列顺序") {
         main.orderOut(nil)
         defer { main.orderFrontRegardless() }
         Fixture.load("orderurgent", into: state)
         var panel = open(MenuBarPanel(openWindow: {}), size: NSSize(width: 306, height: 760))
-        check.expect(Driver.visible("件事要处理") && Driver.visible("a***@team.dev周额度快过期"), "保持中快用不完的号并进「N 件事要处理」")
+        check.expect(Driver.visible("件事要处理") && Driver.visible("a***@team.dev周额度富余时间紧张"), "保持中富余时间紧张的号并进「N 件事要处理」")
         panel.orderOut(nil)
         Fixture.load("order", into: state)
         panel = open(MenuBarPanel(openWindow: {}), size: NSSize(width: 306, height: 760))
-        check.expect(!Driver.visible("周额度快过期", wait: 0.3), "没在保持时不点名")
+        check.expect(!Driver.visible("周额度富余时间紧张", wait: 0.3), "没在保持时不点名")
         panel.orderOut(nil)
         Fixture.load("codexorder", into: state)
         panel = open(MenuBarPanel(openWindow: {}), size: NSSize(width: 306, height: 760))
@@ -4304,9 +4323,8 @@ extension NSWindow {
                      "Claude 队列行：右键列出账号详情、查询额度、移出自动接力、重新登录、重命名、执行记录、移除")
         state.calls.removeAll()
         context("beta-2", choose: "移出自动接力")
-        for _ in 0..<10 where check.lastCall("accounts.strategy") == nil { Driver.settle(0.2) }
-        let left = sentRules(check.lastCall("accounts.strategy")).first { $0["id"] as? String == "c-b2" }
-        check.expect(left?["participate"] as? Bool == false, "右键选「移出自动接力」发送 beta-2 不参与的规则")
+        for _ in 0..<10 where check.lastCall("accounts.relay_leave") == nil { Driver.settle(0.2) }
+        check.expect(check.lastCall("accounts.relay_leave")?.contains("\"id\":\"c-b2\"") == true && check.lastCall("accounts.strategy") == nil, "右键单独请求移出 beta-2")
         print("  → Antigravity")
         Fixture.load("antigravity", into: state)
         select(.antigravity)
@@ -4334,9 +4352,8 @@ extension NSWindow {
         if let relay = toggle(beside: Driver.hits("动接力").filter { $0.text.contains("参与") }) {
             check.expect(relay.state == .on, "参与接力的号，开关是开的")
             Driver.click(relay)
-            for _ in 0..<10 where check.lastCall("accounts.strategy") == nil { Driver.settle(0.2) }
-            let left = sentRules(check.lastCall("accounts.strategy")).first { $0["id"] as? String == "c-b4" }
-            check.expect(left?["participate"] as? Bool == false, "关掉「参与自动接力」发送 beta-4 不参与的规则")
+            for _ in 0..<10 where check.lastCall("accounts.relay_leave") == nil { Driver.settle(0.2) }
+            check.expect(check.lastCall("accounts.relay_leave")?.contains("\"id\":\"c-b4\"") == true && check.lastCall("accounts.strategy") == nil, "从详情页单独请求移出 beta-4")
             check.expect(check.lastCall("accounts.claude_desktop") == nil, "不动桌面的「下一个」")
         } else {
             check.expect(false, "找到「参与自动接力」开关")
@@ -4375,7 +4392,11 @@ extension NSWindow {
         let chatIndex = original.firstIndex { $0.id == "c-a" }!
         // Replay the rules actually sent, as the next service snapshot. The preview service only records calls.
         @MainActor func applyMembership(_ joined: Bool) -> Bool {
-            let rules = sentRules(check.lastCall("accounts.strategy"))
+            var rules = sentRules(check.lastCall("accounts.strategy"))
+            if !joined, check.lastCall("accounts.relay_leave")?.contains("\"id\":\"c-a\"") == true {
+                rules = (data["strategy"] as! [String: Any])["config"].flatMap { ($0 as? [String: Any])?["accounts"] as? [[String: Any]] } ?? []
+                rules[chatIndex]["participate"] = false
+            }
             var expected = original
             expected[chatIndex].participate = joined
             let sent = try! Fixture.decoder.decode([CodexStrategyConfig.Rule].self, from: JSONSerialization.data(withJSONObject: rules))
@@ -4464,6 +4485,33 @@ extension NSWindow {
         select(.antigravity)
         check.expect(PreviewUsageBackend.paceRequests.last == "antigravity", "Antigravity 使用独立的采样范围")
         check.expect(state.calls.isEmpty, "读取用量不会触发换号或改动接力规则")
+    }
+    section(83, "手动换到 Code 的队外账号用完后回队，仍不参与接力") {
+        main.setContentSize(NSSize(width: 1020, height: 916))
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
+        var data = Fixture.directory("inuse")
+        Fixture.config(&data) { config in
+            var rules = config["accounts"] as! [[String: Any]]
+            let index = rules.firstIndex { $0["id"] as? String == "c-b3" }!
+            rules[index]["participate"] = false
+            rules[index]["order"] = "reset_only"
+            config["accounts"] = rules
+        }
+        var strategy = data["strategy"] as! [String: Any]
+        strategy["manual_code"] = "c-b3"
+        data["strategy"] = strategy
+        state.directory = try! Fixture.decoder.decode(AccountDirectory.self, from: JSONSerialization.data(withJSONObject: data))
+        select(.claude)
+        check.expect(Driver.visible("额度用完后换回队列") && Driver.visible("下一个接力账号"), "手动使用队外账号时提示用完后回队")
+        // The saved order deliberately retains out-of-queue slots for later rejoining.
+        check.expect(state.directory?.rule(for: "c-b3")?.participate == false && state.directory?.relayNext("claude") == "c-a"
+                     && state.directory?.rule(for: "c-a")?.participate == true,
+                     "仍在队外，下一位来自服务给出的队内账号")
+        strategy.removeValue(forKey: "manual_code")
+        data["strategy"] = strategy
+        state.directory = try! Fixture.decoder.decode(AccountDirectory.self, from: JSONSerialization.data(withJSONObject: data))
+        Driver.settle()
+        check.expect(!Driver.visible("额度用完后换回队列", wait: 0.25), "仅移出后保留登录的账号不承诺回队")
     }
     section(81, "接力提示条：展开不推挤队列，键盘可查看、退出和提前换，整队见底后清除高亮") {
         main.setContentSize(NSSize(width: 1020, height: 916))

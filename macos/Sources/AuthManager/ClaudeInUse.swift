@@ -382,7 +382,7 @@ struct RankMark: View {
         .background(Palette.Low.chip, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Palette.Low.edge, lineWidth: 1))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(place)，5 小时额度回满后换回它")
+        .accessibilityLabel("\(place)，5 小时额度见底，等待回满")
     }
 }
 
@@ -793,10 +793,9 @@ struct ClaudeMiniQuota: View {
         Text(due.label).font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Palette.Low.time).lineLimit(1)
     }
 
-    // The 7-day window always says when it is back, the 5-hour one once it is used; a low one says it above the bar.
-    // A blank line keeps the bars level.
+    // Warm-up can start the clock while reported usage is still 0%. A low window shows the time above the bar.
     private func refillLine(_ window: AccountQuota) -> String {
-        guard !low(window), window.resetDate != nil, window.isWeek || window.remaining < 100 else { return " " }
+        guard !low(window), window.resetDate != nil else { return " " }
         return window.refill()
     }
 }

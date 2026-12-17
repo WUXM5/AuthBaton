@@ -6,8 +6,8 @@ import type { EngineInterface, Register } from 'claude-code'
 // swaps Authorization + metadata.user_id.account_uuid in place, handles 429 failover via a second
 // next() call, and Fails-Open to the unmodified Desktop request whenever AuthBaton is inactive.
 // A 401 on a leased token never reaches Claude Desktop (it would expire its own sign-in and end the
-// turn): the request goes out again on the token that replaced it, or on another same-Team account,
-// or unmodified.
+// turn): retry on a renewed token or an eligible same-Team queue member. With neither, do not
+// send the user's request on a different, unselected Desktop login.
 //
 // A terminal session follows the default login, which AuthBaton may keep as an access-only copy of
 // a login that is renewed elsewhere. A renewal refuses the earlier access at once, and Claude Code
@@ -23,6 +23,7 @@ const REDACTED = '[redacted]'
 
 type LeaseReply = {
   active?: boolean
+  blocked?: boolean
   id?: string
   label?: string
   account_uuid?: string
@@ -445,6 +446,11 @@ export const register: Register = on => {
     const model = extractModel(e.init?.body)
     const tried: string[] = []
     const firstLease = await fetchLease($, socketPath, tried, model)
+    const unavailable = { deny: '当前 Code 登录暂时不可用，接力队列里没有可接手的账号。请稍后重试或手动换号。' }
+    if (firstLease?.blocked) {
+      setStatus(state, $, undefined)
+      return unavailable
+    }
     if (!firstLease?.active || !firstLease.id || !firstLease.access_token || !firstLease.account_uuid) {
       setStatus(state, $, undefined)
       return next(e)
@@ -516,7 +522,7 @@ export const register: Register = on => {
           }
         }
         setStatus(state, $, undefined)
-        return next(e)
+        return unavailable
       }
 
       // Transparent in-request failover on 429 using Claude Code's native multi-send support.
@@ -570,6 +576,6 @@ export const register: Register = on => {
       return res
     }
 
-    return next(e)
+    return unavailable
   })
 }

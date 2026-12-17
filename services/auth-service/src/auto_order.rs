@@ -1,5 +1,5 @@
-//! 按周额度到期自动排序（12-01，docs/auto-order-onboarding-impl-contract-20261201.md）。每个工具的接力队列
-//! 按「离周重置的时间减去用完剩余周额度要的时间」（富余时间）排；消耗速度从额度读数累计，不含凭据。
+//! 按周额度富余时间自动排序（12-01，docs/auto-order-onboarding-impl-contract-20261201.md）。每个工具的接力队列
+//! 按「离周重置的时间减去预计用到见底线的时间」（富余时间）排；消耗速度从额度读数累计，不含凭据。
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -450,37 +450,41 @@ pub fn percent(v: f64) -> String {
     format!("{}%", v.round())
 }
 impl Scored {
+    /// Keep queue hints and pending early switches consistent for sub-hour slack.
+    pub fn slack_text(&self) -> String {
+        match self.slack {
+            Some(h) if h >= 1.0 => format!("富余约 {}", span_hours(h)),
+            Some(h) if h > 0.0 => "富余不足 1 小时".into(),
+            Some(_) => "没有富余时间".into(),
+            None => "富余时间未知".into(),
+        }
+    }
     /// One sentence on why the account sits where it does, for the queue's hover.
     pub fn reason(&self, now: u64) -> String {
         match self.why {
             Why::Slack => {
-                let slack = self.slack.unwrap_or(0.0);
-                let room = if slack < 1.0 {
-                    "没有富余时间".to_string()
-                } else {
-                    format!("富余约 {}", span_hours(slack))
-                };
                 let week = format!(
-                    "周额度还剩 {}，照平时的用法约 {}用完，{}，{room}",
+                    "周额度还剩 {}，{}，按历史消耗速度预计 {}后到见底线，{}",
                     percent(self.week_left.unwrap_or(0.0)),
-                    span_hours(self.need.unwrap_or(0.0)),
                     when("", self.week_resets_at.unwrap_or(now), now, "重置"),
+                    span_hours(self.need.unwrap_or(0.0)),
+                    self.slack_text(),
                 );
                 if self.cooling {
-                    format!("5 小时额度用完了，回满后接着用它；{week}")
+                    format!("5 小时额度见底，等待回满。{week}")
                 } else {
                     week
                 }
             }
             Why::NoWeekReset => "用过但还没拿到周额度重置时间，排在已开始计时的账号后面".into(),
-            Why::NoReading => "还没有额度读数，按手动顺序排".into(),
+            Why::NoReading => "还没有额度读数，排在已开始计时的账号后面".into(),
             Why::Unopened => "周额度还没开始计时，留到最后用，免得提前开始算 7 天".into(),
             Why::SignIn => "登录需要处理，不会换到它".into(),
             Why::WeekSpent => match self.week_resets_at {
                 Some(at) => format!("周额度见底，{}", when("", at, now, "重置")),
                 None => "周额度见底".into(),
             },
-            Why::FiveAfterWeek => "5 小时额度要到周额度重置以后才回满，这周用不上了".into(),
+            Why::FiveAfterWeek => "5 小时额度见底，周额度重置前不会回满".into(),
         }
     }
     /// "周额度明天 14:00 重置", as the record and the hover write the week reset.
@@ -555,6 +559,19 @@ mod tests {
         );
     }
     #[test]
+    fn reasons_distinguish_positive_subhour_slack_from_zero() {
+        let mut s = score(&input("b", 18.0, Some(16)), NOW);
+        s.slack = Some(0.0);
+        assert_eq!(s.slack_text(), "没有富余时间");
+        s.slack = Some(0.5);
+        assert!(s.reason(NOW).contains("富余不足 1 小时"));
+        assert!(s.reason(NOW).contains("后到见底线"));
+        s.slack = Some(1.0);
+        assert_eq!(s.slack_text(), "富余约 1 小时");
+        s.slack = None;
+        assert_eq!(s.slack_text(), "富余时间未知");
+    }
+    #[test]
     fn tiers_put_unusable_accounts_last_and_cooling_ones_in_place() {
         let mut cooling = input("cool", 48.0, Some(21));
         cooling.reading.as_mut().unwrap().five = Some(Window {
@@ -609,7 +626,11 @@ mod tests {
         assert_eq!(ranked[6].why, Why::SignIn);
         assert_eq!(ranked[7].why, Why::WeekSpent);
         assert_eq!(ranked[0].refill_at, Some(NOW + 3 * H));
-        assert!(ranked[0].reason(NOW).starts_with("5 小时额度用完了"));
+        assert!(
+            ranked[0]
+                .reason(NOW)
+                .starts_with("5 小时额度见底，等待回满。")
+        );
     }
     #[test]
     fn lead_uses_week_reset_when_both_have_no_slack_and_full_lead_from_lower_tiers() {

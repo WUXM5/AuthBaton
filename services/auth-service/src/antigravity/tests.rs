@@ -82,6 +82,7 @@ impl Fake {
             .unwrap()
             .push((port, method.into(), body.clone()));
         match method {
+            "GetAllCascadeTrajectories" => Ok(json!({"trajectorySummaries":{}})),
             "HasAuthToken" => {
                 let given = if port == DESKTOP {
                     self.keychain
@@ -703,6 +704,61 @@ fn a_sign_in_is_saved_while_the_keychain_cannot_be_read() {
     lab.settle(NOW + 1);
     assert_eq!(lab.snapshot(NOW + 1)["operation"]["ok"], true);
     assert_eq!(refresh_in_vault(&lab, &nova).as_deref(), Some("1//nova-2"));
+}
+
+#[test]
+fn relay_leave_hands_off_gemini_without_waiting_for_a_low_reading() {
+    let mut lab = Lab::new();
+    let (nova, orbit) = lab.two_accounts();
+    lab.rule(&nova, true, Order::SwitchFirst, 5);
+    lab.rule(&orbit, true, Order::SwitchFirst, 5);
+    lab.relay(true);
+    lab.rule(&nova, false, Order::SwitchFirst, 5);
+    lab.settle(NOW + 1);
+    let snapshot = lab.snapshot(NOW + 1);
+    assert_eq!(snapshot["current"], orbit);
+    assert_eq!(snapshot["operation"]["ok"], true);
+    assert!(
+        !lab.runtime
+            .shared
+            .as_ref()
+            .unwrap()
+            .state
+            .lock()
+            .unwrap()
+            .account(&nova)
+            .unwrap()
+            .rule
+            .participate
+    );
+    lab.rule(&orbit, false, Order::SwitchFirst, 5);
+    lab.settle(NOW + 2);
+    assert_eq!(lab.snapshot(NOW + 2)["current"], orbit);
+    assert!(
+        !lab.runtime
+            .shared
+            .as_ref()
+            .unwrap()
+            .state
+            .lock()
+            .unwrap()
+            .account(&orbit)
+            .unwrap()
+            .rule
+            .participate
+    );
+}
+
+#[test]
+fn relay_leave_counts_only_running_trajectories() {
+    assert_eq!(
+        running_turns(
+            &json!({"trajectorySummaries":{"idle":{"status":"CASCADE_RUN_STATUS_IDLE"},"one":{"status":"CASCADE_RUN_STATUS_BUSY"},"two":{"status":"CASCADE_RUN_STATUS_RUNNING"}}})
+        ),
+        Ok(2)
+    );
+    assert!(running_turns(&json!({"trajectorySummaries":{"a":{}}})).is_err());
+    assert!(running_turns(&json!({})).is_err());
 }
 
 #[test]

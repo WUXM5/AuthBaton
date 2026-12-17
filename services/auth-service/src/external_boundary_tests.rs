@@ -967,6 +967,45 @@ fn disconnecting_asks_to_switch_away_first_then_drops_rows_rules_and_the_pairing
 }
 
 #[test]
+fn manual_code_external_selection_returns_only_after_the_lease_lands_and_runs_out() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let native = f.native();
+    let mut lab = claude("lab", "SYNTHETIC-lab-refresh");
+    lab.credential["expiresAt"] = json!((now() + 3600) * 1000);
+    native.initialize(&f.platform, &lab).unwrap();
+    m.native_override = Some(native);
+    f.platform.vault_write("lab", &lab.encoded()).unwrap();
+    m.db.accounts.push(account("lab", &lab, true));
+    m.save().unwrap();
+    Center::new(vec![claude_entry("orbit")]);
+    connect(&mut m);
+    let orbit = ext(&m, "ref-orbit");
+    mode(&mut m, &orbit, "switch");
+    m.configure_strategy(
+        crate::automation::Config {
+            enabled: crate::automation::Enabled::both(true),
+            accounts: vec![relay_rule("lab")],
+        },
+        true,
+    )
+    .unwrap();
+    m.activate_by_person(&orbit, true).unwrap();
+    assert!(m.db.automation.manual_code.is_none());
+    m.external_tick();
+    assert!(m.manual_code(row(&m, &orbit)));
+    assert!(!m.external_joined(&orbit));
+    assert!(!m.relay_ready(row(&m, &orbit)));
+    m.quota.record_claude("lab", None, 15.0, now());
+    m.quota.record_claude(&orbit, None, 100.0, now());
+    m.automation_tick();
+    assert!(row(&m, "lab").native);
+    assert!(m.db.automation.manual_code.is_none());
+    assert!(!m.external_joined(&orbit));
+    assert!(!m.relay_ready(row(&m, &orbit)));
+}
+
+#[test]
 fn switching_claude_to_an_external_row_leases_for_the_use_and_writes_access_only() {
     let f = Fixture::new();
     let mut m = f.manager();

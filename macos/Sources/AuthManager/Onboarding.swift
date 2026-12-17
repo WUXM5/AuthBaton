@@ -494,6 +494,7 @@ struct ClaudeGuide: View {
     private var relayStep: some View {
         let code = directory.relay("claude").filter { $0.external == nil }
         let joined = code.filter { directory.rule(for: $0.id)?.participate == true }.count
+        let relay = directory.relayOn("claude") ? "已开启，见底时按账号规则处理。" : "默认关闭，可在「自动接力队列」标题栏开启。"
         let admin = directory.claudeDesktop?.codeRelay?.installState != "installed"
         return GuideFrame(glyph: .relay, title: "在桌面无感换号", lead: "让 Claude 桌面里的 Code 标签也用 AuthBaton 的账号",
                           step: "2 / 2", skip: "跳过", skipHelp: "先不开；之后可以在「换号与设置」里开", skipAction: skipRelay) {
@@ -529,8 +530,7 @@ struct ClaudeGuide: View {
                             if code.count >= 2, joined > 0 { Pill("\(joined) 个账号已入队", small: true).fixedSize() }
                         }
                         Text(code.count < 2 ? "再加 1 个 Code 账号后可在队列标题栏开启。"
-                             : directory.relayOn("claude") ? "已开启，额度见底时按队列顺序接手。"
-                             : "默认关闭；进入后可在「自动接力队列」标题栏打开，额度见底时按队列顺序接手。")
+                             : relay + "同时开启自动接力和自动排序时，" + RelayOrderCopy.early)
                             .font(.system(size: 11)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)

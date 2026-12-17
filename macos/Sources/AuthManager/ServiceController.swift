@@ -35,6 +35,8 @@ final class ServiceController: ObservableObject {
     }
     @Published private(set) var accountError: String?
     @Published private(set) var accountErrorID: String?
+    @Published private(set) var relayNotice: (provider: String, text: String)?
+    private var noticeExpiry: Task<Void, Never>?
     @Published private(set) var directoryError: String?
     @Published private(set) var accountBusy = false
     @Published private(set) var quotaRequests: Set<String> = []
@@ -238,6 +240,92 @@ final class ServiceController: ObservableObject {
         accountErrorID = nil
     }
 
+    private func relayMessage(_ text: String?, for account: ManagedAccount) {
+        noticeExpiry?.cancel()
+        guard let text else { relayNotice = nil; return }
+        relayNotice = (account.provider, text)
+        noticeExpiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { self?.relayNotice = nil }
+        }
+    }
+
+    // Only a service-verified set of current turns may offer a stop button. Closing the
+    // sheet, pressing Return or pressing Esc all leave both the account and the turns alone.
+    private func askToStop(_ account: ManagedAccount, count: Int, canStop: Bool) async -> Bool {
+        guard count > 0, let window = NSApp.keyWindow ?? NSApp.mainWindow else { return false }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "自动接力队列暂无可用账号"
+        alert.informativeText = canStop
+            ? "移出 \(account.label) 后，\(count) 个正在使用它的对话将终止当前回合。\n\n当前登录和对话记录会保留。"
+            : "\(account.label) 还有 \(count) 个对话正在进行。请先在客户端停止当前回合，再移出账号。"
+        let cancel = alert.addButton(withTitle: canStop ? "取消" : "知道了")
+        if canStop {
+            let stop = alert.addButton(withTitle: "停止并移出")
+            stop.hasDestructiveAction = true
+            stop.keyEquivalent = ""
+        }
+        alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
+        // AppKit clears a button's Escape shortcut when it becomes the default button.
+        // Limit these shortcuts to this sheet, including the numeric keypad's Enter.
+        let sheet = alert.window
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.window === sheet, [53, 36, 76].contains(event.keyCode) else { return event }
+            cancel.performClick(nil)
+            return nil
+        }
+        defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+        let choice = await alert.beginSheetModal(for: window)
+        return canStop && choice == .alertSecondButtonReturn
+    }
+
+    private func leaveRelay(_ account: ManagedAccount) async throws {
+        clearAccountError()
+        let path = socketPath
+        var request = LoginParams(id: account.id)
+        for _ in 0..<48 {
+            try Task.checkCancellation()
+            let params = request
+            let result = try await Task.detached {
+                try IPCClient.accounts(method: "accounts.relay_leave", params: params, socketPath: path)
+            }.value
+            if let next = result.directory { directory = next }
+            guard let leave = result.relayLeave else { break }
+            switch leave.state {
+            case "checking":
+                guard let token = leave.token else { break }
+                relayMessage("正在核对可用账号和对话…", for: account)
+                request = LoginParams(id: account.id, leave_token: token)
+                try await Task.sleep(for: .milliseconds(250))
+                continue
+            case "manual", "confirm":
+                relayMessage(nil, for: account)
+                let canStop = leave.state == "confirm" && leave.token != nil
+                guard await askToStop(account, count: leave.count ?? 0, canStop: canStop) else { return }
+                request = LoginParams(id: account.id, confirm: true, leave_token: leave.token)
+                continue
+            case "retained":
+                relayMessage("已移出自动接力，继续使用 \(account.label)", for: account)
+                return
+            case "switching":
+                let name = directory?.accounts.first { $0.id == leave.target }?.label ?? "下一个账号"
+                relayMessage("正在切换到 \(name)…", for: account)
+                return
+            case "stopping":
+                relayMessage("正在停止已确认的回合…", for: account)
+                return
+            case "removed", "switched":
+                relayMessage(nil, for: account)
+                return
+            default: break
+            }
+            break
+        }
+        relayMessage(nil, for: account)
+        accountError = "暂时无法确认可用账号或对话状态，未移出账号。请稍后重试。"
+    }
+
     func accountOperation(_ method: String, params: LoginParams = LoginParams()) async {
         guard !accountBusy else {
             accountError = "上一个操作还没完成，稍后再试"
@@ -247,6 +335,16 @@ final class ServiceController: ObservableObject {
         accountBusy = true
         defer { accountBusy = false }
         let path = socketPath
+        if method == "accounts.relay_leave" {
+            guard let account = directory?.accounts.first(where: { $0.id == params.id }) else { return }
+            do { try await leaveRelay(account) }
+            catch {
+                relayMessage(nil, for: account)
+                accountError = error.localizedDescription
+                accountErrorID = nil
+            }
+            return
+        }
         do {
             let result = try await Task.detached { try IPCClient.accounts(method: method, params: params, socketPath: path) }.value
             if let next = result.directory { directory = next }

@@ -240,7 +240,10 @@ impl Accounts {
                 return;
             }
             self.external.follow = None;
-            if let Err(message) = self.activate(&row, true) {
+            if let Err(message) = self
+                .activate(&row, true)
+                .and_then(|_| self.remember_code_selection(&row))
+            {
                 self.notice = Some(format!("没有换上外部账号：{message}"));
             }
             return;

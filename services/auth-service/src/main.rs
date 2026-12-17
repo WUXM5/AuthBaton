@@ -85,6 +85,7 @@ struct AccountParams {
     endpoint: Option<String>,
     cloud_account_id: Option<String>,
     strategy: Option<automation::Config>,
+    leave_token: Option<String>,
     before: Option<String>,
     limit: Option<usize>,
     hour: Option<u8>,
@@ -284,11 +285,17 @@ fn response(
                             params.limit,
                         );
                     }
-                    "accounts.strategy" => {
-                        manager.configure_strategy(
-                            params.strategy.ok_or("缺少额度策略")?,
+                    "accounts.relay_leave" => {
+                        answer = Some(manager.leave_relay(
+                            params.id.as_deref().ok_or("缺少账号标识")?,
+                            params.leave_token.as_deref(),
                             params.confirm == Some(true),
-                        )?;
+                        )?);
+                    }
+                    "accounts.strategy" => {
+                        let config = params.strategy.ok_or("缺少额度策略")?;
+                        manager.check_relay_edit(&config)?;
+                        manager.configure_strategy(config, params.confirm == Some(true))?;
                         let provider = params.provider.as_deref();
                         match (params.hold_until, params.drag) {
                             (Some(until), _) => {

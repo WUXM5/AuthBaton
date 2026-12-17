@@ -10,6 +10,12 @@ enum CreditHold {
     Verifying,
 }
 
+pub(super) enum BatchPurpose {
+    Relay(Option<String>),
+    Handoff,
+    Stop { owner: String, approved: Vec<Task> },
+}
+
 impl Accounts {
     pub fn configure_strategy(
         &mut self,
@@ -40,12 +46,22 @@ impl Accounts {
             self.hold(provider);
         }
         self.db.automation.config = config;
+        if self
+            .db
+            .automation
+            .manual_code
+            .as_deref()
+            .is_some_and(|id| self.rule(id).is_some_and(|r| r.participate))
+        {
+            self.db.automation.manual_code = None;
+        }
         self.db.automation.last_message =
             "策略已保存；逐账号独立检查主额度，重置不依赖桌面连接".into();
         self.automation.message.clear();
         self.automation.account_messages.clear();
         self.automation.retry_after.clear();
         self.automation.next_check = 0;
+        self.sync_claude_desktop_relay(true);
         self.save()
     }
     /// Turns one tool's relay off. A run only ever moves Codex 桌面, so only Codex's stops it.
@@ -65,6 +81,7 @@ impl Accounts {
             )
         };
         self.automation.message.clear();
+        self.sync_claude_desktop_relay(true);
         self.save()
     }
     pub fn forget_strategy(&mut self, confirmed: bool) -> Result<()> {
@@ -133,6 +150,7 @@ impl Accounts {
             "message":message,
             "last_at":store.last_at,
             "next_claude":self.next_target("claude"),
+            "manual_code":self.signed_in("claude").filter(|a| self.manual_code(a)).map(|a| &a.id),
             "next_codex":self.next_target("codex"),
             "depleted_claude":self.relay_depleted("claude"),
             "depleted_codex":self.relay_depleted("codex"),
@@ -291,6 +309,16 @@ impl Accounts {
         current: &Account,
         observation: &automation::Observation,
     ) -> (Action, Option<String>) {
+        if self.manual_code(current) {
+            // Ignore the account's saved order, floor, cards and prior relay episode.
+            let action = if self.manual_code_exhausted(current, observation) {
+                self.relay_target(current, self.fable_in_use(current))
+                    .map_or(Action::None, Action::Switch)
+            } else {
+                Action::None
+            };
+            return (action, None);
+        }
         let Some(rule) = self.rule(&current.id).filter(|r| r.participate) else {
             return (Action::None, None);
         };
@@ -334,18 +362,19 @@ impl Accounts {
     /// `current` and is ready, with whether it is above its own line, or none while it has no
     /// fresh reading. The one walk the switch, the page's next account and its word that the
     /// queue is depleted go by.
-    fn relay_candidates<'a>(
+    pub(super) fn relay_candidates<'a>(
         &'a self,
         current: &'a Account,
         fable: bool,
     ) -> impl Iterator<Item = (String, Option<bool>)> + 'a {
+        let can_take_code = self.code_target_filter(current);
         self.relay_order(&current.provider)
             .into_iter()
             .filter(|id| *id != current.id)
             .filter_map(move |id| {
                 let r = self.rule(&id)?;
                 let account = self.db.accounts.iter().find(|a| a.id == r.id)?;
-                if !self.strategy_account_ready(account) {
+                if !can_take_code(account) || !self.strategy_account_ready(account) {
                     return None;
                 }
                 let usage = self.quota.automation_observation(&account.id, now());
@@ -374,6 +403,9 @@ impl Accounts {
     fn relay_source(&self, provider: &str) -> Option<&Account> {
         let config = &self.db.automation.config;
         let current = self.signed_in(provider)?;
+        if self.manual_code(current) {
+            return Some(current);
+        }
         let rule = self.rule(&current.id).filter(|r| r.participate)?;
         (config.enabled.on(provider)
             && rule.order.switches()
@@ -432,8 +464,26 @@ impl Accounts {
             .then(|| self.quota.expiring_credit(&account.id, now()))
             .flatten()
     }
+    fn manual_code_exhausted(
+        &self,
+        current: &Account,
+        observation: &automation::Observation,
+    ) -> bool {
+        observation.remaining == 0.0
+            || (self.fable_in_use(current)
+                && self.quota.fable_remaining(&current.id, now()) == Some(0.0))
+    }
+
     /// Plain-language state of an account the strategy leaves alone on this check.
     fn strategy_waiting(&self, account: &Account, observation: &automation::Observation) -> String {
+        if self.manual_code(account) {
+            return if self.manual_code_exhausted(account, observation) {
+                "额度已用完，队列里有可用账号时自动换回"
+            } else {
+                "手动换上，额度用完后换回接力队列"
+            }
+            .into();
+        }
         let rule = self.rule(&account.id).unwrap();
         let depleted = observation.remaining <= f64::from(rule.below);
         if !depleted && !self.fable_low(account) {
@@ -524,7 +574,7 @@ impl Accounts {
         self.automation.next_check = now() + 5;
         let enabled = self.db.automation.config.enabled;
         let run = self.db.automation.run.is_some();
-        let ids: Vec<_> = self
+        let mut ids: Vec<_> = self
             .db
             .automation
             .config
@@ -540,6 +590,11 @@ impl Accounts {
             })
             .map(|r| r.id.clone())
             .collect();
+        // This is the work list, not the relay queue. The temporary source may
+        // have no rule at all. Keep it out of ranking and all destination lists.
+        if let Some(current) = self.signed_in("claude").filter(|a| self.manual_code(a)) {
+            ids.insert(0, current.id.clone());
+        }
         self.automation
             .account_messages
             .retain(|id, _| ids.contains(id));
@@ -579,7 +634,9 @@ impl Accounts {
                 continue;
             };
             let expiring = self.expiring_credit(&account, &observation);
-            if let Some(latch) = self.db.automation.latches.get(&id) {
+            if !self.manual_code(&account)
+                && let Some(latch) = self.db.automation.latches.get(&id)
+            {
                 let newer = observation.checked_at >= latch.created_at;
                 if newer && observation.remaining > f64::from(latch.threshold) {
                     self.db.automation.latches.remove(&id);
@@ -623,10 +680,15 @@ impl Accounts {
                     observation.remaining,
                     expiring.is_some(),
                 ),
+                Action::Switch(target) if self.manual_code(&account) => {
+                    self.return_to_code_queue(&account, &target)
+                }
                 Action::Switch(target) if account.provider == "claude" => {
                     self.switch_claude(&account, &target, observation.remaining, kept)
                 }
-                Action::Switch(target) => self.prepare_automation(&account, &target, kept),
+                Action::Switch(target) => {
+                    self.prepare_automation(&account, &target, BatchPurpose::Relay(kept))
+                }
             };
             match result {
                 Ok(()) => {
@@ -748,6 +810,31 @@ impl Accounts {
         };
         Ok(())
     }
+    /// A one-way handoff. A failed switch leaves the selection intact for the next check.
+    pub(super) fn return_to_code_queue(
+        &mut self,
+        current: &Account,
+        target_id: &str,
+    ) -> Result<()> {
+        self.transfer_guard(target_id, true)?;
+        self.activate_native(target_id)?;
+        self.db.automation.manual_code = None;
+        let target = &self.db.accounts[self.index(target_id)?].label;
+        let message = format!("{} 额度已用完，已换回 {target}", current.label);
+        self.note_record(
+            "claude",
+            automation::Reason::SwitchBack,
+            &current.id,
+            target_id,
+            message.clone(),
+            60,
+        );
+        self.automation.message = message.clone();
+        self.db.automation.last_message = message;
+        self.db.automation.last_at = Some(now());
+        self.save()
+    }
+
     /// Claude has no batch to pause or resume: the switch is one locked write of the default
     /// login, after which running sessions move to the target within 30 s.
     fn switch_claude(
@@ -808,36 +895,54 @@ impl Accounts {
         self.db.automation.last_at = Some(now());
         self.save()
     }
-    fn prepare_automation(
+    pub(super) fn prepare_automation(
         &mut self,
         current: &Account,
         target_id: &str,
-        kept: Option<String>,
+        purpose: BatchPurpose,
     ) -> Result<()> {
-        if self.is_external(target_id) {
-            self.external_use_gate(target_id)?;
-        }
-        // Read and validate both credentials before even preparing a task interruption batch.
-        let source = self.bundle(current)?;
-        let target = self.bundle(&self.db.accounts[self.index(target_id)?])?;
-        let source_owner = source.access_metadata()?.owner;
-        let target_meta = target.access_metadata()?;
-        if target_meta.expires_at.is_none_or(|t| t <= now() + 60) {
-            return Err("候选凭据即将到期，未暂停任务");
-        }
-        crate::desktop::external_auth(&target)?;
+        let leave_source = !matches!(purpose, BatchPurpose::Relay(_));
+        let (source_owner, target_owner, approved, kept) = match purpose {
+            BatchPurpose::Stop { owner, approved } => {
+                if current.id != target_id || approved.is_empty() {
+                    return Err("没有已确认要停止的回合");
+                }
+                (owner.clone(), owner, approved, None)
+            }
+            switch => {
+                if self.is_external(target_id) {
+                    self.external_use_gate(target_id)?;
+                }
+                // Read and validate both credentials before preparing a switch.
+                let source = self.bundle(current)?;
+                let target = self.bundle(&self.db.accounts[self.index(target_id)?])?;
+                let source_owner = source.access_metadata()?.owner;
+                let target_meta = target.access_metadata()?;
+                if target_meta.expires_at.is_none_or(|t| t <= now() + 60) {
+                    return Err("候选凭据即将到期，未暂停任务");
+                }
+                crate::desktop::external_auth(&target)?;
+                let kept = if let BatchPurpose::Relay(kept) = switch {
+                    kept
+                } else {
+                    None
+                };
+                (source_owner, target_meta.owner, vec![], kept)
+            }
+        };
         let id = random_id()?;
         self.db.automation.run = Some(Run {
             id: id.clone(),
             source: current.id.clone(),
             target: target_id.into(),
             source_owner: source_owner.clone(),
-            target_owner: target_meta.owner.clone(),
+            target_owner: target_owner.clone(),
             instance: self.desktop.instance.clone().ok_or("桌面实例尚未确认")?,
-            tasks: vec![],
+            tasks: approved,
             phase: Phase::Preparing,
             created_at: now(),
             cancel_requested: false,
+            leave_source,
             earlier_latch: None,
         });
         self.save()?; // Keep the batch ID even when prepare creates a receipt but its reply is lost.
@@ -860,7 +965,7 @@ impl Accounts {
         self.automation.job = Some(AutoJob {
             stage: "prepare",
             handle: std::thread::spawn(move || {
-                client.raw("auto_prepare",json!({"batchId":id,"instance":instance,"owner":source_owner,"targetOwner":target_meta.owner,"retireBatch":retired}))
+                client.raw("auto_prepare",json!({"batchId":id,"instance":instance,"owner":source_owner,"targetOwner":target_owner,"retireBatch":retired}))
             }),
         });
         Ok(())
@@ -878,6 +983,21 @@ impl Accounts {
         let _ = self.save();
     }
     fn finish_automation(&mut self, stage: &str, result: Result<Value>) -> Result<()> {
+        if stage == "leave_probe" {
+            if let Some(probe) = self.automation.leave_probe.as_mut() {
+                probe.result = Some(result.and_then(|value| {
+                    if value["owner"] != probe.owner || value["instance"] != probe.instance {
+                        return Err("桌面账号已变化，请重新移出");
+                    }
+                    let tasks = decode_tasks(&value)?;
+                    if tasks.is_empty() {
+                        probe.until = now() + 2;
+                    }
+                    Ok(tasks)
+                }));
+            }
+            return Ok(());
+        }
         if stage == "prepare" {
             let value = result?;
             if value["ok"] != true {
@@ -903,13 +1023,54 @@ impl Accounts {
                 return Err("准备时桌面身份或实例已变化，尚未暂停任务");
             }
             let tasks = decode_tasks(&value)?;
+            let changed = run.leave_source
+                && run.target == run.source
+                && tasks.iter().any(|t| {
+                    !run.tasks
+                        .iter()
+                        .any(|old| old.thread_id == t.thread_id && old.turn_id == t.turn_id)
+                });
+            let target_lost = run.leave_source
+                && run.target != run.source
+                && !self.signed_in("codex").is_some_and(|a| {
+                    a.id == run.source
+                        && self
+                            .relay_candidates(a, false)
+                            .any(|(id, above)| id == run.target && above == Some(true))
+                });
             self.desktop.observed(&value)?;
             let run = self.db.automation.run.as_mut().unwrap();
+            if changed || target_lost {
+                run.cancel_requested = true;
+                self.automation.message = if changed {
+                    "进行中的对话已变化，未停止对话。请重新移出"
+                } else {
+                    "目标账号已不可用，未停止对话。请重新移出"
+                }
+                .into();
+                return self.automation_call("leave_changed", "auto_cancel", None);
+            }
             run.tasks = tasks;
             run.phase = Phase::Pausing;
             return self.save();
         }
-        if stage == "cancel" || stage == "complete" {
+        if stage == "leave_complete" {
+            result?;
+            let run = self.db.automation.run.as_ref().ok_or("缺少移出记录")?;
+            if run.cancel_requested {
+                self.db.automation.run = None;
+                self.automation.message = "移出已取消，请在 Codex 核对已停止的回合".into();
+                return self.save();
+            }
+            let id = run.source.clone();
+            self.mark_relay_left(&id)?;
+            self.db.automation.run = None;
+            self.automation.message.clear();
+            self.db.automation.last_message = "已停止当前回合并移出自动接力，保留当前登录".into();
+            self.db.automation.last_at = Some(now());
+            return self.save();
+        }
+        if stage == "cancel" || stage == "complete" || stage == "leave_changed" {
             result?;
             let resumed = self.db.automation.run.as_ref().map_or(0, |r| {
                 r.tasks.iter().filter(|t| t.state == "resumed").count()
@@ -918,6 +1079,8 @@ impl Accounts {
             self.db.automation.run = None;
             self.db.automation.last_message = if stage == "complete" {
                 format!("账号已切换，已在 {resumed} 个原会话接续任务")
+            } else if stage == "leave_changed" {
+                self.automation.message.clone()
             } else {
                 "自动流程已结束；请在 Codex 核对并手动继续尚未接续的会话".into()
             };
@@ -940,6 +1103,17 @@ impl Accounts {
         }
         run.tasks = tasks;
         if stage == "verify" && !run.cancel_requested {
+            if run.leave_source && run.source == run.target {
+                if value["owner"] != run.source_owner
+                    || run
+                        .tasks
+                        .iter()
+                        .any(|t| !matches!(t.state.as_str(), "paused" | "skipped"))
+                {
+                    return Err("尚未确认对话已停止，账号仍在队列中");
+                }
+                return self.automation_call("leave_complete", "auto_cancel", None);
+            }
             run.phase = Phase::Switching;
             let (id, source, target) = (run.id.clone(), run.source.clone(), run.target.clone());
             // Switching away ends the source's episode: without this latch the now non-current
@@ -1049,6 +1223,9 @@ impl Accounts {
                     return Err("尚未确认目标身份，未接续任何会话");
                 }
                 self.automation.switch_until = None;
+                if run.leave_source {
+                    self.mark_relay_left(&run.source)?;
+                }
                 self.db.automation.run.as_mut().unwrap().phase = Phase::Resuming;
                 self.save()?;
                 self.automation.observation = None;

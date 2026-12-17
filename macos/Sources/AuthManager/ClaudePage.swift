@@ -568,7 +568,7 @@ private struct ClaudeSide: View {
                     .disabled(service.accountBusy || strategy.busy || strategy.run != nil
                               || (rule == nil && strategy.config.accounts.count >= RelayRules.limit))
                 }
-                .help("关掉就移出接力：见底时不会自动换走，也不会自动用重置卡")
+                .help("自动接力开启时，移出在用账号会先尝试换到队内可用账号。移出后只能手动换上。")
             }
             .padding(.horizontal, 17).padding(.vertical, 15)
             .loopCard()

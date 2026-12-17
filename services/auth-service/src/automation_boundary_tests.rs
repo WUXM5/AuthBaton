@@ -89,12 +89,19 @@ if request['operation'].startswith('auto_'):
     tasks = json.loads(statefile.read_text()) if statefile.exists() else []
     owner = 'codex:a:workspace-a'
     if op == 'auto_prepare':
-        assert run['id'] == params['batchId'] and run['phase'] == 'preparing'
+        if run is None:
+            assert params['owner']==params['targetOwner'] and db['automation']['retired_batch']==params['batchId']
+        else:
+            assert run['id'] == params['batchId'] and run['phase'] == 'preparing'
         tasks = [{'thread_id':i, 'turn_id':'turn-'+i, 'resume_key':'resume-'+i, 'state':'planned', 'resumed_turn_id':None} for i in ['one','two']]
+        if (root/'no-tasks').exists(): tasks = []
+        if (root/'new-turn').exists(): tasks[0]['turn_id'] = 'new-turn'
     elif op == 'auto_pause':
         assert run['phase'] == 'pausing'
         current = next(t for t in tasks if t['thread_id']==params['threadId'])
         assert next(t for t in run['tasks'] if t['thread_id']==params['threadId'])['state']=='interrupt_sent'
+        if current['thread_id']=='two' and (root/'fail-second-stop').exists():
+            print(json.dumps({'ok':False,'code':'pause_unconfirmed'}));sys.exit(0)
         current['state']='paused'
     elif op == 'auto_resume':
         assert run['phase'] == 'resuming' and db['switch'] is None
@@ -2242,4 +2249,133 @@ fn a_switch_that_is_blocked_is_not_called_a_depleted_queue() {
     // Codex 桌面 is gone: no switch can happen, whatever the queue has left.
     m.desktop.connected = false;
     assert_eq!(m.strategy_snapshot()["depleted_codex"], false);
+}
+
+fn relay_leave_prompt(f: &Fixture) -> (Accounts, String) {
+    let mut m = setup(f);
+    quota(&mut m, "b", low, now());
+    let reply = m.leave_relay("a", None, false).unwrap();
+    let token = reply["relay_leave"]["token"].as_str().unwrap().to_string();
+    settle(&mut m);
+    let prompt = m.leave_relay("a", Some(&token), false).unwrap();
+    assert_eq!(prompt["relay_leave"]["state"], "confirm");
+    assert_eq!(prompt["relay_leave"]["count"], 2);
+    assert!(m.rule("a").unwrap().participate);
+    assert_eq!(
+        fs::read_to_string(f.root.join("desktop-operations"))
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["auto_prepare", "auto_cancel"]
+    );
+    (m, token)
+}
+
+#[test]
+fn relay_leave_stops_only_confirmed_turns_without_resume_or_logout() {
+    let f = Fixture::new();
+    let (mut m, token) = relay_leave_prompt(&f);
+    assert!(m.leave_relay("a", Some("invalid"), true).is_err());
+    m.leave_relay("a", Some(&token), true).unwrap();
+    settle(&mut m);
+    assert!(m.db.automation.run.is_none());
+    assert_eq!(signed_in(&m, "codex"), "a");
+    assert!(!m.rule("a").unwrap().participate);
+    let calls = fs::read_to_string(f.root.join("desktop-operations")).unwrap();
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        [
+            "auto_prepare",
+            "auto_cancel",
+            "auto_prepare",
+            "auto_pause",
+            "auto_pause",
+            "auto_verify",
+            "auto_cancel"
+        ]
+    );
+}
+
+#[test]
+fn relay_leave_new_turn_invalidates_old_consent() {
+    let f = Fixture::new();
+    let (mut m, token) = relay_leave_prompt(&f);
+    fs::write(f.root.join("new-turn"), b"1").unwrap();
+    m.leave_relay("a", Some(&token), true).unwrap();
+    settle(&mut m);
+    assert!(m.rule("a").unwrap().participate);
+    assert!(
+        !fs::read_to_string(f.root.join("desktop-operations"))
+            .unwrap()
+            .contains("auto_pause")
+    );
+}
+
+#[test]
+fn relay_leave_partial_stop_keeps_membership_and_does_not_restart_the_first_turn() {
+    let f = Fixture::new();
+    let (mut m, token) = relay_leave_prompt(&f);
+    fs::write(f.root.join("fail-second-stop"), b"1").unwrap();
+    m.leave_relay("a", Some(&token), true).unwrap();
+    settle(&mut m);
+    let run = m.db.automation.run.as_ref().unwrap();
+    assert_eq!(run.phase, Phase::Attention);
+    assert_eq!(run.tasks[0].state, "paused");
+    assert_eq!(run.tasks[1].state, "interrupt_sent");
+    assert!(m.rule("a").unwrap().participate);
+    assert_eq!(signed_in(&m, "codex"), "a");
+    let calls = fs::read_to_string(f.root.join("desktop-operations")).unwrap();
+    assert!(!calls.contains("auto_resume"));
+    assert!(!calls.contains("apply"));
+}
+
+#[test]
+fn relay_leave_target_depleted_before_first_pause_keeps_both_accounts() {
+    let f = Fixture::new();
+    let mut m = setup(&f);
+    quota(&mut m, "a", high, now());
+    m.leave_relay("a", None, false).unwrap();
+    quota(&mut m, "b", low, now());
+    settle(&mut m);
+    assert!(m.rule("a").unwrap().participate);
+    assert!(m.rule("b").unwrap().participate);
+    assert_eq!(signed_in(&m, "codex"), "a");
+    let calls = fs::read_to_string(f.root.join("desktop-operations")).unwrap();
+    assert!(!calls.contains("auto_pause"));
+}
+
+#[test]
+fn relay_leave_recovered_target_during_confirmation_uses_normal_pause_and_resume() {
+    let f = Fixture::new();
+    let (mut m, token) = relay_leave_prompt(&f);
+    quota(&mut m, "b", high, now());
+    assert_eq!(
+        m.leave_relay("a", Some(&token), true).unwrap()["relay_leave"]["state"],
+        "switching"
+    );
+    assert!(m.rule("a").unwrap().participate);
+    settle(&mut m);
+    assert_eq!(signed_in(&m, "codex"), "b");
+    assert!(!m.rule("a").unwrap().participate);
+    assert!(
+        fs::read_to_string(f.root.join("desktop-operations"))
+            .unwrap()
+            .contains("auto_resume")
+    );
+}
+
+#[test]
+fn relay_leave_idle_codex_needs_no_confirmation() {
+    let f = Fixture::new();
+    let mut m = setup(&f);
+    quota(&mut m, "b", low, now());
+    fs::write(f.root.join("no-tasks"), b"1").unwrap();
+    let result = m.leave_relay("a", None, false).unwrap();
+    settle(&mut m);
+    let reply = m
+        .leave_relay("a", result["relay_leave"]["token"].as_str(), false)
+        .unwrap();
+    assert_eq!(reply["relay_leave"]["state"], "retained");
+    assert!(!m.rule("a").unwrap().participate);
+    assert_eq!(signed_in(&m, "codex"), "a");
 }
