@@ -10,8 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         ChangelogModel.shared.launch()
         // With no version recorded, the first accounts list tells an existing user from a fresh install (12-01).
-        // objectWillChange fires before the change: read it on the next turn of the run loop.
-        firstDirectory = ServiceController.shared.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
+        firstDirectory = ServiceController.shared.directories.changes.receive(on: RunLoop.main).sink { [weak self] _ in
             guard let directory = ServiceController.shared.directory else { return }
             let guided = [Onboarding.codexKey, Onboarding.claudeKey].contains { UserDefaults.standard.string(forKey: $0) == Onboarding.done }
             ChangelogModel.shared.firstSight(existing: !directory.accounts.isEmpty || guided)

@@ -36,7 +36,7 @@ struct AgSheetView: View {
     let present: (AgSheet) -> Void
 
     var body: some View {
-        if let status = service.directory?.antigravity {
+        if let status = service.directories.antigravity {
             switch item {
             case .add: AgLoginSheet(status: status, close: close)
             case let .switchTo(id):
@@ -271,7 +271,7 @@ struct AgCardSheet: View {
         let usable = card.claimable && card.count > 0
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         let due = card.expiresAt.flatMap { When.due(Date(timeIntervalSince1970: $0)) }
-        let soon = card.expiresAt.map { $0 - Date().timeIntervalSince1970 <= 3600 } ?? false
+        let soon = card.expiresAt.map { $0 - DisplayClock.now.timeIntervalSince1970 <= 3600 } ?? false
         return Button { if usable { picked = card.id } } label: {
             HStack(alignment: .top, spacing: 10) {
                 ZStack {

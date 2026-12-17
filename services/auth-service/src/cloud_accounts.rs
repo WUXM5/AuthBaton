@@ -851,6 +851,7 @@ impl Accounts {
             return;
         }
         let rows = crate::antigravity::cloud::Link::rows(&cfg.accounts);
+        self.maintenance_at.set(None);
         let (platform, config) = (self.platform.clone(), cfg.clone());
         let api: crate::antigravity::cloud::Api =
             std::sync::Arc::new(move |action, body| cloud::api(&platform, &config, action, body));

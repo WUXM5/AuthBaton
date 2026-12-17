@@ -699,6 +699,7 @@ impl Accounts {
             }
         }
         self.external.config.rows.get_mut(id).unwrap().mode = mode.into();
+        self.external.rows_changed();
         self.external.save()
     }
     /// An Antigravity account of a source, by the key of its entry or the id of the account it is
@@ -801,6 +802,7 @@ impl Accounts {
                 external::login(&platform, source, account_ref)
             });
         self.antigravity.set_external(entries, fetch);
+        self.maintenance_at.set(None);
     }
     fn disconnect_external(&mut self, confirm: bool, switch_back: bool) -> Result<Option<Value>> {
         if !confirm {
@@ -1059,8 +1061,7 @@ impl Accounts {
                     || a.state != "external"
                     || a.message != external::ROW_MESSAGE
                     || a.automatic
-                    || serde_json::to_value(&a.metadata).ok()
-                        != serde_json::to_value(&metadata).ok()
+                    || a.metadata != metadata
                 {
                     a.label = label;
                     a.metadata = metadata;
@@ -1168,7 +1169,15 @@ impl Accounts {
                 self.quota.renewed(&id, now());
             }
         }
-        self.reconcile_external_rows();
+        if self.storage_fault.get() {
+            return;
+        }
+        if self.external.take_rows_due(now()) {
+            self.reconcile_external_rows();
+        }
+        if self.external.take_sources_changed() {
+            self.antigravity_external();
+        }
         if self.storage_fault.get() {
             return;
         }
@@ -1177,13 +1186,12 @@ impl Accounts {
         if !self.external.light.is_empty() {
             return;
         }
-        let Some(source) = self
+        let Some(source_index) = self
             .external
             .config
             .sources
             .iter()
-            .find(|s| s.connected_at > 0)
-            .cloned()
+            .position(|s| s.connected_at > 0)
         else {
             return;
         };
@@ -1233,8 +1241,9 @@ impl Accounts {
                 return;
             }
         }
+        let source = &self.external.config.sources[source_index];
         if self.external.next_directory <= time {
-            self.start_external_directory(source);
+            self.start_external_directory(source.clone());
             return;
         }
         if source.state != "connected" {
@@ -1268,10 +1277,9 @@ impl Accounts {
         }
         // Each successful reading goes back to the center once.
         let reading = self.external.config.rows.iter().find_map(|(id, row)| {
-            let (at, windows, credits) = self.quota.report(id)?;
-            if self.external.reported.get(id).is_some_and(|r| *r >= at) {
-                return None;
-            }
+            let (at, windows, credits) = self
+                .quota
+                .report_after(id, self.external.reported.get(id).copied())?;
             let key = external::key(&row.source, &row.account_ref);
             let version = self.external.last_lease(&key).map(|l| l.version);
             Some((
@@ -1284,6 +1292,7 @@ impl Accounts {
         if let Some((id, at, body)) = reading {
             self.external.reported.insert(id.clone(), at);
             let platform = self.platform.clone();
+            let source = source.clone();
             let source_id = source.id.clone();
             self.external
                 .start(&format!("report:{id}"), &source_id, move || {

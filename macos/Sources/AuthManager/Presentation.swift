@@ -179,7 +179,7 @@ extension ManagedAccount {
     // Preselected: a card that lapses within 30 minutes (the user, 11-22), else the kind of the official next
     // card, which the rules spend; otherwise the first kind.
     var claudeDefaultOffer: ClaudeResetOffer? {
-        let lapsing = claudeOffers.compactMap { offer in QuotaResetCredit.date(offer.endsAt).map { (offer, $0.timeIntervalSinceNow) } }
+        let lapsing = claudeOffers.compactMap { offer in QuotaResetCredit.date(offer.endsAt).map { (offer, $0.timeIntervalSince(DisplayClock.now)) } }
             .filter { $0.1 > 0 && $0.1 <= 1800 }
             .min { $0.1 < $1.1 }?.0
         let next = usage?.claudeResets?.next?.kind
@@ -195,7 +195,7 @@ extension ManagedAccount {
     }
 
     // The reset chances as one ticket: how many, and how many run out within a week.
-    func chances(dismissed: Set<String>, now: Date = Date()) -> ResetChances? {
+    func chances(dismissed: Set<String>, now: Date = DisplayClock.now) -> ResetChances? {
         let dates = resetCards
         let total: Int
         if provider == "codex" {
@@ -276,7 +276,7 @@ extension AccountQuota {
 
     // When the window is back (11-26, Gemini 稿): "14:47 回满", "明天 16:00 回满", "52 分钟后回满". Detail pages add
     // how long that is, or the clock beside minutes to go.
-    func refill(exact: Bool = false, now: Date = Date()) -> String {
+    func refill(exact: Bool = false, now: Date = DisplayClock.now) -> String {
         guard let date = resetDate else { return "官方没给回满时间" }
         guard let due = When.due(date, now: now) else { return "\(verb)时间已过，等下次查询" }
         guard exact else { return due.text(verb) }
@@ -284,14 +284,14 @@ extension AccountQuota {
     }
 
     // Where even that is too wide (11-26, Gemini 稿): 回满 goes, 到期 stays. "下周二 17:00", "52 分钟后".
-    func refillBrief(now: Date = Date()) -> String {
+    func refillBrief(now: Date = DisplayClock.now) -> String {
         guard verb == "回满", let date = resetDate, let due = When.due(date, now: now) else { return refill(now: now) }
         return due.minutes ? "\(due.time) 分钟后" : [due.day, due.time].compactMap { $0 }.joined(separator: " ")
     }
 
     // The tooltip says what the text leaves out: how long to go and the full day beside a clock time, the clock
     // beside minutes to go.
-    func refillHelp(now: Date = Date()) -> String {
+    func refillHelp(now: Date = DisplayClock.now) -> String {
         guard let date = resetDate, let due = When.due(date, now: now) else { return "" }
         let name = shortLabel.trimmingCharacters(in: .whitespaces) + "额度"
         if due.minutes { return "\(name) · \(due.soonClock) \(verb) · 还剩 \(due.time) 分钟" }
@@ -323,7 +323,7 @@ struct ExpiryReminder: Identifiable {
             + (provider == "claude" ? "，过期作废；可以在自动接力里设成见底时自动用。" : "，过期作废。")
     }
 
-    static func all(_ accounts: [ManagedAccount], dismissed: Set<String> = [], now: Date = Date()) -> [ExpiryReminder] {
+    static func all(_ accounts: [ManagedAccount], dismissed: Set<String> = [], now: Date = DisplayClock.now) -> [ExpiryReminder] {
         func soon(_ date: Date?) -> Date? {
             guard let date, date > now, date.timeIntervalSince(now) <= window else { return nil }
             return date
@@ -375,7 +375,7 @@ extension AccountDirectory {
 
     // The desktop's last word on this account while it still reads as news: a switch in progress,
     // a refusal within the hour, a success within ten minutes.
-    func recentDesktopAction(for id: String, now: Double = Date().timeIntervalSince1970) -> DesktopConnection.Action? {
+    func recentDesktopAction(for id: String, now: Double = DisplayClock.now.timeIntervalSince1970) -> DesktopConnection.Action? {
         guard let action = desktop?.action, action.id == id else { return nil }
         if action.pending { return action }
         let age = now - (action.at ?? 0)

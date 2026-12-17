@@ -1,11 +1,7 @@
 import AppKit
 import Foundation
 
-// Views observe this object as a whole, so every assignment to a published property redraws the window.
-// The directory is polled every two seconds and is almost always the same as the last one: what the
-// service answers is published when it differs from what is already shown. Times on screen ("3 分钟前",
-// "2 小时后回满") are worked out when a view is drawn, so an unchanged directory is still published
-// every ten seconds to keep them moving.
+// Directory polling and relative-time labels have separate observation paths.
 @MainActor
 final class ServiceController: ObservableObject {
     static let shared = ServiceController()
@@ -23,14 +19,16 @@ final class ServiceController: ObservableObject {
     @Published private(set) var loginTarget: LoginTarget?
     @Published private(set) var loginBusy = false
     @Published private(set) var loginError: String?
-    @Published private var shownDirectory: AccountDirectory?
-    private var shownAt = Date.distantPast
+    let directories = DirectoryState()
+    private var nextClockRefresh = ContinuousClock.now
     private(set) var directory: AccountDirectory? {
-        get { shownDirectory }
+        get { directories.directory }
         set {
-            guard newValue != shownDirectory || Date().timeIntervalSince(shownAt) >= 10 else { return }
-            shownDirectory = newValue
-            shownAt = Date()
+            directories.directory = newValue
+            if newValue != nil && ContinuousClock.now >= nextClockRefresh {
+                nextClockRefresh = .now + .seconds(10)
+                DisplayClock.shared.refresh()
+            }
         }
     }
     @Published private(set) var accountError: String?
@@ -106,8 +104,8 @@ final class ServiceController: ObservableObject {
             let result = try await Task.detached(priority: .userInitiated) {
                 try IPCClient.snapshot(socketPath: path)
             }.value
-            snapshot = result
-            errorText = nil
+            if snapshot != result { snapshot = result }
+            if errorText != nil { errorText = nil }
             reached(nil)
             await reloadAccounts()
         } catch {
@@ -373,7 +371,7 @@ final class ServiceController: ObservableObject {
             if result.attempt?.isActive == true || (login != nil && login?.attemptId == result.attempt?.attemptId) { login = result.attempt }
         } catch {
             guard !Task.isCancelled else { return }
-            directoryError = error.localizedDescription
+            if directoryError != error.localizedDescription { directoryError = error.localizedDescription }
             reached(error)
         }
     }
@@ -417,8 +415,9 @@ final class ServiceController: ObservableObject {
                 try IPCClient.accounts(method: "accounts.quota", params: LoginParams(id: id), socketPath: path)
             }.value
             if let next = result.directory { directory = next }
-            if let id { quotaErrors[id] = nil }
-            else { directoryError = nil }
+            if let id {
+                if quotaErrors[id] != nil { quotaErrors[id] = nil }
+            } else if directoryError != nil { directoryError = nil }
         } catch {
             if let id { quotaErrors[id] = error.localizedDescription }
             else { directoryError = error.localizedDescription }

@@ -92,6 +92,10 @@ impl Runtime {
         }
     }
 
+    pub fn needs_note(&self, now: u64) -> bool {
+        self.root.is_some() && now != self.noted_at
+    }
+
     /// Appends a line for each client whose account is not what its last line says. Once a
     /// second at most: the service ticks every 25 ms.
     pub fn note(&mut self, now: u64, current: &[(&str, Option<String>)]) {

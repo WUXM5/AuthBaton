@@ -93,6 +93,8 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
             }
             .store(in: &watching)
         Publishers.MergeMany(
+            DisplayClock.changes.eraseToAnyPublisher(),
+            service.directories.changes.eraseToAnyPublisher(),
             service.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).map { _ in () }.eraseToAnyPublisher()
         )
@@ -122,8 +124,9 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
         let detail = credits.map { "，Codex \($0.summary)" } ?? lowest.map { "，\(GlyphTile.name(provider)) 剩 \($0)%" } ?? ""
         if button.image !== image { button.image = image }
         if button.title != title { button.title = title }
-        button.setAccessibilityLabel(offline ? "AuthBaton，后台服务未连接" : urgent ? "AuthBaton，有待处理的事项"
-                                     : "AuthBaton" + detail)
+        let label = offline ? "AuthBaton，后台服务未连接" : urgent ? "AuthBaton，有待处理的事项"
+            : "AuthBaton" + detail
+        if button.accessibilityLabel() != label { button.setAccessibilityLabel(label) }
     }
 
     // Opening waits a moment so passing over the icon does nothing; closing waits so the pointer can cross

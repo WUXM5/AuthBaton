@@ -109,7 +109,7 @@ struct ChromeSyncSheet: View {
     @State private var copiedURL = false
     @State private var copiedID = false
 
-    private var chrome: ClaudeDesktopStatus.ChromeSyncStatus? { service.directory?.claudeDesktop?.chromeSync }
+    private var chrome: ClaudeDesktopStatus.ChromeSyncStatus? { service.directories.claudeDesktop?.chromeSync }
 
     var body: some View {
         // One container: the sheet opens and closes once, whichever of its three views it shows.

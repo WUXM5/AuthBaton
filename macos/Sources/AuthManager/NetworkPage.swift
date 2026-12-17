@@ -22,7 +22,7 @@ struct NetworkPage: View {
     @State private var hovered: String?
     @State private var showAll = false
 
-    private var status: NetworkStatus? { service.directory?.network }
+    private var status: NetworkStatus? { service.directories.network }
 
     var body: some View {
         PageScaffold(title: "网络", subtitle: Text(status.map { "现在连着 " + $0.current.title } ?? "正在读取…"), glyph: .wifi, narrow: true) {
@@ -368,7 +368,7 @@ struct NetworkSwitchSheet: View {
     @State private var password = ""
     @State private var sending = false
 
-    private var status: NetworkStatus? { service.directory?.network }
+    private var status: NetworkStatus? { service.directories.network }
 
     private var choices: [NetworkTarget] {
         guard let status else { return [] }
@@ -474,7 +474,7 @@ struct NetworkProgressSheet: View {
     let close: () -> Void
     let retry: (NetworkTarget) -> Void
 
-    private var op: NetworkStatus.Operation? { service.directory?.network?.operation }
+    private var op: NetworkStatus.Operation? { service.directories.network?.operation }
 
     var body: some View {
         let op = op

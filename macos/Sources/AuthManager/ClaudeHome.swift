@@ -165,7 +165,7 @@ struct ClaudeHomePage: View {
 
     var body: some View {
         Group {
-            if let directory = service.directory {
+            if let directory = service.directories.claude {
                 let use = ClaudeUse.resolve(useSetting, directory)
                 let entries = ClaudeEntry.all(directory, use: use)
                 // An external source's account has a page of its own once it is in the relay; before that its
@@ -207,7 +207,7 @@ struct ClaudeHomePage: View {
         }
     }
 
-    private var scope: SwitchScope { SwitchScope.remembered(scopeSetting, service.directory) }
+    private var scope: SwitchScope { SwitchScope.remembered(scopeSetting, service.directories.claude) }
 
     // Sheets from cards, rows and the desktop's bar.
     private func present(_ item: ClaudeSheet) {
@@ -217,7 +217,7 @@ struct ClaudeHomePage: View {
     // First sight starts the guide or not; past it, 无感换号 is offered once when two Code accounts meet Claude 桌面.
     // Reads the directory now: onChange's closure holds the one from before the change.
     private func settle() {
-        guard let directory = service.directory else { return }
+        guard let directory = service.directories.claude else { return }
         onboarding = Onboarding.settleClaude(onboarding, noCode: directory.relay("claude").isEmpty)
         guard sheet == nil, ClaudeGuide.offerDue(directory, state: onboarding, offer: relayOffer) else { return }
         relayOffer = Onboarding.asked
@@ -781,12 +781,12 @@ struct CodeRelayStrip: View {
                 .font(.system(size: 12, weight: .semibold))
                 .fixedSize()
             Spacer(minLength: 6)
-            if relay.enabled && relay.state == "waiting_account" && service.directory?.relay("claude").isEmpty == true {
+            if relay.enabled && relay.state == "waiting_account" && service.directories.claude?.relay("claude").isEmpty == true {
                 Button("登录 Code 账号") {
                     open(.account(.login(provider: "claude", accountID: nil)))
                 }
                 .buttonStyle(.pill(.primary))
-                .disabled(locked || service.directory?.busy == true)
+                .disabled(locked || service.directories.claude?.busy == true)
             }
             if relay.needsUpdate {
                 Button("更新插件") {
@@ -1119,7 +1119,7 @@ struct DeskOnlyQuota: View {
     let login: () -> Void
     let turnOn: () -> Void
 
-    private var feature: ClaudeDesktopStatus.TokenQuotaStatus? { service.directory?.claudeDesktop?.tokenQuota }
+    private var feature: ClaudeDesktopStatus.TokenQuotaStatus? { service.directories.claudeDesktop?.tokenQuota }
 
     var body: some View {
         if let quota = desk.tokenQuota, !quota.primary.isEmpty {
@@ -1246,11 +1246,11 @@ struct CodeRelaySheet: View {
     let close: () -> Void
     @State private var working = false
 
-    private var relay: ClaudeDesktopStatus.CodeRelayStatus? { service.directory?.claudeDesktop?.codeRelay }
+    private var relay: ClaudeDesktopStatus.CodeRelayStatus? { service.directories.claudeDesktop?.codeRelay }
     private var needsAdmin: Bool { relay?.installState != "installed" }
 
     var body: some View {
-        let code = service.directory?.relay("claude").count ?? 0
+        let code = service.directories.claude?.relay("claude").count ?? 0
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 10) {
@@ -1530,7 +1530,7 @@ struct ClaudeSwitchSheet: View {
     @State private var working = false
     @State private var started = false
 
-    private var directory: AccountDirectory? { service.directory }
+    private var directory: AccountDirectory? { service.directories.claude }
     private var entry: ClaudeEntry? {
         guard let directory else { return nil }
         return ClaudeEntry.find(request.entryID, in: ClaudeEntry.all(directory, use: .both))

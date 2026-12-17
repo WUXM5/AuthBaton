@@ -373,6 +373,50 @@ fn a_pairing_the_center_refuses_leaves_an_error_source_that_a_new_string_repairs
 }
 
 #[test]
+fn idle_external_directory_sleeps_but_changes_wake_the_next_tick() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let center = Center::new(vec![codex_entry("nova")]);
+    connect(&mut m);
+    for _ in 0..4 {
+        m.external_tick();
+    }
+    let id = ext(&m, "ref-nova");
+    assert!(!m.external.needs_poll());
+    assert!(!m.external.take_rows_due(now()));
+    let before = center.ops();
+    for _ in 0..100 {
+        m.maintenance_at.set(Some(now()));
+        m.tick();
+    }
+    assert_eq!(center.ops(), before);
+
+    // A source read can complete just after a maintenance pass.
+    center.accounts.borrow_mut().push(claude_entry("orbit"));
+    m.external_command("sync", None, None, None, false, false)
+        .unwrap();
+    assert!(m.external.needs_poll());
+    m.maintenance_at.set(Some(now()));
+    m.tick();
+    assert!(m.index(&ext(&m, "ref-orbit")).is_ok());
+    assert_eq!(ext(&m, "ref-nova"), id);
+
+    // An unchanged directory advances the poll timestamp without rebuilding rows.
+    for _ in 0..4 {
+        m.external_tick();
+    }
+    m.external_command("sync", None, None, None, false, false)
+        .unwrap();
+    assert!(m.external.poll());
+    assert!(!m.external.take_rows_due(now()));
+    assert!(!m.external.take_sources_changed());
+    mode(&mut m, &id, "reset");
+    assert!(m.external.needs_poll());
+    m.external_tick();
+    assert_eq!(m.external.config.rows[&id].mode, "reset");
+}
+
+#[test]
 fn accounts_that_leave_park_their_mode_and_get_it_back_and_a_local_twin_takes_their_place() {
     let f = Fixture::new();
     let mut m = f.manager();

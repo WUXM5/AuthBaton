@@ -1124,7 +1124,7 @@ private struct RelayNextStrip: View {
         }
     }
 
-    static func waiting(_ back: QueueStatus.SwitchBack, now: Date = Date()) -> (short: String, title: String) {
+    static func waiting(_ back: QueueStatus.SwitchBack, now: Date = DisplayClock.now) -> (short: String, title: String) {
         switch back.waiting {
         case "stay":
             if let at = back.at, let due = When.due(Date(timeIntervalSince1970: at), now: now) {
@@ -1313,7 +1313,7 @@ private struct RelayEmptyStrip: View {
 
     // The queue account that is back first: each waits for the last of its windows at or below its line.
     private var earliest: (account: ManagedAccount, window: AccountQuota)? {
-        let now = Date()
+        let now = DisplayClock.now
         return directory.accounts.filter { $0.provider == provider && !$0.native }
             .compactMap { account -> (ManagedAccount, Date, AccountQuota)? in
                 let windows = account.primaryWindows

@@ -42,11 +42,11 @@ struct AccountsView: View {
     @EnvironmentObject private var service: ServiceController
     @ObservedObject private var reminders = ReminderModel.shared
     @State private var sheet: AccountSheet?
-    private var locked: Bool { service.accountBusy || service.directory?.busy == true }
+    private var locked: Bool { service.accountBusy || service.directories.accounts?.busy == true }
 
     var body: some View {
         Group {
-            if let directory = service.directory {
+            if let directory = service.directories.accounts {
                 PageScaffold(title: "账号", subtitle: subtitle(directory), spacing: 24) {
                     RefreshPill(checkedAt: latestCheck(directory), busy: service.isRefreshing) {
                         Task {
@@ -160,7 +160,7 @@ struct AccountsView: View {
                 Button("添加 Codex 账号") { sheet = .login(provider: "codex", accountID: nil) }.buttonStyle(.pill(.primary, height: 27))
                 Button("添加 Claude 账号") { sheet = .login(provider: "claude", accountID: nil) }.buttonStyle(.pill(.secondary, height: 27))
             }
-            .disabled(locked || service.directory?.recoveryNeeded == true)
+            .disabled(locked || service.directories.accounts?.recoveryNeeded == true)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 34)
         .loopCard(radius: 19, raised: true)

@@ -217,7 +217,7 @@ private struct ClaudeMain: View {
                     Text("这次没返回剩余张数，不能按 0 张算。").font(.system(size: 11)).foregroundStyle(Palette.ink3)
                 }
                 ForEach(Array(grants.items.enumerated()), id: \.offset) { _, grant in
-                    let soon = QuotaResetCredit.date(grant.endsAt).map { $0.timeIntervalSinceNow <= ExpiryReminder.window } ?? false
+                    let soon = QuotaResetCredit.date(grant.endsAt).map { $0.timeIntervalSince(DisplayClock.now) <= ExpiryReminder.window } ?? false
                     HStack(spacing: 12) {
                         // Kinds differ in name length; a common width keeps the dates in one column.
                         Ticket(text: ClaudeResetKind.counted(grant.remaining, grant.kind), soon: soon && grant.remaining > 0, large: true)
@@ -254,7 +254,7 @@ private struct ClaudeMain: View {
                 Text("官方还没返回重置信息，查询额度后再看。").font(.system(size: 11)).foregroundStyle(Palette.ink3)
             }
             if let reset = account.reset, !reset.unresolved, let when = reset.finishedAt ?? reset.startedAt,
-               Date().timeIntervalSince1970 - when >= 600 {
+               DisplayClock.now.timeIntervalSince1970 - when >= 600 {
                 Text("上次重置：\(ResetHistoryEntry.outcomeText(reset.outcome)) · \(When.text(when))")
                     .font(.system(size: 11)).foregroundStyle(Palette.ink3)
             }
@@ -482,7 +482,7 @@ private struct ClaudeSide: View {
                 Button("认证检查") { Task { await service.cloudAction("check", id: account.id, confirm: true) } }.buttonStyle(.pill(.secondary))
                     .help("让认证中心核对登录，再查一次额度")
             }
-            .disabled(service.accountBusy || service.directory?.cloud?.busy == true || account.transferRunning)
+            .disabled(service.accountBusy || service.directories.claude?.cloud?.busy == true || account.transferRunning)
             .padding(.top, 12)
         }
         .padding(.horizontal, 17).padding(.vertical, 15)
@@ -628,7 +628,7 @@ private struct NextToggle: View {
                 Task { await service.claudeDesktop(value ? "enable" : "disable", account: desk.handle) }
             }))
             .labelsHidden().toggleStyle(.switch).controlSize(.small)
-            .disabled(service.accountBusy || service.directory?.claudeDesktop?.busy == true)
+            .disabled(service.accountBusy || service.directories.claudeDesktop?.busy == true)
         }
         .help("Claude 桌面的「下一个账号」按编号轮换；关掉后跳过这个账号，仍可直接换上")
     }
@@ -643,7 +643,7 @@ private struct DeskRemoval: View {
         VStack(alignment: .leading, spacing: 2) {
             Button("移除桌面登录…", role: .destructive) { open(.desktop(.remove(desk.handle))) }
                 .buttonStyle(.pill(.danger))
-                .disabled(desk.inUse || service.accountBusy || service.directory?.claudeDesktop?.busy == true)
+                .disabled(desk.inUse || service.accountBusy || service.directories.claudeDesktop?.busy == true)
             Text(desk.inUse ? "Claude 桌面正在用这个登录，先换到别的账号再移除。" : "只删 AuthBaton 存的这份桌面登录，会话不动。")
                 .font(.system(size: 11)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
         }

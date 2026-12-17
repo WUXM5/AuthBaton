@@ -42,7 +42,7 @@ enum CodexUse: String, CaseIterable {
 
     // nil is 按这台 Mac 自动判断.
     @MainActor static func choose(_ use: CodexUse?, service: ServiceController) {
-        guard let directory = service.directory else { return }
+        guard let directory = service.directories.codex else { return }
         let defaults = UserDefaults.standard
         let before = resolve(defaults.string(forKey: key) ?? "auto", directory)
         defaults.set(use?.rawValue ?? "auto", forKey: key)
@@ -86,7 +86,7 @@ struct CodexPage: View {
 
     var body: some View {
         Group {
-            if let directory = service.directory {
+            if let directory = service.directories.codex {
                 let use = CodexUse.resolve(useSetting, directory)
                 let accounts = directory.relay("codex")
                 let starting = Onboarding.starting(onboarding, empty: accounts.isEmpty)
@@ -198,7 +198,7 @@ struct CodexPage: View {
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .help("只用 CLI 时不连 Codex 桌面，换号前先退出 CLI；用桌面时经桌面热切换，不用退出桌面")
         .accessibilityLabel("使用方式：\(use.menuTitle)")
-        .disabled(service.accountBusy || service.directory?.desktop?.busy == true)
+        .disabled(service.accountBusy || service.directories.codex?.desktop?.busy == true)
     }
 
     // How the desktop is wired, at a glance; the sheet behind it holds everything the old Codex 桌面 page had.

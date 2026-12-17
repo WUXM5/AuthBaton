@@ -28,7 +28,7 @@ struct DesktopSheetView: View {
     @State private var alias = ""
     @State private var restoring: ClaudeDesktopStatus.Snapshot?
 
-    private var status: ClaudeDesktopStatus? { service.directory?.claudeDesktop }
+    private var status: ClaudeDesktopStatus? { service.directories.claudeDesktop }
     private func account(_ handle: String) -> ClaudeDesktopStatus.Account? { status?.accounts.first { $0.handle == handle } }
 
     var body: some View {

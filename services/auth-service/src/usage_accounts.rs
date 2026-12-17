@@ -3,8 +3,10 @@ use super::*;
 /// Which account each client uses now, for the usage timeline (`crate::usage`).
 impl Accounts {
     pub(super) fn tick_usage(&mut self, time: u64, desktop: Option<&DesktopIdentity>) {
-        let current = self.usage_current(desktop);
-        self.usage.note(time, &current);
+        if self.usage.needs_note(time) {
+            let current = self.usage_current(desktop);
+            self.usage.note(time, &current);
+        }
         if self.usage.due(time) {
             let codex = self.codex_identities();
             self.usage.sync(time, codex);

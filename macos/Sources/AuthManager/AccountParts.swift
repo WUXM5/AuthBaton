@@ -272,7 +272,7 @@ struct RefillDue {
     let unit: String?
     let caption: String
 
-    init?(_ window: AccountQuota, now: Date = Date()) {
+    init?(_ window: AccountQuota, now: Date = DisplayClock.now) {
         guard let date = window.resetDate, let due = When.due(date, now: now) else { return nil }
         day = due.day
         time = due.time
@@ -704,7 +704,7 @@ struct AccountStrips: View {
                     .disabled(locked || account.usage?.refreshing == true)
                 }
             }
-        } else if let when = reset.finishedAt ?? reset.startedAt, Date().timeIntervalSince1970 - when < 600 {
+        } else if let when = reset.finishedAt ?? reset.startedAt, DisplayClock.now.timeIntervalSince1970 - when < 600 {
             IssueStrip(glyph: .check, text: reset.message, tone: .neutral)
         }
     }

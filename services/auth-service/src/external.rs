@@ -7,6 +7,7 @@ use crate::status::now;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
@@ -776,6 +777,10 @@ pub struct Follow {
 pub struct Runtime {
     pub config: Config,
     path: PathBuf,
+    // Directory/mode changes also affect Antigravity. A local login or a new
+    // lease only changes the account rows. Neither flag is a request to fetch.
+    rows_dirty: Cell<bool>,
+    sources_dirty: bool,
     pub light: Vec<Light>,
     /// Counts pairings and disconnections; a request from before one describes what no longer holds.
     generation: u64,
@@ -808,6 +813,8 @@ impl Runtime {
         Ok(Self {
             config,
             path,
+            rows_dirty: Cell::new(true),
+            sources_dirty: true,
             light: vec![],
             generation: 0,
             leases: HashMap::new(),
@@ -824,6 +831,26 @@ impl Runtime {
     }
     pub fn save(&self) -> Result<()> {
         write_json(&self.path, &serde_json::to_value(&self.config).unwrap())
+    }
+    pub fn rows_changed(&self) {
+        self.rows_dirty.set(true);
+    }
+    fn sources_changed(&mut self) {
+        self.sources_dirty = true;
+        self.rows_changed();
+    }
+    pub fn take_sources_changed(&mut self) -> bool {
+        std::mem::take(&mut self.sources_dirty)
+    }
+    pub fn take_rows_due(&self, time: u64) -> bool {
+        self.rows_dirty.replace(false) || self.config.parked.values().any(|p| p.until <= time)
+    }
+    pub fn needs_poll(&self) -> bool {
+        self.rows_dirty.get()
+            || self.sources_dirty
+            || self.follow.is_some()
+            || self.config.pending_activation.is_some()
+            || self.light.iter().any(Light::finished)
     }
     pub fn source(&self, id: &str) -> Option<&Source> {
         self.config.sources.iter().find(|s| s.id == id)
@@ -883,14 +910,18 @@ impl Runtime {
     /// Requests from before a pairing or a disconnection are dropped when they end.
     pub fn renew_generation(&mut self) {
         self.generation += 1;
+        self.sources_changed();
     }
     pub fn forget(&mut self, key: &str) {
-        self.leases.remove(key);
+        if self.leases.remove(key).is_some() {
+            self.rows_changed();
+        }
         self.tried.remove(key);
         self.failed.remove(key);
         self.leased_at.remove(key);
     }
     pub fn clear(&mut self) {
+        self.sources_changed();
         self.leases.clear();
         self.tried.clear();
         self.failed.clear();
@@ -932,6 +963,7 @@ impl Runtime {
                 device_label,
                 directory,
             } => {
+                self.sources_changed();
                 let s = &mut self.config.sources[index];
                 s.host_id = host_id;
                 s.device_label = device_label;
@@ -1000,6 +1032,7 @@ impl Runtime {
                             }
                             _ => return false,
                         }
+                        self.sources_changed();
                         true
                     }
                     _ => false,
@@ -1008,6 +1041,17 @@ impl Runtime {
         }
     }
     fn take(&mut self, index: usize, directory: Directory) {
+        let current = &self.config.sources[index];
+        // A successful poll advances read_at even for a byte-identical list.
+        if current.read_at.is_none()
+            || current.directory != directory.accounts
+            || current.label != directory.label
+            || current.manage_url != directory.manage_url
+            || current.state != "connected"
+            || current.unpaired
+        {
+            self.sources_changed();
+        }
         let s = &mut self.config.sources[index];
         s.label = directory.label;
         s.manage_url = directory.manage_url;
@@ -1024,10 +1068,12 @@ impl Runtime {
                 && self.leases.get(&key).is_some_and(|l| l.version < version)
             {
                 self.leases.remove(&key);
+                self.rows_dirty.set(true);
             }
         }
     }
     fn broke(&mut self, index: usize, fail: &Fail) {
+        self.sources_changed();
         let s = &mut self.config.sources[index];
         s.state = "error".into();
         s.error = Some(fail.message(&s.label));
@@ -1058,6 +1104,13 @@ impl Runtime {
             self.leased_at.insert(key.clone(), now());
         }
         self.failed.remove(&key);
+        if self
+            .leases
+            .get(&key)
+            .is_none_or(|old| old.metadata != lease.metadata)
+        {
+            self.rows_changed();
+        }
         self.leases.insert(key, lease);
     }
     /// Deletes a source's pairing from the Vault; the center revokes the device on its own page.

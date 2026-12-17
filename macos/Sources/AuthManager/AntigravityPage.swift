@@ -8,7 +8,7 @@ struct AntigravityPage: View {
     @State private var sheet: AgSheet?
 
     var body: some View {
-        let status = service.directory?.antigravity
+        let status = service.directories.antigravity
         PageScaffold(title: "Antigravity", subtitle: subtitle(status), provider: "antigravity") {
             if let status, status.installed || !status.accounts.isEmpty {
                 RefreshPill(checkedAt: status.checkedAt, busy: status.running && status.operation?.kind == "refresh") {
@@ -82,7 +82,7 @@ struct AntigravityPage: View {
 
     private func page(_ status: AntigravityStatus) -> AccountDirectory {
         var directory = status.directory
-        directory.external = status.sources(service.directory?.external)
+        directory.external = status.sources(service.directories.codex?.external)
         return directory
     }
 

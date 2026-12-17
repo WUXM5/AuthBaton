@@ -14,20 +14,20 @@ struct UsagePage: View {
                         help: "每 10 分钟自动读一次本机的会话记录；点一下立即读") { store.requestSync() }
                 .disabled(store.backend == nil)
         } content: {
-            UsageFilters(store: store, directory: service.directory)
+            UsageFilters(store: store, directory: service.directories.accounts)
             content
         }
         .onAppear { store.pageAppeared() }
         .onDisappear { store.pageDisappeared() }
-        .sheet(item: $detail) { log in UsageDetailSheet(log: log, directory: service.directory) }
+        .sheet(item: $detail) { log in UsageDetailSheet(log: log, directory: service.directories.accounts) }
         .sheet(item: $prices) { request in UsagePriceSheet(focus: request.focus, used: store.dashboard?.models ?? []) }
     }
 
     @ViewBuilder private var content: some View {
         if let dashboard = store.dashboard, dashboard.lastSync != nil {
-            UsageHero(dashboard: dashboard, range: store.range, account: store.account.map { usageAccountName($0, directory: service.directory) })
+            UsageHero(dashboard: dashboard, range: store.range, account: store.account.map { usageAccountName($0, directory: service.directories.accounts) })
             UsageTrendCard(store: store, dashboard: dashboard)
-            UsageTableCard(store: store, dashboard: dashboard, directory: service.directory,
+            UsageTableCard(store: store, dashboard: dashboard, directory: service.directories.accounts,
                            openDetail: { detail = $0 }, openPrices: { prices = UsagePriceRequest(focus: $0) })
             UsageHeatmapCard(dashboard: dashboard, metric: store.metric)
         } else if store.dashboard != nil {

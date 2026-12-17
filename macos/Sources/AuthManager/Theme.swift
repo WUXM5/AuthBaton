@@ -678,7 +678,7 @@ struct CheckItem: View {
 
 // Short, human-readable times; the exact value stays available as a tooltip.
 enum When {
-    static func text(_ date: Date, now: Date = Date()) -> String {
+    static func text(_ date: Date, now: Date = DisplayClock.now) -> String {
         let seconds = date.timeIntervalSince(now)
         if seconds > 0, seconds < 60 { return "1 分钟内" }
         if abs(seconds) < 60 { return "刚刚" }
@@ -688,7 +688,7 @@ enum When {
     }
 
     // The day and the time on the clock, for a moment that is shown next to its own countdown.
-    static func clock(_ date: Date, now: Date = Date()) -> String {
+    static func clock(_ date: Date, now: Date = DisplayClock.now) -> String {
         let calendar = Calendar.current
         let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
         let time = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
@@ -719,7 +719,7 @@ enum When {
         }
     }
 
-    static func due(_ date: Date, now: Date = Date()) -> Due? {
+    static func due(_ date: Date, now: Date = DisplayClock.now) -> Due? {
         let seconds = date.timeIntervalSince(now)
         guard seconds > 0 else { return nil }
         let minutes = Int((seconds / 60).rounded(.up))
@@ -752,7 +752,7 @@ enum When {
     static func weekday(_ number: Int?) -> String { ["日", "一", "二", "三", "四", "五", "六"][((number ?? 1) - 1) % 7] }
 
     // How long until then, to the minute rounded up: "1 天 5 小时 40 分", "52 分钟".
-    static func span(to date: Date, now: Date = Date()) -> String {
+    static func span(to date: Date, now: Date = DisplayClock.now) -> String {
         let minutes = max(1, Int((date.timeIntervalSince(now) / 60).rounded(.up)))
         if minutes < 60 { return "\(minutes) 分钟" }
         return [(minutes / 1440, "天"), (minutes % 1440 / 60, "小时"), (minutes % 60, "分")]
@@ -766,7 +766,7 @@ enum When {
     }
 
     // "3 小时后" style countdown; nil once the moment has passed.
-    static func countdown(to date: Date, now: Date = Date()) -> String? {
+    static func countdown(to date: Date, now: Date = DisplayClock.now) -> String? {
         let seconds = date.timeIntervalSince(now)
         guard seconds > 0 else { return nil }
         if seconds < 60 { return "1 分钟内" }

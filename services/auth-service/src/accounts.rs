@@ -117,6 +117,9 @@ pub struct Accounts {
     check_queue: VecDeque<CheckRequest>,
     pending_login: Option<String>,
     last_scan: u64,
+    // Routine scans use wall-clock seconds, like their deadlines. A committed
+    // account change invalidates the current pass even within the same second.
+    maintenance_at: Cell<Option<u64>>,
     pub notice: Option<String>,
     unsaved: HashMap<String, (Bundle, Bundle)>,
     storage_fault: Cell<bool>,
@@ -319,6 +322,7 @@ impl Accounts {
             check_queue: VecDeque::new(),
             pending_login: None,
             last_scan: 0,
+            maintenance_at: Cell::new(None),
             notice: None,
             unsaved: HashMap::new(),
             storage_fault: Cell::new(false),
@@ -454,7 +458,11 @@ impl Accounts {
             &serde_json::to_value(&self.db).unwrap(),
         );
         match result {
-            Ok(()) => self.warmup.dirty.set(None),
+            Ok(()) => {
+                self.warmup.dirty.set(None);
+                self.maintenance_at.set(None);
+                self.external.rows_changed();
+            }
             Err(_) => self.storage_fault.set(true),
         }
         result
@@ -681,12 +689,14 @@ impl Accounts {
         json!({"accounts":accounts,"clients":self.clients_snapshot(),"busy":self.job.is_some()||!self.check_queue.is_empty()||self.pending_login.is_some()||self.reset_job.is_some()||self.automation_busy(),"checks_blocked":self.ensure_check_admission().is_err(),"recovery_needed":self.db.switch.is_some(),"notice":if self.storage_fault.get(){Some("账号数据库保存失败；已暂停账号变更和自动维护")}else{self.notice.as_deref()},"maintenance_running":!self.storage_fault.get(),"desktop":self.desktop_snapshot(),"strategy":self.strategy_snapshot(),"claude_mod":self.claude_mod.snapshot(),"network":self.network.snapshot(),"claude_desktop":desktop_snapshot,"external":self.external_snapshot(),"antigravity":self.antigravity.snapshot(now())})
     }
     pub fn antigravity(&mut self, command: crate::antigravity::Command<'_>) -> Result<()> {
+        self.maintenance_at.set(None);
         if command.action.starts_with("cloud_") && !self.cloud.config.paired {
             return Err("先在「个人云端」页配对认证中心");
         }
         self.antigravity.command(command, now())
     }
     pub fn claude_desktop(&mut self, command: crate::claude_desktop::Command<'_>) -> Result<()> {
+        self.maintenance_at.set(None);
         match command.action {
             "code_relay" => {
                 let on = command.enabled.ok_or("缺少无感换号开关")?;
@@ -1748,32 +1758,41 @@ impl Accounts {
         Ok(())
     }
     pub fn tick(&mut self) {
+        let time = now();
+        let maintenance = self.maintenance_at.replace(Some(time)) != Some(time);
         self.claude_desktop.tick();
-        let owners: Vec<String> = self
-            .local_claude_owners()
-            .map(|(_, account, _)| account.to_string())
-            .collect();
-        self.claude_desktop
-            .tick_quota(|uuid| owners.iter().any(|account| account == uuid));
+        if maintenance {
+            let owners: Vec<String> = self
+                .local_claude_owners()
+                .map(|(_, account, _)| account.to_string())
+                .collect();
+            self.claude_desktop
+                .tick_quota(|uuid| owners.iter().any(|account| account == uuid));
+        }
         let reread = self.poll_claude_desktop_relay();
         // Resolve the session directory once, after processing switches. Keep this
         // observation local to the tick so commands always see a fresh identity.
         let desktop = self.claude_desktop.desktop_identity();
         self.sync_relay_for_desktop(reread, desktop.as_ref());
-        let time = now();
-        // Automatic warm-up follows the person's working hours, learned from Claude use here.
-        self.antigravity
-            .tick(time, || self.db.activity.habits(time));
+        if maintenance || self.antigravity.needs_poll() {
+            self.antigravity
+                .tick(time, || self.db.activity.habits(time));
+        }
         self.tick_chrome_sync(desktop.as_ref());
         self.tick_usage(time, desktop.as_ref());
         self.network.tick();
         for provider in self.netwatch.tick(now()) {
             self.network_back(provider);
         }
-        self.cloud_tick();
-        self.antigravity_cloud();
-        self.antigravity_external();
-        self.external_tick();
+        // Only idle scans are paced. Finished jobs and pending switches are
+        // serviced on the very next pass, before refresh and relay decisions.
+        if maintenance || self.cloud.needs_poll() {
+            self.cloud_tick();
+            self.antigravity_cloud();
+        }
+        if maintenance || self.external.needs_poll() {
+            self.external_tick();
+        }
         self.tick_native_refused();
         if self
             .reset_job
@@ -2436,6 +2455,7 @@ impl Accounts {
         json!({"account": current.map(|(_, label)| label), "change": self.claude_mod.change, "now": time})
     }
     pub fn request_quota(&mut self, id: Option<&str>) -> Result<()> {
+        self.maintenance_at.set(None);
         let Some(id) = id else {
             self.quota_tick();
             return Ok(());
@@ -2490,6 +2510,7 @@ impl Accounts {
         self.quota.poll(now());
         // The way to each provider, as its quota queries found it (11-29).
         for (id, state) in self.quota.take_finished() {
+            self.maintenance_at.set(None);
             let Ok(index) = self.index(&id) else {
                 continue;
             };
@@ -2533,8 +2554,8 @@ impl Accounts {
         // the rest.
         if let Some(account) = self.db.accounts.iter().find(|a| {
             quota_eligible(a)
-                && self.quota_access_ready(a)
                 && self.quota.due(&a.id, now())
+                && self.quota_access_ready(a)
                 && (!self.netwatch.down(&a.provider) || self.quota.requested(&a.id))
         }) {
             let bundle = self.bundle(account);

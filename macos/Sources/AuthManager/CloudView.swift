@@ -14,10 +14,10 @@ struct CloudPage: View {
     @State private var sheet: AccountSheet?
 
     var body: some View {
-        let cloud = service.directory?.cloud
-        let renewed = service.directory?.accounts.filter(\.cloudRenewed) ?? []
-        let sources = service.directory?.external?.sources?.count ?? 0
-        let synced = service.directory?.antigravity?.accounts.filter { $0.cloud != nil } ?? []
+        let cloud = service.directories.accounts?.cloud
+        let renewed = service.directories.accounts?.accounts.filter(\.cloudRenewed) ?? []
+        let sources = service.directories.accounts?.external?.sources?.count ?? 0
+        let synced = service.directories.accounts?.antigravity?.accounts.filter { $0.cloud != nil } ?? []
         PageScaffold(title: "个人云端",
                      subtitle: Text(subtitle(cloud, renewed: renewed.count) + (synced.isEmpty ? "" : " · \(synced.count) 个 Antigravity 账号")
                          + (sources > 0 ? " · \(sources) 个外部来源" : "")),
@@ -194,7 +194,7 @@ struct CloudConnectionView: View {
     @State private var leaving = false
     @State private var endpoint = ""
     @State private var deviceName = ""
-    private var cloud: CloudStatus? { service.directory?.cloud }
+    private var cloud: CloudStatus? { service.directories.accounts?.cloud }
     private var busy: Bool { service.accountBusy || cloud?.busy == true }
 
     var body: some View {
@@ -214,7 +214,7 @@ struct CloudConnectionView: View {
                     .background(Palette.wash, in: Capsule())
                 }
             }
-            CloudFlow(from: FlowEnd(title: service.directory?.thisMac ?? "这台 Mac", caption: "这台 Mac"),
+            CloudFlow(from: FlowEnd(title: service.directories.accounts?.thisMac ?? "这台 Mac", caption: "这台 Mac"),
                       to: FlowEnd(title: "认证中心", caption: host ?? "未连接", centre: true, dashed: !paired),
                       caption: paired ? "已连接" : cloud?.pair != nil ? "等你在 Safari 里批准" : "未配对", linked: paired)
                 .padding(.top, 12)

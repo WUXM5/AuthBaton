@@ -12,7 +12,11 @@ import Vision
 
 @MainActor final class ServiceController: ObservableObject {
     static let shared = ServiceController()
-    @Published var directory: AccountDirectory?
+    let directories = DirectoryState()
+    var directory: AccountDirectory? {
+        get { directories.directory }
+        set { directories.directory = newValue }
+    }
     @Published var snapshot: Snapshot?
     @Published var accountBusy = false
     @Published var quotaRequests: Set<String> = []

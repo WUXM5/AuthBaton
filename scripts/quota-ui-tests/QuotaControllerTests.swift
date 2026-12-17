@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import Observation
 
 // Compiles with the production controller and models. No real IPC, credential access, network
 // calls, or application windows are available here. The service the controller launches is
@@ -213,6 +214,49 @@ enum Stub {
 }
 
 @main struct QuotaControllerTests {
+    @MainActor private final class Signal {
+        var changed = false
+
+        init(_ read: () -> Void) {
+            withObservationTracking(read, onChange: { [self] in
+                MainActor.assumeIsolated { changed = true }
+            })
+        }
+    }
+
+    @MainActor private static func verifyDirectoryUpdates(_ initial: AccountDirectory) {
+        let feed = DirectoryState()
+        feed.directory = initial
+        let codex = Signal { _ = feed.codex }
+        let claude = Signal { _ = feed.claude }
+        let network = Signal { _ = feed.network }
+        let clock = Signal { _ = DisplayClock.now }
+        var changes = 0
+        var clockPulses = 0
+        let clockWatch = DisplayClock.changes.sink { clockPulses += 1 }
+        let watch = feed.changes.sink { changes += 1 }
+        defer { watch.cancel(); clockWatch.cancel() }
+        for _ in 0..<100 { feed.directory = initial }
+        precondition(changes == 0 && !codex.changed && !claude.changed && !network.changed)
+        DisplayClock.shared.refresh()
+        precondition(clock.changed && clockPulses == 1 && changes == 0 && !codex.changed && !claude.changed)
+        var next = initial
+        next.network = NetworkStatus(available: true, current: .init(kind: "wifi", name: "test"),
+            safe: true, watching: true, sources: [], phones: [], networks: [], history: [])
+        feed.directory = next
+        precondition(changes == 1 && network.changed && !codex.changed && !claude.changed)
+        precondition(feed.directory == next)
+        let networkAgain = Signal { _ = feed.network }
+        next.claudeDesktop = nil
+        feed.directory = next
+        precondition(!codex.changed && !networkAgain.changed)
+        if initial.claudeDesktop != nil { precondition(claude.changed) }
+        feed.directory = nil
+        precondition(codex.changed && claude.changed && networkAgain.changed && feed.directory == nil)
+        feed.directory = initial
+        precondition(feed.directory == initial)
+    }
+
     @MainActor static func waitForCall(_ key: String) async {
         let arrived = await Task.detached { IPCClient.fixture.waitForCall(key) }.value
         precondition(arrived, "synthetic request did not arrive: \(key)")
@@ -227,6 +271,7 @@ enum Stub {
         let controller = ServiceController()
         await controller.refresh()
         let ids = controller.directory!.accounts.map(\.id)
+        verifyDirectoryUpdates(controller.directory!)
         precondition(ids.count >= 2)
         let first = ids[0]
         let second = ids[1]
@@ -254,9 +299,7 @@ enum Stub {
         var identitiesChanged = 0
         var cancellables = Set<AnyCancellable>()
         controller.$accountBusy.dropFirst().sink { _ in busyChanges += 1 }.store(in: &cancellables)
-        // The directory is published through a private property; every change the controller announces is
-        // followed by a look at what it shows then.
-        controller.objectWillChange.receive(on: DispatchQueue.main).sink { _ in
+        controller.directories.changes.receive(on: DispatchQueue.main).sink { _ in
             let directory = controller.directory
             if directory == nil { directoriesCleared += 1 }
             if directory?.accounts.map(\.id) != ids { identitiesChanged += 1 }
@@ -436,6 +479,7 @@ enum Stub {
         precondition(stopped, "the stand-in service outlived stop()")
 
         let report: [String: Any] = [
+            "scopedDirectoryUpdates": true,
             "assertionsPassed": true,
             "relayLeaveChecksBeforeRemoval": true,
             "sequentialQuotaRequests": 10,

@@ -889,9 +889,16 @@ impl Runtime {
     }
     /// The last successful reading of `id` as a credential center records it: when it was taken,
     /// the remaining percent and reset time of each window the center knows, and the reset cards.
-    pub fn report(&self, id: &str) -> Option<(u64, Vec<Value>, Option<Value>)> {
+    pub fn report_after(
+        &self,
+        id: &str,
+        previous: Option<u64>,
+    ) -> Option<(u64, Vec<Value>, Option<Value>)> {
         let entry = self.entries.get(id).filter(|e| e.state == "ready")?;
         let checked_at = entry.checked_at?;
+        if previous.is_some_and(|reported| reported >= checked_at) {
+            return None;
+        }
         let windows = entry
             .windows
             .iter()

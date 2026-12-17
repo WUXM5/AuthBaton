@@ -132,7 +132,7 @@ struct AgCardCount: View {
 
 extension AntigravityAccount {
     // A usable card runs out within the hour.
-    var expiringSoon: Bool { soonestExpiry.map { $0 - Date().timeIntervalSince1970 <= 3600 } ?? false }
+    var expiringSoon: Bool { soonestExpiry.map { $0 - DisplayClock.now.timeIntervalSince1970 <= 3600 } ?? false }
 }
 
 // Under a card's numbers: the reset cards and warm-up.

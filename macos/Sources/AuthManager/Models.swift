@@ -1,4 +1,6 @@
+import Combine
 import Foundation
+import Observation
 
 struct ProviderStatus: Decodable, Equatable, Identifiable, Sendable {
     let id: String
@@ -194,6 +196,67 @@ enum ServiceError: LocalizedError {
         case .missingExecutable: "应用中缺少后台服务，请使用完整的 AuthManager.app。"
         case .requestFailed(let message): message
         }
+    }
+}
+
+// Keep the wire format a value type. Each page observes only the pieces it
+// presents. Sheets and commands can still read the complete, current directory.
+@MainActor @Observable
+final class DirectoryState {
+    let changes = PassthroughSubject<Void, Never>()
+    private(set) var codex: AccountDirectory?
+    private(set) var claudeDesktop: ClaudeDesktopStatus?
+    private(set) var antigravity: AntigravityStatus?
+    private(set) var network: NetworkStatus?
+
+    var claude: AccountDirectory? {
+        var result = codex
+        result?.claudeDesktop = claudeDesktop
+        return result
+    }
+
+    var accounts: AccountDirectory? {
+        var result = claude
+        result?.antigravity = antigravity
+        return result
+    }
+
+    var directory: AccountDirectory? {
+        get {
+            var result = accounts
+            result?.network = network
+            return result
+        }
+        set {
+            var base = newValue
+            base?.claudeDesktop = nil
+            base?.antigravity = nil
+            base?.network = nil
+            var changed = false
+            if base != codex { codex = base; changed = true }
+            if newValue?.claudeDesktop != claudeDesktop { claudeDesktop = newValue?.claudeDesktop; changed = true }
+            if newValue?.antigravity != antigravity { antigravity = newValue?.antigravity; changed = true }
+            if newValue?.network != network { network = newValue?.network; changed = true }
+            if changed { changes.send() }
+        }
+    }
+}
+
+// Relative labels need occasional invalidation, even with no data changes.
+// Reads always use the real clock; no timer, cached date or per-row task.
+final class DisplayClock: Observable, Sendable {
+    static let shared = DisplayClock()
+    // The AppKit status item also shows the reset-card expiry badge.
+    @MainActor static let changes = PassthroughSubject<Void, Never>()
+    private let observation = ObservationRegistrar()
+    private var instant: Date {
+        observation.access(self, keyPath: \.instant)
+        return Date()
+    }
+    static var now: Date { shared.instant }
+    @MainActor func refresh() {
+        observation.withMutation(of: self, keyPath: \.instant) {}
+        Self.changes.send()
     }
 }
 
@@ -666,7 +729,7 @@ struct ClaudeResetGrant: Decodable, Equatable, Sendable {
     let paused: Bool
     let usableNow: Bool?
     let requiresLimit: Bool?
-    func availability(eligible: Bool, now: Date = Date()) -> String {
+    func availability(eligible: Bool, now: Date = DisplayClock.now) -> String {
         if remaining == 0 { return "已用完" }
         if let end = QuotaResetCredit.date(endsAt), end <= now { return "已到期" }
         if let start = QuotaResetCredit.date(startsAt), start > now { return "尚未开始" }
@@ -706,7 +769,7 @@ struct QuotaResetCredit: Decodable, Equatable, Identifiable, Sendable {
     }
     var available: Bool {
         status == "available" && resetType == "codex_rate_limits"
-            && (expiresAt == nil || Self.date(expiresAt).map { $0 > Date() } == true)
+            && (expiresAt == nil || Self.date(expiresAt).map { $0 > DisplayClock.now } == true)
     }
 }
 struct QuotaResetAttempt: Decodable, Equatable, Sendable {

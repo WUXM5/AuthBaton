@@ -284,6 +284,14 @@ impl Runtime {
         }
     }
 
+    pub fn needs_poll(&self) -> bool {
+        self.pending.is_some()
+            || [&self.look, &self.work, &self.login]
+                .into_iter()
+                .flatten()
+                .any(JoinHandle::is_finished)
+    }
+
     pub fn tick(&mut self, now: u64, habits: impl FnOnce() -> Habits) {
         let Some(shared) = self.shared.clone() else {
             return;

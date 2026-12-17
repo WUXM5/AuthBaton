@@ -344,6 +344,11 @@ impl Runtime {
     pub fn light_running(&self, tag: &str) -> bool {
         self.light.iter().any(|l| l.tag == tag)
     }
+    pub fn needs_poll(&self) -> bool {
+        self.job.as_ref().is_some_and(JoinHandle::is_finished)
+            || self.light.iter().any(|job| job.handle.is_finished())
+            || self.config.pending_activation.is_some()
+    }
     pub fn poll(&mut self) {
         // The job first: a read that finished beside it is from before what it changed.
         if self.job.as_ref().is_some_and(|j| j.is_finished()) {
