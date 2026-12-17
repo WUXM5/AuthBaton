@@ -178,7 +178,22 @@ impl Accounts {
         ) && value["owner"] == owner
             && observation.fresh(now())
         {
+            if self
+                .automation
+                .observation
+                .as_ref()
+                .is_some_and(|(old, prior)| old == owner && *prior == observation)
+            {
+                return;
+            }
             self.automation.observation = Some((owner.into(), observation));
+            if self.signed_in("codex").is_some_and(|a| {
+                a.metadata.as_ref().is_some_and(|m| m.owner == owner)
+                    && !self.db.automation.latches.contains_key(&a.id)
+                    && self.quota_wakes_strategy(a)
+            }) {
+                self.automation.next_check = 0;
+            }
             return;
         }
         if self
@@ -213,6 +228,27 @@ impl Accounts {
             (Some(a), Some(b)) => Some(if a.checked_at > b.checked_at { a } else { b }),
             (a, b) => a.or(b),
         }
+    }
+    /// Only bring forward a routine scan. All eligibility, credit, retry and
+    /// episode checks still run in the ordinary strategy path.
+    pub(super) fn quota_wakes_strategy(&self, account: &Account) -> bool {
+        if self.automation.check_deferred || self.automation.next_check <= now() {
+            return false;
+        }
+        let Some(line) = self.quota_line(account) else {
+            return false;
+        };
+        // A switch-only standby can be a destination, never the source.
+        if !account.native && !self.rule(&account.id).is_some_and(|r| r.order.resets()) {
+            return false;
+        }
+        let Some(observation) = self.strategy_observation(account) else {
+            return false;
+        };
+        if self.manual_code(account) {
+            return self.manual_code_exhausted(account, &observation);
+        }
+        observation.remaining <= line || self.fable_low(account)
     }
     pub(super) fn strategy_account_ready(&self, a: &Account) -> bool {
         if !matches!(a.provider.as_str(), "codex" | "claude") || a.pending_profile.is_some() {
@@ -581,6 +617,7 @@ impl Accounts {
         if self.ensure_idle().is_err() || self.desktop.refresh.is_some() {
             return;
         }
+        self.automation.check_deferred = false;
         self.automation.next_check = now() + 5;
         let enabled = self.db.automation.config.enabled;
         let run = self.db.automation.run.is_some();
@@ -989,8 +1026,12 @@ impl Accounts {
         self.automation.message = message.into();
         self.db.automation.last_message = message.into();
         self.db.automation.last_at = Some(now());
-        self.automation.next_check = now() + 30;
+        self.defer_automation();
         let _ = self.save();
+    }
+    fn defer_automation(&mut self) {
+        self.automation.check_deferred = true;
+        self.automation.next_check = now() + 30;
     }
     fn finish_automation(&mut self, stage: &str, result: Result<Value>) -> Result<()> {
         if stage == "leave_probe" {
@@ -1020,7 +1061,7 @@ impl Accounts {
                 self.automation.message = crate::desktop::refusal(&value);
                 self.db.automation.last_message = self.automation.message.clone();
                 self.db.automation.last_at = Some(now());
-                self.automation.next_check = now() + 30;
+                self.defer_automation();
                 return self.save();
             }
             let run = self

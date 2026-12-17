@@ -1809,9 +1809,12 @@ impl Accounts {
             self.finish_job();
         }
         self.desktop_tick();
+        // A completed reading must be visible to this pass's relay decision,
+        // before a new check or quota request can occupy the worker.
+        self.finish_quota();
         self.automation_tick();
         self.start_next_check();
-        self.quota_tick();
+        self.schedule_quota();
         // Whatever would refuse the check below waits here: a refusal there parks the account.
         if self.job.is_some()
             || self.reset_job.is_some()
@@ -2479,18 +2482,17 @@ impl Accounts {
         self.quota.request(id, now());
         Ok(())
     }
-    /// Poll sooner near an automatic reset, or near zero for a temporary Code selection.
-    fn quota_line(&self, id: &str) -> Option<f64> {
-        let config = &self.db.automation.config;
-        let account = self.db.accounts.iter().find(|a| a.id == id)?;
+    /// All participating rules use the same burn-based pacing. A manual
+    /// Code login outside the queue returns only when fully exhausted.
+    fn quota_line(&self, account: &Account) -> Option<f64> {
+        if !self.db.automation.config.enabled.on(&account.provider) {
+            return None;
+        }
         if self.manual_code(account) {
             return Some(0.0);
         }
-        if !config.enabled.on(&account.provider) {
-            return None;
-        }
-        self.rule(id)
-            .filter(|r| r.participate && r.order.resets())
+        self.rule(&account.id)
+            .filter(|r| r.participate)
             .map(|r| f64::from(r.below))
     }
     /// Pauses that last until the user acts. Quota and warm-up work waits for them, so a request
@@ -2505,6 +2507,10 @@ impl Accounts {
         }
     }
     fn quota_tick(&mut self) {
+        self.finish_quota();
+        self.schedule_quota();
+    }
+    fn finish_quota(&mut self) {
         self.quota.poll(now());
         // The way to each provider, as its quota queries found it (11-29).
         for (id, state) in self.quota.take_finished() {
@@ -2521,11 +2527,16 @@ impl Accounts {
             if state == "ready" {
                 self.order_sample(&id);
                 self.warmup_observe(&id);
+                if self.quota_wakes_strategy(&self.db.accounts[index]) {
+                    self.automation.next_check = 0;
+                }
             }
             if state == "unauthorized" && !self.external_access_refused(&id) {
                 self.cloud_access_refused(&id);
             }
         }
+    }
+    fn schedule_quota(&mut self) {
         self.warmup_finish();
         let warmup = self.warmup.check_due(now());
         if warmup {
@@ -2558,7 +2569,7 @@ impl Accounts {
         }) {
             let bundle = self.bundle(account);
             let id = account.id.clone();
-            let line = self.quota_line(&id);
+            let line = self.quota_line(account);
             if account.provider == "claude" {
                 self.quota.start_claude(
                     &id,

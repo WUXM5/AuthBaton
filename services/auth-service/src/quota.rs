@@ -412,12 +412,13 @@ pub struct Snapshot {
     /// does not fall back to idle between the request and the job start.
     #[serde(skip)]
     queued: bool,
-    /// The line the strategy resets this account at, taken when its query starts.
+    /// The relay line for this account when its query starts.
     #[serde(skip)]
     line: Option<f64>,
-    /// Successful readings (time, remaining %) of the last `LOOKBACK` seconds while quota fell.
+    /// Recent (time, remaining %) samples for Codex's primary/secondary
+    /// or Claude's five-hour/weekly windows, respectively.
     #[serde(skip)]
-    readings: Vec<(u64, f64)>,
+    readings: [Vec<(u64, f64)>; 2],
     #[serde(skip)]
     credits: CreditReadings,
     #[serde(skip)]
@@ -437,7 +438,7 @@ impl Default for Snapshot {
             refreshing: false,
             queued: false,
             line: None,
-            readings: vec![],
+            readings: Default::default(),
             credits: CreditReadings::default(),
             credit_check: CreditCheck::Idle,
             reset_credits: None,
@@ -446,42 +447,48 @@ impl Default for Snapshot {
     }
 }
 impl Snapshot {
-    /// Wait after a successful reading. An account the strategy resets is looked at sooner as
-    /// it nears its line, so the line is not crossed unseen between queries: the wait is half
-    /// the time the recent burn rate predicts to the line, kept within 30–300 seconds.
+    /// A low, steady week can hide a fast five-hour burn. Predict each window
+    /// independently and schedule one GET halfway to the earliest crossing.
     fn pace(&mut self, time: u64) -> u64 {
-        let Some(remaining) = remaining(&self.windows) else {
-            self.readings.clear();
-            return INTERVAL;
-        };
-        // Quota rose (a reset or a new window): older readings describe another burn.
-        if self
-            .readings
-            .last()
-            .is_some_and(|&(_, last)| remaining > last)
-        {
-            self.readings.clear();
+        let mut left = [None; 2];
+        for window in core_windows(&self.windows) {
+            let second = matches!(
+                window.slot.or_else(|| claude_kind(window)),
+                Some("secondary" | "seven_day")
+            );
+            left[usize::from(second)] = Some((100.0 - window.used_percent).clamp(0.0, 100.0));
         }
-        self.readings
-            .retain(|&(at, _)| time.saturating_sub(at) <= LOOKBACK);
-        self.readings.push((time, remaining));
-        let (Some(line), &(since, first)) = (self.line, &self.readings[0]) else {
-            return INTERVAL;
-        };
-        if since >= time || remaining <= line || first <= remaining {
-            return INTERVAL;
+        // Once either window is at the line the strategy acts on the reading.
+        let line = self
+            .line
+            .filter(|line| left.iter().flatten().all(|r| r > line));
+        let mut delay = INTERVAL;
+        for (history, remaining) in self.readings.iter_mut().zip(left) {
+            let Some(remaining) = remaining else {
+                history.clear();
+                continue;
+            };
+            if history.last().is_some_and(|&(_, last)| remaining > last) {
+                history.clear();
+            }
+            history.retain(|&(at, _)| time.saturating_sub(at) <= LOOKBACK);
+            history.push((time, remaining));
+            let (since, first) = history[0];
+            if let Some(line) = line
+                && since < time
+                && first > remaining
+            {
+                let rate = (first - remaining) / (time - since) as f64;
+                delay = delay.min(((remaining - line) / rate / 2.0) as u64);
+            }
         }
-        let rate = (first - remaining) / (time - since) as f64;
-        ((remaining - line) / rate / 2.0).clamp(MIN_INTERVAL as f64, INTERVAL as f64) as u64
+        delay.max(MIN_INTERVAL)
     }
 }
-/// Remaining percent of the tightest core window, as the strategy reads it.
-fn remaining(windows: &[Window]) -> Option<f64> {
+fn core_windows(windows: &[Window]) -> impl Iterator<Item = &Window> {
     windows
         .iter()
         .filter(|w| w.scope.is_none() && w.kind.is_none())
-        .map(|w| (100.0 - w.used_percent).clamp(0.0, 100.0))
-        .reduce(f64::min)
 }
 /// A Claude window by the name its usage response gives it.
 fn claude_kind(window: &Window) -> Option<&'static str> {
@@ -558,21 +565,14 @@ impl Runtime {
         if entry.state != "ready" {
             return None;
         }
-        let core: Vec<_> = entry
-            .windows
-            .iter()
-            .filter(|w| w.scope.is_none() && w.kind.is_none())
-            .collect();
-        if core.is_empty() {
-            return None;
-        }
         let checked_at = entry.checked_at?;
         // Claude reports no reset time for an idle window and does not cap utilization at 100.
         let observation = crate::automation::Observation {
-            remaining: remaining(&entry.windows)?,
+            remaining: core_windows(&entry.windows)
+                .map(|w| (100.0 - w.used_percent).clamp(0.0, 100.0))
+                .reduce(f64::min)?,
             checked_at,
-            expires_at: core
-                .iter()
+            expires_at: core_windows(&entry.windows)
                 .filter_map(|w| w.resets_at)
                 .min()
                 .unwrap_or(checked_at + INTERVAL),
@@ -1389,6 +1389,49 @@ mod tests {
         // Without a line, or burning slowly, nothing changes.
         assert!(burn(None, 3.45).0.iter().all(|w| *w == REFRESH));
         assert!(burn(Some(5.0), 0.05).0.iter().all(|w| *w == REFRESH));
+    }
+
+    #[test]
+    fn a_steady_low_week_cannot_hide_a_fast_five_hour_burn() {
+        let mut runtime = Runtime::default();
+        runtime.entries.entry("a".into()).or_default().line = Some(2.);
+        let mut read = |time, five, week| {
+            runtime.record_reading("a", (five, None), (week, None), Some(100.), None, time);
+            runtime.entries["a"].next_update - time
+        };
+        // The week stays at 10% left, but the five-hour window will cross
+        // first. Half of 18 points at 80 points per 300 seconds is 33.75 s.
+        assert_eq!(read(1000, 0., 90.), REFRESH);
+        assert_eq!(read(1300, 80., 90.), 33);
+        assert_eq!(read(1333, 92., 90.), MIN_INTERVAL);
+        // At the line the relay takes over, even if the week is also falling.
+        assert_eq!(read(1363, 98., 96.), REFRESH);
+        // A five-hour refill clears its own history but not the falling week's.
+        assert_eq!(read(1393, 0., 97.), MIN_INTERVAL);
+        assert_eq!(read(1423, 0., 0.), REFRESH);
+    }
+
+    #[test]
+    fn codex_pacing_tracks_slots_across_absent_and_reordered_windows() {
+        let mut runtime = Runtime::default();
+        runtime.entries.entry("a".into()).or_default().line = Some(2.);
+        let mut read = |time, primary: Option<f64>, secondary: f64| {
+            let mut sample = reading(0.);
+            sample.windows = windows(&json!({"rate_limit": {
+                "primary_window": {"used_percent":primary},
+                "secondary_window": {"used_percent":secondary}
+            }}))
+            .unwrap();
+            sample.windows.reverse();
+            runtime.complete("a", sample, time);
+            runtime.entries["a"].next_update - time
+        };
+        assert_eq!(read(1000, Some(0.), 90.), REFRESH);
+        assert_eq!(read(1300, Some(80.), 90.), 33);
+        assert_eq!(read(1333, None, 90.), REFRESH);
+        // No old primary sample to pair with a newly visible primary.
+        assert_eq!(read(1363, Some(95.), 90.), REFRESH);
+        assert_eq!(read(1393, Some(96.), 90.), MIN_INTERVAL);
     }
 
     #[test]

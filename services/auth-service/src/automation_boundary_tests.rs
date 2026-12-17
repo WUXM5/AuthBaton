@@ -186,6 +186,12 @@ fn tasks_awaiting_input_delay_the_switch_without_stopping_anything_else() {
     assert!(m.automation.message.contains("延后"));
     assert!(m.quota_paused().is_none());
     assert!(m.request_quota(Some("b")).is_ok());
+    // New low readings do not cancel the desktop's 30-second refusal.
+    let deferred = m.automation.next_check;
+    quota(&mut m, "a", low, now());
+    m.finish_quota();
+    assert_eq!(m.automation.next_check, deferred);
+    assert!(deferred > now());
     // Once the tasks are answered, the strategy switches on its own.
     fs::remove_file(f.root.join("fail-auto_prepare")).unwrap();
     m.automation.next_check = 0;
@@ -2100,6 +2106,138 @@ fn switch_only(ids: &[&str]) -> Vec<Rule> {
     ids.iter()
         .map(|id| rule(id, Order::SwitchOnly, 2))
         .collect()
+}
+
+#[test]
+fn finished_claude_get_at_the_line_switches_in_the_same_tick() {
+    fn at_line(_: &str, _: Option<&str>, body: Option<&Value>, _: bool) -> Result<(u16, Value)> {
+        assert!(body.is_none());
+        let mut usage = claude_usage(59);
+        usage["five_hour"]["utilization"] = json!(98);
+        Ok((200, usage))
+    }
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_pair(&f, &mut m);
+    m.finish_quota();
+    m.configure_strategy(
+        Config {
+            enabled: Enabled {
+                codex: false,
+                claude: true,
+            },
+            accounts: switch_only(&["c", "d"]),
+        },
+        true,
+    )
+    .unwrap();
+    let c = m.bundle(&m.db.accounts[0]).unwrap();
+    claude_quota(&mut m, &c, claude_high);
+    for a in &mut m.db.accounts {
+        a.next_check = now() + 3600;
+    }
+    m.tick();
+    let next = m.automation.next_check;
+    assert!(next > now());
+    assert_eq!(signed_in(&m, "claude"), "c");
+
+    // A burst of hints can request the GET but cannot authorize a switch.
+    for _ in 0..64 {
+        m.mod_report(crate::claude_mod::Report {
+            limited: true,
+            windows: vec![],
+            model: None,
+        });
+    }
+    assert_eq!(m.automation.next_check, next);
+    assert!(m.db.automation.latches.is_empty());
+    m.quota.claude_transport = Some(at_line);
+    m.quota.start_claude(
+        "c",
+        crate::quota::ClaudeAccess::from_bundle(&c),
+        Some(2.),
+        now(),
+    );
+    m.quota.wait();
+    m.tick();
+    assert_eq!(signed_in(&m, "claude"), "d");
+    assert_eq!(m.db.automation.latches["c"].threshold, 2);
+    assert_eq!(m.db.automation.latches.len(), 1);
+    m.tick();
+    assert_eq!(signed_in(&m, "claude"), "d");
+    assert!(m.db.reset_attempts.is_empty());
+}
+
+#[test]
+fn only_fresh_actionable_readings_bring_a_check_forward() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_pair(&f, &mut m);
+    m.configure_strategy(
+        Config {
+            enabled: Enabled {
+                codex: false,
+                claude: true,
+            },
+            accounts: switch_only(&["c", "d"]),
+        },
+        true,
+    )
+    .unwrap();
+    let at = now();
+    m.automation.next_check = at + 5;
+    // A standby can reset in place, but cannot switch away.
+    m.quota.record_claude("d", None, 98., at);
+    assert!(!m.quota_wakes_strategy(&m.db.accounts[1]));
+    m.db.automation.config.accounts[1].order = Order::ResetOnly;
+    assert!(m.quota_wakes_strategy(&m.db.accounts[1]));
+    m.quota.record_claude("c", None, 100., at - 301);
+    assert!(!m.quota_wakes_strategy(&m.db.accounts[0]));
+    m.quota
+        .record_reading("c", (97.9, None), (50., None), Some(98.), None, at);
+    assert!(!m.quota_wakes_strategy(&m.db.accounts[0]));
+    m.claude_mod.fable_at = Some(at);
+    assert!(m.quota_wakes_strategy(&m.db.accounts[0]));
+    // A manual login ignores its old line and returns at zero, including Fable in use.
+    m.db.automation.config.accounts[0].participate = false;
+    m.db.automation.manual_code = Some("c".into());
+    assert!(!m.quota_wakes_strategy(&m.db.accounts[0]));
+    m.quota.record_claude("c", None, 100., at);
+    assert!(m.quota_wakes_strategy(&m.db.accounts[0]));
+    m.db.automation.config.enabled.claude = false;
+    assert!(!m.quota_wakes_strategy(&m.db.accounts[0]));
+}
+
+#[test]
+fn only_matching_new_low_desktop_usage_wakes_the_relay() {
+    let f = Fixture::new();
+    let mut m = setup(&f);
+    quota(&mut m, "a", high, now() - 2);
+    m.finish_quota();
+    let scheduled = now() + 5;
+    m.automation.next_check = scheduled;
+    let owner = "codex:a:workspace-a";
+    let time = now();
+    let event = |who: &str, left: f64, at: u64| {
+        json!({
+            "owner":who,
+            "usageObservation":{"owner":who, "remaining":left, "checked_at":at, "expires_at":time+3600}
+        })
+    };
+    for value in [
+        event("codex:b:workspace-b", 0., time),
+        event(owner, 0., time - 301),
+        event(owner, 2.1, time),
+    ] {
+        m.observe_strategy_usage(&value);
+        assert_eq!(m.automation.next_check, scheduled);
+    }
+    let at_line = event(owner, 2., time);
+    m.observe_strategy_usage(&at_line);
+    assert_eq!(m.automation.next_check, 0);
+    m.automation.next_check = scheduled;
+    m.observe_strategy_usage(&at_line);
+    assert_eq!(m.automation.next_check, scheduled);
 }
 
 #[test]

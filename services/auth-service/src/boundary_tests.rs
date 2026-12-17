@@ -1355,7 +1355,7 @@ fn a_codex_check_that_never_reaches_the_cli_says_why_and_reads_nothing_back() {
 }
 
 #[test]
-fn only_accounts_the_local_strategy_resets_are_paced_toward_their_line() {
+fn all_enabled_relay_orders_are_paced_toward_their_line() {
     use crate::automation::{Config, Order, Rule};
     fn usage(
         _: &crate::codex_api::Access,
@@ -1395,17 +1395,33 @@ fn only_accounts_the_local_strategy_resets_are_paced_toward_their_line() {
     for (enabled, rule) in [
         (false, rule(Order::ResetFirst, true)),
         (true, rule(Order::ResetFirst, false)),
-        (true, rule(Order::SwitchOnly, true)),
+        (false, rule(Order::SwitchOnly, true)),
+        (true, rule(Order::SwitchOnly, false)),
     ] {
         manager.db.automation.config = Config {
             enabled: crate::automation::Enabled::both(enabled),
             accounts: vec![rule],
         };
-        assert_eq!(manager.quota_line("native"), None, "{enabled}");
+        assert_eq!(
+            manager.quota_line(&manager.db.accounts[0]),
+            None,
+            "{enabled}"
+        );
     }
-    manager.db.automation.config = Config {
-        enabled: crate::automation::Enabled::both(true),
-        accounts: vec![rule(Order::SwitchFirst, true)],
-    };
-    assert_eq!(manager.quota_line("native"), Some(5.0));
+    for order in [
+        Order::ResetFirst,
+        Order::SwitchFirst,
+        Order::ResetOnly,
+        Order::SwitchOnly,
+    ] {
+        manager.db.automation.config = Config {
+            enabled: crate::automation::Enabled::both(true),
+            accounts: vec![rule(order, true)],
+        };
+        assert_eq!(
+            manager.quota_line(&manager.db.accounts[0]),
+            Some(5.0),
+            "{order:?}"
+        );
+    }
 }

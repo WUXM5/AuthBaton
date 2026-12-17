@@ -1036,7 +1036,7 @@ fn manual_code_without_a_rule_uses_fresh_quota_and_survives_restart() {
     let mut m = f.manager();
     m.native_override = Some(f.native());
     assert_eq!(m.db.automation.manual_code.as_deref(), Some("x"));
-    assert_eq!(m.quota_line("x"), Some(0.0));
+    assert_eq!(m.quota_line(m.signed_in("claude").unwrap()), Some(0.0));
     read(&mut m, "a", (97.0, Some(1)), (10.0, Some(60)));
     read(&mut m, "b", (20.0, Some(1)), (10.0, Some(60)));
     m.quota

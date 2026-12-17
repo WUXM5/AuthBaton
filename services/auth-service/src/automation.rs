@@ -155,7 +155,7 @@ pub fn valid_id(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
-#[derive(Clone, Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 pub struct Observation {
     pub remaining: f64,
     pub checked_at: u64,
@@ -319,6 +319,8 @@ pub struct Runtime {
     pub leave_probe: Option<LeaveProbe>,
     pub job: Option<Job>,
     pub next_check: u64,
+    /// A desktop refusal or error enforces its wait even if fresh usage arrives.
+    pub check_deferred: bool,
     pub message: String,
     pub observation: Option<(String, Observation)>,
     pub account_messages: HashMap<String, String>,
