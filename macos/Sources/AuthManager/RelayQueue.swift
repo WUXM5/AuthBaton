@@ -910,7 +910,7 @@ private struct RelayNextStrip: View {
     let switchNow: () -> Void
 
     @State private var hovering = RelayHighlight.shared.previewOpen
-    @State private var leaving: Task<Void, Never>?
+    @State private var hoverChange: Task<Void, Never>?
     @State private var dismissed = false
     @FocusState private var focus: Part?
     private enum Part: Hashable { case strip, button }
@@ -924,6 +924,12 @@ private struct RelayNextStrip: View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         ZStack {
             summary
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    hoverChange?.cancel()
+                    hovering = true
+                    dismissed = false
+                }
                 .modifier(StripFace(progress: open ? 1 : 0, detail: false, reduceMotion: reduceMotion))
                 .allowsHitTesting(!open)
                 .accessibilityHidden(open)
@@ -946,6 +952,7 @@ private struct RelayNextStrip: View {
         .onKeyPress(.escape) {
             guard open else { return .ignored }
             if focus == .button { focus = .strip }
+            cancelHover()
             dismissed = true
             return .handled
         }
@@ -955,7 +962,7 @@ private struct RelayNextStrip: View {
         .onChange(of: open, initial: true) { _, now in mark(now) }
         .onChange(of: account.id) { mark(open) }
         .onDisappear {
-            leaving?.cancel()
+            cancelHover()
             mark(false)
         }
         .animation(reduceMotion ? Motion.fade : .easeInOut(duration: open ? 0.235 : 0.218), value: open)
@@ -967,16 +974,25 @@ private struct RelayNextStrip: View {
     }
 
     private func hover(_ inside: Bool) {
-        leaving?.cancel()
-        if inside {
+        // Only the pointer waits. A pass across the strip cancels the reveal;
+        // crossing its edge and coming right back cancels the close.
+        hoverChange?.cancel()
+        guard hovering != inside else { return }
+        if inside && open {
             hovering = true
-            dismissed = false
-        } else {
-            leaving = Task {
-                try? await Task.sleep(for: .milliseconds(75))
-                if !Task.isCancelled { hovering = false }
-            }
+            return
         }
+        hoverChange = Task {
+            try? await Task.sleep(for: .milliseconds(inside ? 450 : 150))
+            guard !Task.isCancelled else { return }
+            hovering = inside
+            if inside { dismissed = false }
+        }
+    }
+
+    private func cancelHover() {
+        hoverChange?.cancel()
+        hovering = false
     }
 
     private var position: some View {

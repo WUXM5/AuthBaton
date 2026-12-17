@@ -1292,9 +1292,9 @@ extension NSWindow {
         var result = text.replacingOccurrences(of: "I", with: "l").lowercased().replacingOccurrences(of: " ", with: "")
         for (from, to) in [("～", "~"), ("：", ":"), ("，", ","), ("（", "("), ("）", ")"), ("…", "..."), ("⋯", "..."), ("「", ""), ("」", ""),
                            ("·", "."), ("・", "."), ("•", "."), ("；", ";"), ("？", "?"), ("！", "!"),
-                           // OCR sometimes reads 换 as its traditional form, and in small text 底 as 厎, 未 as 末, 撤 as 撒,
+                           // OCR sometimes reads 换 and 满 as their traditional forms, and in small text 底 as 厎, 未 as 末, 撤 as 撒,
                            // … as ⋯ (the app never writes 厎, 末, 撒 or ⋯).
-                           ("換", "换"), ("厎", "底"), ("末", "未"), ("撒", "撤"),
+                           ("換", "换"), ("滿", "满"), ("厎", "底"), ("末", "未"), ("撒", "撤"),
                            // 桌 in a tinted button reads as 泉 (11-26); the app never writes 泉.
                            ("泉", "桌"),
                            // At small sizes the first glyph in the relay heading reads as 目.
@@ -1861,8 +1861,7 @@ extension NSWindow {
         check.expect(Driver.count("第2位") >= 2, "在用下的接力提示条和队列都写第 2 位（服务给的 12345678）")
         check.expect(!Driver.visible("提前换", wait: 0.3), "提示条默认收起详情，不露「提前换」")
         RelayHighlight.shared.previewOpen = true
-        Driver.settle(0.4)
-        check.expect(RelayHighlight.shared.open != nil && RelayHighlight.shared.open == state.directory?.relayNext("codex"), "查看接力详情时队列里对应行跟着描边")
+        check.expect(RelayHighlight.shared.open != nil && RelayHighlight.shared.open == state.directory?.relayNext("codex"), "停留后显示接力详情，队列里对应行跟着描边")
         state.calls.removeAll()
         if !Driver.press("提前换", .suffix) { check.expect(false, "找到「提前换」") }
         check.expect(main.attachedSheet != nil && check.lastCall("accounts.activate") == nil, "「提前换」打开换号确认，确认前不发请求")
@@ -2980,7 +2979,8 @@ extension NSWindow {
     }
 
     section(37, "Claude 页（11-25 Gemini 稿）：桌面对话收成页头下一条，提示条放服务给的下一个号；指位标在「第 N 位」上；接力队列和不参与抽屉，加入接力点了就发；周额度用完只写回满") {
-        main.setContentSize(NSSize(width: 1020, height: 1300))
+        // Give Vision enough separation between the rule and the small ↑ 在上方 label.
+        main.setContentSize(NSSize(width: 1090, height: 1270))
         defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
         Fixture.load("inuse", into: state)
         select(.claude)
@@ -2992,12 +2992,11 @@ extension NSWindow {
         // 方 reads as 万 now and then.
         // Only Code's account is shown with its quota above; Chat's is a line under the header, so its row shows it (11-28).
         check.expect(Driver.hits("在上").count == 1, "只有 Code 在用的号在队列里留锚点，Chat 在用的号整行写额度")
-        // OCR reads 自 as 目 in this small amber line.
-        check.expect(Driver.visible("7天剩0%") && Driver.visible("动跳过"), "周额度用完的 beta-4 写 7 天剩 0% 和自动跳过")
+        check.expect(Driver.visible("周额度") && !Driver.visible("7天剩0%", wait: 0.3), "周额度用完的 beta-4 只写周额度回满时间")
         check.expect(Driver.visible("不参与自动接力") && Driver.visible("desk-only") && Driver.visible("补登Code"), "只在桌面登录过的号放进不参与抽屉，给「补登 Code」")
         check.expect(!Driver.visible("提前换", wait: 0.3), "提示条默认收起详情，不露「提前换」")
         RelayHighlight.shared.previewOpen = true
-        Driver.settle(0.4)
+        check.expect(RelayHighlight.shared.open == "c-a", "停留后显示下一个接力账号")
         state.calls.removeAll()
         Driver.press("提前换", .suffix)
         check.expect((check.lastCall("accounts.activate") ?? "").contains("\"c-a\""), "「提前换」把 Code 换到第 1 位 a***")
@@ -3015,7 +3014,8 @@ extension NSWindow {
         check.expect(main.attachedSheet != nil && Driver.visible("成功后这张卡") && check.lastCall("accounts.reset_quota") == nil,
                      "点队列行的重置卡张数弹出用卡确认框，确认前不发请求")
         if let sheet = main.attachedSheet { Driver.escape(sheet) }
-        Driver.press("展开", .exact)
+        // Vision may join the leading edge of the segment to its caption.
+        Driver.press("展开", .suffix)
         // The Code card and the three queue cards each offer one.
         check.expect(UserDefaults.standard.bool(forKey: ClaudeRelayDeck.expandedKey) && Driver.hits("用1张重置卡").count >= 4, "「展开」换成整卡并记住")
         Driver.press("紧凑", .exact)
@@ -3782,6 +3782,11 @@ extension NSWindow {
         check.expect(Driver.text().contains { Driver.normalize($0).range(of: #"\d+分钟$"#, options: .regularExpression) != nil } && !Driver.visible("提前换", wait: 0.3),
                      "静止的提示条只写倒计时（N 分钟）和第 1 位，不露「提前换」")
         RelayHighlight.shared.previewOpen = true
+        Driver.settle(0.2)
+        let stillWaiting = RelayHighlight.shared.open == nil
+        check.expect(stillWaiting, "短暂经过「等待换回」不展开原因")
+        check.expect(RelayHighlight.shared.open == "c-a", "停留后高亮等待换回的 Claude 账号")
+        Driver.settle(0.3) // Let the incoming face finish fading in before scanning its small labels.
         check.expect(Driver.visible("分钟后再判断是否换回") && Driver.visible("富余约2小时"), "展开后写「N 分钟后再判断是否换回」，下面是服务给的原因")
         check.expect(Driver.count(refill) >= 2 && !Driver.visible("未使用", wait: 0.3),
                      "接力提示条和队列行都写满额窗口的回满时间")
@@ -3803,6 +3808,8 @@ extension NSWindow {
         select(.codex)
         check.visible("等任务", "Codex 的提示条写「等任务」")
         RelayHighlight.shared.previewOpen = true
+        check.expect(RelayHighlight.shared.open == "synthetic-nova", "停留后高亮等待换回的 Codex 账号")
+        Driver.settle(0.3)
         check.visible("任务结束后再判断是否换回", "展开后写 Codex 任务结束后再判断是否换回")
         check.visible("明天22:00重置", "展开后写服务给的原因")
         Driver.press("提前换", .suffix)
@@ -4554,8 +4561,9 @@ extension NSWindow {
         // Use AppKit's key loop. Other buttons can be skipped when Keyboard Navigation is off.
         main.makeFirstResponder(strip.previousValidKeyView)
         main.selectNextKeyView(nil)
-        Driver.settle(0.4)
-        check.expect(highlight.open == "c-a" && Driver.visible("提前换"), "Tab 聚焦展开详情，高亮服务指定的接力账号")
+        Driver.settle(0.15)
+        let focused = highlight.open == "c-a"
+        check.expect(focused && Driver.visible("提前换"), "Tab 聚焦跳过悬停等待，高亮服务指定的接力账号")
         check.expect(Driver.hits("动接力队列").first.map { abs($0.rect.midY - queueY) < 2 } == true, "展开前后队列标题位置不变")
         main.recalculateKeyViewLoop()
         main.selectNextKeyView(nil)
@@ -4571,10 +4579,28 @@ extension NSWindow {
         Driver.escape(main)
         check.expect(highlight.open == nil && !Driver.visible("提前换", wait: 0.25), "Esc 关闭接力详情并清除高亮")
         main.makeFirstResponder(nil)
+        state.calls.removeAll()
         highlight.previewOpen = true
+        Driver.settle(0.2)
+        let passed = highlight.open == nil
+        highlight.previewOpen = false
+        Driver.settle(0.4)
+        let cancelled = highlight.open == nil
+        check.expect(passed && cancelled, "鼠标划过不会展开，移开后也不会补弹详情")
+        highlight.previewOpen = true
+        Driver.click(main, title.center, settle: 0.15)
+        let clicked = highlight.open == "c-a"
+        check.expect(clicked && check.lastCall("accounts.activate") == nil, "点击摘要立即查看详情，不换号")
+        main.makeFirstResponder(nil)
+        highlight.previewOpen = false
+        Driver.settle(0.4)
+        highlight.previewOpen = true
+        Driver.settle(0.3)
+        let waiting = highlight.open == nil
+        check.expect(waiting, "鼠标刚进入时保留摘要，不提前高亮队列")
         check.expect(highlight.open == "c-a", "重新悬停能展开详情")
         highlight.previewOpen = false
-        Driver.settle(0.03)
+        Driver.settle(0.1)
         highlight.previewOpen = true
         Driver.settle(0.15)
         check.expect(highlight.open == "c-a" && Driver.visible("提前换"), "快速移出再移入不会误收起")
@@ -4582,6 +4608,7 @@ extension NSWindow {
         Driver.settle(0.4)
         check.expect(highlight.open == nil && !Driver.visible("提前换", wait: 0.25), "移开后收起详情")
         highlight.previewOpen = true
+        check.expect(highlight.open == "c-a", "停留后才高亮原目标")
         publish("inuse") { $0["next_claude"] = "c-b2" }
         check.expect(highlight.open == "c-b2", "悬停中服务改变目标，高亮同步移动")
         Fixture.load("inusenone", into: state)
@@ -4605,7 +4632,7 @@ extension NSWindow {
         Driver.settle()
         check.expect(Driver.visible("添加账号") && Driver.visible("下一个接力账号"), "最窄窗口的长邮箱不会把右侧操作推出屏幕")
         highlight.previewOpen = true
-        Driver.settle(0.4)
+        check.expect(highlight.open != nil, "窄窗口也能悬停展开")
         check.expect(Driver.visible("添加账号") && Driver.visible("提前换"), "窄窗口展开详情后，页头和提前换仍完整可见")
     }
 
@@ -4624,6 +4651,32 @@ extension NSWindow {
         let account = state.directory!.current("codex")!
         check.expect(account.weekSpent != nil && account.prominentCredits != nil && !account.mutedWeek,
                      "Codex 套餐已用完、仍有可用积分时保留账号强调色")
+    }
+    section(84, "Claude 紧凑队列：周额度达到账号的见底线就只显示回满时间") {
+        func week(_ remaining: Int) -> AccountQuota {
+            AccountQuota(label: "7 天窗口", usedPercent: Double(100 - remaining), resetsAt: nil, resetsAtIso: nil,
+                         scope: nil, kind: nil, expires: nil)
+        }
+        let five = AccountQuota(label: "5 小时窗口", usedPercent: 100, resetsAt: nil, resetsAtIso: nil, scope: nil, kind: nil, expires: nil)
+        let fable = AccountQuota(label: "7 天窗口", usedPercent: 100, resetsAt: nil, resetsAtIso: nil, scope: "Fable", kind: "model", expires: nil)
+        check.expect([five, week(6), fable].weekAtFloor(5) == nil, "只有 5 小时和 Fable 见底时仍显示各栏")
+        check.expect([week(5), five].weekAtFloor(5) == week(5) && [five, week(4)].weekAtFloor(5) == week(4),
+                     "周额度剩余等于或低于 5% 时取周窗口，不依赖窗口顺序")
+        check.expect([week(1)].weekAtFloor(0) == nil && [week(0)].weekAtFloor(0) == week(0)
+                     && [week(1)].weekAtFloor(nil) == nil, "见底线为 0% 或未启用时不提前收起")
+
+        Fixture.load("inusenone", into: state)
+        let directory = state.directory!
+        let entry = ClaudeEntry.all(directory, use: .both).first { $0.id == "c-b1" }!
+        let rule = directory.rule(for: entry.id)!
+        let row = ClaudeRelayRow(entry: entry, kind: .queue(rank: 4, movable: true), use: .both, directory: directory,
+                                 present: { _ in }, switchTo: { _ in }, rule: rule, editing: .constant(false))
+        let window = open(row.padding(8), size: NSSize(width: 880, height: 106))
+        defer { window.orderOut(nil) }
+        let text = Driver.normalize(Driver.read(window).map(\.text).joined())
+        check.expect(text.contains("周额度") && text.contains("回满") && !text.contains("5小时") && !text.contains("fable")
+                     && !text.contains("自动跳过"), "周额度剩 1%、见底线 3% 时，额度栏只显示周额度回满时间")
+        check.expect(entry.cli?.weekSpent == nil && entry.cli?.mutedWeek == false, "周额度还有余额，保留账号原有配色")
     }
     section(79, "接力队列动效：原地展开、中途收起、切换排列和缩放窗口都不改变接力规则") {
         main.setContentSize(NSSize(width: 1020, height: 1300))

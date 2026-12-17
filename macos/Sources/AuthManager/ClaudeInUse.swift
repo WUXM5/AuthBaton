@@ -28,9 +28,16 @@ extension AccountQuota {
     var isWeek: Bool { kind == nil && label == "7 天窗口" }
 }
 
+extension Array where Element == AccountQuota {
+    // A model's weekly window (e.g. Fable) doesn't block the whole account.
+    func weekAtFloor(_ notch: Int? = nil) -> AccountQuota? {
+        first { $0.isWeek && $0.remaining <= (notch ?? 0) }
+    }
+}
+
 extension ManagedAccount {
     // A week used up leaves the 5-hour window nothing to give; only when the week is back counts (11-22).
-    var weekSpent: AccountQuota? { primaryWindows.first { $0.isWeek && $0.remaining <= 0 } }
+    var weekSpent: AccountQuota? { primaryWindows.weekAtFloor() }
 
     // Presentation only. An actionable issue or usable credits still deserve attention.
     var mutedWeek: Bool { weekSpent != nil && !needsAction && usageCredits?.state != .available }
@@ -605,15 +612,22 @@ struct ClaudeRelayRow: View {
 
     @ViewBuilder private func telemetry(wide: Bool) -> some View {
         if let cli {
+            let windows = cli.primaryWindows
             if directory.primaryAction(for: cli) == .relogin {
                 Text(cli.health.detail ?? "登录失效了，自动接力会跳过它").font(.system(size: 11)).foregroundStyle(Palette.attentionText).lineLimit(2)
-            } else if cli.primaryWindows.isEmpty {
+            } else if windows.isEmpty {
                 quiet(cli.usage?.refreshing == true || service.quotaRequests.contains(cli.id) ? "正在查询…" : cli.quotaCaption ?? "额度暂不可查")
             } else {
-                ClaudeMiniQuota(windows: Array(cli.primaryWindows.prefix(2)), extras: cli.extraWindows, notch: notch,
-                                skipped: directory.rule(for: cli.id)?.participate == true && directory.relayOn("claude"), wide: wide)
-                    // Its source does not answer: the last numbers, faded.
-                    .opacity(cli.external?.trouble == true ? 0.48 : 1)
+                Group {
+                    if case .queue = kind, let week = windows.weekAtFloor(notch) {
+                        WeeklyRefill(week: week)
+                    } else {
+                        ClaudeMiniQuota(windows: Array(windows.prefix(2)), extras: cli.extraWindows, notch: notch,
+                                        skipped: notch != nil, wide: wide)
+                    }
+                }
+                // Its source does not answer: the last reading, faded.
+                .opacity(cli.external?.trouble == true ? 0.48 : 1)
             }
         } else if let quota = entry.desk?.tokenQuota, !quota.primary.isEmpty {
             ClaudeMiniQuota(windows: quota.primary, extras: [], notch: nil, skipped: false, wide: wide)
@@ -710,6 +724,31 @@ struct WarmupMark: View {
     }
 }
 
+private struct WeeklyRefill: View {
+    let week: AccountQuota
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "clock.arrow.circlepath").font(.system(size: 14)).accessibilityHidden(true)
+            Text("周额度")
+            if let due = RefillDue(week) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(due.label).font(.system(size: 15, weight: .semibold, design: .rounded))
+                        .monospacedDigit().foregroundStyle(Palette.Low.time)
+                    Text(due.caption)
+                }
+            } else {
+                Text(week.refill())
+            }
+        }
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(Palette.Low.text)
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
+        .help(week.refillHelp())
+    }
+}
+
 // A row's windows as small numbers on thin bars. A used-up week replaces them all with when it is back.
 struct ClaudeMiniQuota: View {
     let windows: [AccountQuota]
@@ -723,7 +762,7 @@ struct ClaudeMiniQuota: View {
     var plain = false
 
     var body: some View {
-        if !plain, let week = windows.first(where: { $0.isWeek && $0.remaining <= 0 }) {
+        if !plain, let week = windows.weekAtFloor() {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     if let due = RefillDue(week) {
