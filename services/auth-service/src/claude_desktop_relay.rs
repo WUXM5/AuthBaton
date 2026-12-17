@@ -13,8 +13,8 @@
 //!   (0600, same-UID, identical security boundary to `pi.sock`), swaps `Authorization` and
 //!   top-level `metadata.user_id.account_uuid` in place, and hands the request back to Claude's
 //!   built-in `next()` fetch.
-//! - On 429, the Mod reports the outcome and requests the next same-Team fallback via `/v1/lease`,
-//!   calling `next()` a second time inside the same `http.fetch` hook for zero-error failover.
+//! - On 429, concurrent requests share the rejected accounts and a small first wave on each
+//!   new account. Each hook retries through the eligible same-Team queue within one deadline.
 //! - A 401 never reaches Claude Code: it would not retry a request whose credential a Mod changed,
 //!   the turn would end on an authentication error, and the Desktop would then expire its own
 //!   sign-in (12-10). A login that is renewed has its earlier access token refused at once, so the
@@ -65,6 +65,8 @@ const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 8 * 1024;
 const MAX_CONCURRENT_CONNS: usize = 32;
 const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
+/// Only pace the start of a handoff. A slow or lost response must not hold up the whole queue.
+const PROBE_WINDOW: Duration = Duration::from_millis(1500);
 /// How long a lease waits for the token that replaces a refused one: a renewal that is under way
 /// lands within a second or two. With another account to move to the request moves after the
 /// first; with none the only other way is the Desktop's own login, so it waits out the second.
@@ -162,6 +164,14 @@ pub enum RelayEvent {
     },
 }
 
+/// For a new destination, let one real request through, then two, then the rest. No extra API
+/// requests. The tickets distinguish these responses from earlier traffic on the same account.
+struct Probes {
+    until: Instant,
+    pending: Vec<u64>,
+    accepted: usize,
+}
+
 #[derive(Default)]
 struct SharedState {
     enabled: bool,
@@ -178,7 +188,11 @@ struct SharedState {
     fallbacks: Vec<RelayAccount>,
     /// Set briefly after a 429 failover before `Accounts::tick()` activates the new native account.
     override_active: Option<(String, Instant)>,
+    /// The native login Accounts is currently writing on behalf of a successful handoff.
+    following: Option<String>,
     cooldowns: HashMap<String, Instant>,
+    probes: HashMap<String, Probes>,
+    next_probe: u64,
     /// The token of an account that the API refused (401), and when that was first reported.
     refused: HashMap<String, (String, Instant)>,
     last_switch_at: Option<u64>,
@@ -197,11 +211,59 @@ impl SharedState {
     }
 
     fn manual_exhausted(&self) -> bool {
-        self.manual_primary().is_some_and(|a| {
-            self.cooldowns
-                .get(&a.id)
-                .is_some_and(|until| Instant::now() < *until)
-        })
+        self.manual_primary().is_some_and(|a| self.cooling(&a.id))
+    }
+
+    fn cooling(&self, id: &str) -> bool {
+        self.cooldowns
+            .get(id)
+            .is_some_and(|until| Instant::now() < *until)
+    }
+
+    /// Called under the same lock as candidate selection. A waiting caller holds neither a
+    /// credential nor a connection and must recheck the live queue on each lease.
+    fn coordinate(&mut self, id: &str, now: Instant, reply: &mut Value) {
+        let handoff = self
+            .effective_active()
+            .is_some_and(|a| a.id != id && self.cooling(&a.id));
+        if handoff {
+            self.probes.entry(id.into()).or_insert_with(|| Probes {
+                until: now + PROBE_WINDOW,
+                pending: Vec::new(),
+                accepted: 0,
+            });
+        }
+        let Some(probes) = self.probes.get_mut(id) else {
+            return;
+        };
+        if now >= probes.until {
+            return;
+        }
+        let width = if probes.accepted == 0 { 1 } else { 2 };
+        if probes.pending.len() >= width || probes.pending.len() + probes.accepted >= 3 {
+            *reply = json!({"waiting":true});
+            return;
+        }
+        self.next_probe += 1;
+        probes.pending.push(self.next_probe);
+        reply["probe"] = json!(self.next_probe);
+    }
+
+    fn finish_probe(&mut self, id: &str, ticket: u64, success: bool, headroom: bool) -> bool {
+        let Some(probes) = self.probes.get_mut(id) else {
+            return false;
+        };
+        let Some(pos) = probes.pending.iter().position(|t| *t == ticket) else {
+            return false;
+        };
+        probes.pending.swap_remove(pos);
+        if success {
+            probes.accepted += 1;
+            if headroom || probes.accepted == 3 {
+                self.probes.remove(id);
+            }
+        }
+        true
     }
 
     fn same_team(&self) -> Option<bool> {
@@ -321,6 +383,7 @@ impl SharedState {
                 let manual_backup = self.manual_primary().is_some_and(|a| a.id == account.id)
                     && self.fallbacks.iter().any(|a| {
                         a.org_uuid == account.org_uuid
+                            && !self.cooling(&a.id)
                             && self.refused_at(a).is_none()
                             && (!fable || !self.fable_low.contains(&a.id))
                     });
@@ -330,12 +393,11 @@ impl SharedState {
         }
     }
 
-    /// Same-Team candidates in relay order, without `exclude` (non-cooldown first).
+    /// Never recycle a recently rejected backup at the end of another request's queue.
     fn ordered(&self, exclude: &[String]) -> Vec<&RelayAccount> {
         if !self.is_relay_active() {
             return Vec::new();
         }
-        let now = Instant::now();
         let Some(primary) = self.effective_active() else {
             return Vec::new();
         };
@@ -365,20 +427,13 @@ impl SharedState {
                 all.push(f);
             }
         }
-        let mut ready: Vec<&RelayAccount> = Vec::new();
-        let mut cooled: Vec<&RelayAccount> = Vec::new();
-        for acct in all {
-            if exclude.iter().any(|id| id == &acct.id) {
-                continue;
-            }
-            if self.cooldowns.get(&acct.id).is_some_and(|until| now < *until) {
-                cooled.push(acct);
-            } else {
-                ready.push(acct);
-            }
+        all.retain(|a| !exclude.contains(&a.id) && !self.cooling(&a.id));
+        // An independent request can still use the current login when there is no alternative
+        // (including when automatic relay is off). Its 429 ends the request without a retry.
+        if all.is_empty() && exclude.is_empty() {
+            all.push(primary);
         }
-        ready.extend(cooled);
-        ready
+        all
     }
 }
 
@@ -441,6 +496,16 @@ enum AdminOp {
 struct AdminJob {
     op: AdminOp,
     handle: JoinHandle<Result<(), String>>,
+}
+
+/// No broker lock is held while the native store is written. Clear the marker even if writing
+/// fails or the selection is no longer eligible.
+pub struct NativeFollow(Arc<BrokerContext>);
+
+impl Drop for NativeFollow {
+    fn drop(&mut self) {
+        self.0.state.write().unwrap().following = None;
+    }
 }
 
 pub struct Runtime {
@@ -542,13 +607,19 @@ impl Runtime {
         self.enabled && self.ctx.is_some()
     }
 
-    pub fn wants_switch(&self, id: &str) -> bool {
-        self.ctx.as_ref().is_some_and(|ctx| {
-            let state = ctx.state.read().unwrap();
-            state.is_relay_active()
-                && state.effective_active().is_some_and(|a| a.id == id)
-                && state.fallbacks.iter().any(|a| a.id == id)
-        })
+    pub fn begin_follow(&self, id: &str) -> Option<NativeFollow> {
+        let ctx = self.ctx.as_ref()?;
+        let mut state = ctx.state.write().unwrap();
+        if state.following.is_some()
+            || !state.is_relay_active()
+            || state.cooling(id)
+            || !state.effective_active().is_some_and(|a| a.id == id)
+            || !state.fallbacks.iter().any(|a| a.id == id)
+        {
+            return None;
+        }
+        state.following = Some(id.into());
+        Some(NativeFollow(ctx.clone()))
     }
 
     /// A lease is waiting for the token that replaces a refused one.
@@ -655,6 +726,7 @@ impl Runtime {
             state.active = None;
             state.fallbacks.clear();
             state.override_active = None;
+            state.probes.clear();
             state.last_error = None;
         }
         let stage_parent = root.join("claude-desktop");
@@ -673,9 +745,29 @@ impl Runtime {
         };
         let mut state = ctx.state.write().unwrap();
         state.enabled = input.enabled;
+        let now = Instant::now();
+        state.cooldowns.retain(|_, until| *until > now);
+        let changed = input.active.as_ref().map(|a| &a.id) != state.active.as_ref().map(|a| &a.id)
+            || input.manual != state.manual;
+        // While the native login catches up to B, requests may already be trying C or using it.
+        // Only an independent change of selection invalidates that progress.
+        let new_selection = changed
+            && (input.manual
+                || !input
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| state.following.as_ref() == Some(&a.id)));
+        state.probes.retain(|id, p| {
+            input.enabled
+                && now < p.until + RATE_LIMIT_COOLDOWN
+                && (input
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| &a.id == id && !input.manual)
+                    || (!new_selection && input.fallbacks.iter().any(|a| &a.id == id)))
+        });
         if input.manual
-            && (!state.manual
-                || input.active.as_ref().map(|a| &a.id) != state.active.as_ref().map(|a| &a.id))
+            && changed
             && let Some(a) = &input.active
         {
             state.cooldowns.remove(&a.id);
@@ -688,8 +780,7 @@ impl Runtime {
         state.desktop_label = input.desktop_label;
         if input.enabled {
             if let Some((override_id, _)) = &state.override_active
-                && (input.active.as_ref().map(|a| &a.id) != state.active.as_ref().map(|a| &a.id)
-                    || !input.fallbacks.iter().any(|a| a.id == *override_id))
+                && (new_selection || !input.fallbacks.iter().any(|a| a.id == *override_id))
             {
                 state.override_active = None;
             }
@@ -856,6 +947,7 @@ impl Runtime {
             state.fallbacks.clear();
             state.override_active = None;
             state.cooldowns.clear();
+            state.probes.clear();
         }
         if let Some(handle) = self.listener_thread.take() {
             let _ = handle.join();
@@ -1252,6 +1344,12 @@ fn accept_loop(listener: UnixListener, ctx: Arc<BrokerContext>, stop: Arc<Atomic
 
 #[derive(Deserialize, Default)]
 struct LeaseRequest {
+    /// Only clients which understand the wait reply and can return a probe ticket opt in.
+    #[serde(default)]
+    coordinate: bool,
+    /// Remaining time when a 401 renewal follows a 429 in the same hook.
+    #[serde(default)]
+    remaining_ms: Option<u64>,
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
@@ -1286,6 +1384,8 @@ impl Drop for Waiting<'_> {
 struct OutcomeRequest {
     id: String,
     status: u16,
+    #[serde(default)]
+    probe: Option<u64>,
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
@@ -1346,13 +1446,16 @@ fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<
                 .model
                 .as_deref()
                 .is_some_and(|m| m.to_ascii_lowercase().contains("fable"));
+            let started = Instant::now();
             let mut waiting = None;
             let reply = loop {
                 {
-                    let state = ctx.state.read().unwrap();
-                    match state.lease(&req.exclude, named, Instant::now(), fable) {
+                    let mut state = ctx.state.write().unwrap();
+                    let now = Instant::now();
+                    match state.lease(&req.exclude, named, now, fable) {
                         Lease::Give(account, has_fallback) => {
-                            break json!({
+                            let id = account.id.clone();
+                            let mut reply = json!({
                                 "active": true,
                                 "id": account.id,
                                 "label": account.label,
@@ -1361,11 +1464,22 @@ fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<
                                 "has_fallback": has_fallback,
                                 "gen": account.generation(),
                             });
+                            if req.coordinate {
+                                state.coordinate(&id, now, &mut reply);
+                            }
+                            break reply;
                         }
                         Lease::None => {
                             break json!({"active":false,"blocked":state.unavailable || state.is_relay_active()});
                         }
-                        Lease::Wait => {}
+                        Lease::Wait => {
+                            if req
+                                .remaining_ms
+                                .is_some_and(|ms| started.elapsed() >= Duration::from_millis(ms))
+                            {
+                                break json!({"active":false,"blocked":true});
+                            }
+                        }
                     }
                 }
                 waiting.get_or_insert_with(|| Waiting::new(&ctx.waiting));
@@ -1375,8 +1489,8 @@ fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<
         }
         Ok((Route::Outcome, body)) => match serde_json::from_slice::<OutcomeRequest>(&body) {
             Ok(outcome) if !outcome.id.is_empty() && outcome.id.len() <= 128 => {
-                apply_outcome(ctx, outcome);
-                ("200 OK", json!({"ok": true}))
+                let promoted = apply_outcome(ctx, outcome);
+                ("200 OK", json!({"ok": true, "promoted": promoted}))
             }
             _ => ("400 Bad Request", json!({"error": "invalid outcome"})),
         },
@@ -1422,7 +1536,7 @@ fn await_settled(ctx: &BrokerContext, ticket: u64, patience: Duration) -> bool {
     }
 }
 
-fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) {
+fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) -> bool {
     let model = outcome.model.filter(|m| m.len() <= 128);
     let primary_used = match (outcome.rl_5h, outcome.rl_7d) {
         (Some(a), Some(b)) => Some((a.max(b) * 100.0).clamp(0.0, 100.0)),
@@ -1430,37 +1544,65 @@ fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) {
         (None, None) => None,
     };
 
-    if outcome.status == 401
-        && let Some(generation) = outcome.r#gen.as_deref().filter(|g| !g.is_empty())
-    {
-        ctx.state.write().unwrap().refuse(&outcome.id, generation);
+    if outcome.status > 0 && outcome.status != 429 {
+        ctx.relayed_count.fetch_add(1, Ordering::Relaxed);
     }
 
-    if outcome.status == 429 {
+    let success = (200..300).contains(&outcome.status);
+    let mut promoted = false;
+    if outcome.probe.is_some()
+        || matches!(outcome.status, 401 | 429)
+        || (success && outcome.switched)
+    {
         let mut state = ctx.state.write().unwrap();
-        // A bare rate limit may be transient. It still prompts a fresh quota
-        // check, but only quota evidence unlocks a manual login's in-request retry.
-        if !state.manual_primary().is_some_and(|a| a.id == outcome.id)
-            || primary_used.is_some_and(|used| used >= 100.0)
-            || outcome.rl_status.as_deref() == Some("rejected")
+        let handoff = if let Some(ticket) = outcome.probe {
+            // The same 90% usage level that triggers a quota refresh in Accounts. When both
+            // windows are below it a single successful probe is sufficient.
+            let headroom = outcome.rl_5h.is_some()
+                && outcome.rl_7d.is_some()
+                && primary_used.is_some_and(|used| used < 90.0);
+            state.finish_probe(&outcome.id, ticket, success, headroom)
+                && state
+                    .effective_active()
+                    .is_some_and(|a| state.cooling(&a.id))
+        } else {
+            outcome.switched
+        };
+        if outcome.status == 401
+            && let Some(generation) = outcome.r#gen.as_deref().filter(|g| !g.is_empty())
         {
+            state.refuse(&outcome.id, generation);
+        }
+        // A bare rate limit may be transient. It still prompts a fresh quota check, but only
+        // quota evidence unlocks a manual login's in-request retry.
+        if outcome.status == 429
+            && (!state.manual_primary().is_some_and(|a| a.id == outcome.id)
+                || primary_used.is_some_and(|used| used >= 100.0)
+                || outcome.rl_status.as_deref() == Some("rejected"))
+        {
+            state.probes.remove(&outcome.id);
             state
                 .cooldowns
                 .insert(outcome.id.clone(), Instant::now() + RATE_LIMIT_COOLDOWN);
         }
-    } else if outcome.status > 0 {
-        ctx.relayed_count.fetch_add(1, Ordering::Relaxed);
-    }
 
-    if outcome.switched && (200..300).contains(&outcome.status) {
-        let mut state = ctx.state.write().unwrap();
-        if state.is_relay_active()
+        // A new request may have joined a handoff on its first lease. Its success also counts.
+        // Promote once, never on a late success after another request has seen a rejection.
+        if success
+            && handoff
+            && state.is_relay_active()
+            && !state.cooling(&outcome.id)
+            && state.effective_active().is_some_and(|a| a.id != outcome.id)
             && (!state.manual || state.manual_exhausted())
-            && state.fallbacks.iter().any(|a| a.id == outcome.id)
+            && state
+                .fallbacks
+                .iter()
+                .any(|a| a.id == outcome.id && state.refused_at(a).is_none())
         {
             state.override_active =
                 Some((outcome.id.clone(), Instant::now() + OVERRIDE_ACTIVE_TTL));
             state.last_switch_at = Some(unix_secs());
+            promoted = true;
             drop(state);
             ctx.push_event(RelayEvent::Switched {
                 to_id: outcome.id.clone(),
@@ -1493,6 +1635,7 @@ fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) {
         "rl_5h": outcome.rl_5h,
         "rl_7d": outcome.rl_7d,
     }));
+    promoted
 }
 
 fn read_request(stream: &mut UnixStream) -> Result<(Route, Vec<u8>), &'static str> {
@@ -2001,6 +2144,209 @@ mod tests {
         );
         assert_eq!(exchange(&ctx, "/v1/lease", &json!({}))["id"], "acct-a");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_retries_share_one_probe_per_empty_backup_and_promote_once() {
+        let dir = temp_dir("burst");
+        let ctx = relay_ctx(
+            &dir,
+            (1..=6)
+                .map(|i| relay_account(&format!("b{i}"), "b"))
+                .collect(),
+        );
+        let lease = |body: Value| exchange(&ctx, "/v1/lease", &body);
+        let report = |body: Value| exchange(&ctx, "/v1/outcome", &body);
+        for _ in 0..20 {
+            let first = lease(json!({"coordinate":true}));
+            assert_eq!(first["id"], "acct-a");
+            assert!(first.get("probe").is_none());
+        }
+        report(json!({"id":"acct-a","status":429}));
+        for i in 1..=6 {
+            let replies = std::thread::scope(|s| {
+                let threads: Vec<_> = (0..20)
+                    .map(|_| s.spawn(|| lease(json!({"coordinate":true,"exclude":["acct-a"]}))))
+                    .collect();
+                threads
+                    .into_iter()
+                    .map(|t| t.join().unwrap())
+                    .collect::<Vec<_>>()
+            });
+            let id = format!("b{i}");
+            assert_eq!(
+                replies
+                    .iter()
+                    .filter(|r| **r == json!({"waiting":true}))
+                    .count(),
+                19
+            );
+            let probe = replies.iter().find(|r| r["active"] == true).unwrap();
+            assert_eq!(probe["id"], id);
+            assert_eq!(probe["has_fallback"], i < 6);
+            assert!(probe["probe"].is_number());
+            assert_eq!(lease(json!({"coordinate":true})), json!({"waiting":true}));
+            // A pre-2.0.6 client cannot participate in the protocol.
+            assert_eq!(lease(json!({}))["id"], id);
+            if i < 6 {
+                report(json!({"id":id,"status":429,"probe":probe["probe"]}));
+                assert_eq!(
+                    report(json!({"id":id,"status":200,"switched":true}))["promoted"],
+                    false
+                );
+            } else {
+                let ok =
+                    json!({"id":id,"status":200,"probe":probe["probe"],"rl_5h":0.5,"rl_7d":0.7});
+                assert_eq!(report(ok.clone())["promoted"], true);
+                assert_eq!(report(ok)["promoted"], false);
+                for _ in 0..20 {
+                    let winner = lease(json!({"coordinate":true}));
+                    assert_eq!(winner["id"], id);
+                    assert!(winner.get("probe").is_none());
+                }
+            }
+        }
+        assert_eq!(
+            ctx.events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| matches!(e, RelayEvent::Switched { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(ctx.waiting.load(Ordering::Relaxed), 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_rejection_in_the_second_wave_wins_over_a_late_success() {
+        let dir = temp_dir("second-wave");
+        let ctx = relay_ctx(&dir, vec![relay_account("b", "b"), relay_account("c", "c")]);
+        let lease = || {
+            exchange(
+                &ctx,
+                "/v1/lease",
+                &json!({"coordinate":true,"exclude":["acct-a"]}),
+            )
+        };
+        let report = |body: Value| exchange(&ctx, "/v1/outcome", &body);
+        report(json!({"id":"acct-a","status":429}));
+        let first = lease();
+        report(json!({"id":"b","status":200,"probe":first["probe"],"rl_5h":0.99,"rl_7d":0.1}));
+        let (left, right) = (lease(), lease());
+        assert_ne!(left["probe"], right["probe"]);
+        assert_eq!(lease()["waiting"], true);
+        report(json!({"id":"b","status":429,"probe":left["probe"]}));
+        let runtime = runtime_over(ctx.clone());
+        assert!(runtime.begin_follow("b").is_none());
+        let last = lease();
+        assert_eq!(last["id"], "c");
+        report(json!({"id":"c","status":200,"probe":last["probe"]}));
+        report(json!({"id":"b","status":200,"switched":true,"probe":right["probe"]}));
+        assert_eq!(lease()["id"], "c");
+        report(json!({"id":"c","status":429}));
+        assert_eq!(lease()["blocked"], true);
+        ctx.state
+            .write()
+            .unwrap()
+            .cooldowns
+            .insert("b".into(), Instant::now());
+        assert_eq!(lease()["id"], "b");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn landing_an_earlier_native_switch_keeps_the_next_probe_and_its_winner() {
+        for already_served in [false, true] {
+            let dir = temp_dir("overlap");
+            let ctx = relay_ctx(&dir, vec![relay_account("b", "b"), relay_account("c", "c")]);
+            let mut runtime = runtime_over(ctx.clone());
+            let retry = || {
+                exchange(
+                    &ctx,
+                    "/v1/lease",
+                    &json!({"coordinate":true,"exclude":["acct-a"]}),
+                )
+            };
+            let report = |body: Value| exchange(&ctx, "/v1/outcome", &body);
+            report(json!({"id":"acct-a","status":429}));
+            report(json!({"id":"b","status":200,"probe":retry()["probe"]}));
+            let writing = runtime.begin_follow("b").unwrap();
+            // The native store is still writing B when the next agent exhausts it.
+            report(json!({"id":"b","status":429}));
+            let next = retry();
+            assert_eq!(next["id"], "c");
+            let serve =
+                || report(json!({"id":"c","status":200,"probe":next["probe"],"switched":true}));
+            if already_served {
+                serve();
+            }
+            runtime.sync(RelaySyncInput {
+                enabled: true,
+                active: Some(relay_account("b", "b")),
+                fallbacks: vec![relay_account("c", "c")],
+                desktop_org_uuid: Some("org-same".into()),
+                ..Default::default()
+            });
+            drop(writing);
+            if !already_served {
+                assert_eq!(retry()["waiting"], true);
+                serve();
+            }
+            assert!(runtime.begin_follow("c").is_some());
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_missing_probe_report_cannot_stall_a_queue_or_override_a_new_selection() {
+        let dir = temp_dir("abandoned");
+        let ctx = relay_ctx(&dir, vec![relay_account("b", "b")]);
+        let mut runtime = runtime_over(ctx.clone());
+        let lease = || {
+            exchange(
+                &ctx,
+                "/v1/lease",
+                &json!({"coordinate":true,"exclude":["acct-a"]}),
+            )
+        };
+        exchange(&ctx, "/v1/outcome", &json!({"id":"acct-a","status":429}));
+        let pending = lease();
+        assert_eq!(lease()["waiting"], true);
+        ctx.state
+            .write()
+            .unwrap()
+            .probes
+            .get_mut("b")
+            .unwrap()
+            .until = Instant::now();
+        assert_eq!(lease()["id"], "b");
+        runtime.sync(RelaySyncInput {
+            enabled: true,
+            active: Some(relay_account("d", "d")),
+            fallbacks: vec![relay_account("b", "b")],
+            desktop_org_uuid: Some("org-same".into()),
+            ..Default::default()
+        });
+        exchange(
+            &ctx,
+            "/v1/outcome",
+            &json!({"id":"b","status":200,"switched":true,"probe":pending["probe"]}),
+        );
+        assert_eq!(runtime.leased_id().as_deref(), Some("d"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_401_after_a_429_respects_the_remaining_retry_time() {
+        let dir = temp_dir("mixed-budget");
+        let ctx = relay_ctx(&dir, vec![]);
+        let generation = refuse_first_lease(&ctx);
+        let request = json!({"refused":{"id":"acct-a","gen":generation},"remaining_ms":0});
+        assert_eq!(exchange(&ctx, "/v1/lease", &request)["blocked"], true);
+        assert_eq!(ctx.waiting.load(Ordering::Relaxed), 0);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

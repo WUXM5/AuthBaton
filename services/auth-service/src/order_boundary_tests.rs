@@ -783,6 +783,36 @@ fn code_seamless_switching_uses_only_eligible_members_in_queue_order() {
 }
 
 #[test]
+fn code_zero_floor_keeps_every_positive_backup_and_switches_at_exactly_zero() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let ids = ["a", "b", "c", "d", "e", "f", "g"];
+    claude_accounts(&f, &mut m, &ids.map(|id| (id, "org")));
+    let queue = ids
+        .iter()
+        .map(|id| rule(id, Order::SwitchOnly, 0))
+        .collect();
+    relay(&mut m, false, true, queue);
+    m.auto_order_command("claude", "off").unwrap();
+    for id in ids {
+        read(&mut m, id, (99.9, Some(2)), (40.0, Some(60)));
+    }
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "a");
+    let current = m.code_primary().unwrap().clone();
+    assert_eq!(
+        m.relay_fallback_order(&current),
+        ["b", "c", "d", "e", "f", "g"]
+    );
+    read(&mut m, "b", (100.0, Some(2)), (40.0, Some(60)));
+    read(&mut m, "c", (99.9, Some(2)), (100.0, Some(60)));
+    assert_eq!(m.relay_fallback_order(&current), ["d", "e", "f", "g"]);
+    read(&mut m, "a", (100.0, Some(2)), (40.0, Some(60)));
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "d");
+}
+
+#[test]
 fn code_seamless_switching_offers_no_other_account_while_claudes_relay_is_off() {
     let f = Fixture::new();
     let mut m = f.manager();

@@ -2164,13 +2164,14 @@ impl Accounts {
     fn relay_follow(&mut self, id: &str) {
         // A switch event can wait behind a quota check or a lease. The user may have removed
         // the account, changed the default login or disabled the queue in the meantime.
-        if !self.claude_desktop_relay.wants_switch(id)
-            || !self.code_primary().is_some_and(|a| {
-                self.relay_fallback_order(a)
-                    .iter()
-                    .any(|candidate| candidate == id)
-            })
-        {
+        let Some(_writing) = self.claude_desktop_relay.begin_follow(id) else {
+            return;
+        };
+        if !self.code_primary().is_some_and(|a| {
+            self.relay_fallback_order(a)
+                .iter()
+                .any(|candidate| candidate == id)
+        }) {
             return;
         }
         if self.is_external(id) && self.external_use_gate(id).is_err() {

@@ -16,23 +16,30 @@ const lease = (id: string, uuid: string, token: string, extra: Lease = {}): Leas
 
 // Claude Desktop's engine underneath: AuthBaton's socket answers with `leases` in turn, the API
 // with `statuses` in turn.
-function desk(leases: Lease[], statuses: number[]) {
+function desk(
+  leases: Lease[],
+  statuses: number[],
+  { apiMs = 0, leaseMs = 0, promoted }: { apiMs?: number; leaseMs?: number; promoted?: boolean } = {},
+) {
   let hook: Hook | undefined
   register(((name: string, fn: Hook) => {
     if (name === 'http.fetch') hook = fn
   }) as never)
   const socket: { route: string; body: Record<string, unknown> }[] = []
   const api: { authorization: string; body: string }[] = []
+  const notices: string[] = []
+  let now = 0
   const env: Record<string, string> = { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', HOME: '/Users/someone' }
   const $ = {
     env: { get: async (key: string) => env[key] },
-    clock: { now: async () => 0 },
-    ui: { status: () => {}, toast: () => {} },
+    clock: { now: async () => now, sleep: async (ms: number) => { now += ms } },
+    ui: { status: () => {}, toast: (text: string) => notices.push(text) },
     http: {
       fetch: async (url: string, init: { body: string }) => {
         const route = new URL(url).pathname
         socket.push({ route, body: JSON.parse(init.body) })
-        const reply = route === '/v1/lease' ? (leases.shift() ?? { active: false }) : { ok: true }
+        if (route === '/v1/lease') now += leaseMs
+        const reply = route === '/v1/lease' ? (leases.shift() ?? { active: false }) : { ok: true, promoted }
         return { ok: true, status: 200, text: JSON.stringify(reply) }
       },
     },
@@ -40,6 +47,7 @@ function desk(leases: Lease[], statuses: number[]) {
   const next = Object.assign(
     async (e: { init: { headers: Record<string, string>; body: string } }) => {
       api.push({ authorization: e.init.headers.authorization, body: e.init.body })
+      now += apiMs
       return { value: { status: statuses.shift() ?? 200, headers: {} } }
     },
     { origin: { plugin: 'engine' } },
@@ -48,7 +56,7 @@ function desk(leases: Lease[], statuses: number[]) {
     hook!($, { url: 'https://api.anthropic.com/v1/messages?beta=true', init: { method: 'POST', headers: { authorization: 'Bearer desk' }, body } }, next)
   const outcomes = () => socket.filter(c => c.route === '/v1/outcome').map(c => c.body)
   const leased = () => socket.filter(c => c.route === '/v1/lease').map(c => c.body)
-  return { send, api, outcomes, leased }
+  return { send, api, outcomes, leased, notices }
 }
 
 test('a 429 with no account left to move to is reported once', async () => {
@@ -73,6 +81,67 @@ test('a 429 moves the request to the next account, which carries it on', async (
   assert.equal(JSON.parse(d.api[1].body).metadata.user_id, UID(B))
   assert.deepEqual(d.outcomes().map(o => [o.id, o.status, o.switched]), [['a', 429, false], ['b', 200, true]])
   assert.deepEqual(d.leased()[1].exclude, ['a'])
+})
+
+const queue = (ids: string) =>
+  [...ids].map((id, i) => lease(id, i % 2 ? B : A, 'tok-' + id, { has_fallback: i + 1 < ids.length }))
+
+test('a 429 walks the live queue once per id, including beyond three attempts', async () => {
+  const ids = 'abcdefg'
+  for (const last of [200, 429]) {
+    const d = desk(queue(ids), [429, 429, 429, 429, 429, 429, last])
+    assert.equal((await d.send()).value?.status, last)
+    assert.deepEqual(d.api.map(r => r.authorization), [...ids].map(id => 'Bearer tok-' + id))
+    assert.deepEqual(d.outcomes().map(o => o.id), [...ids])
+    assert.deepEqual(d.leased().map(l => l.exclude), [...ids].map((_, i) => [...ids.slice(0, i)]))
+  }
+  const duplicate = desk(queue('abac'), [429, 429, 200])
+  assert.equal((await duplicate.send()).value?.status, 429)
+  assert.equal(duplicate.api.length, 2)
+})
+
+test('the 429 deadline covers later API time, socket waits and 401 renewal, never the first send', async () => {
+  const d = desk(queue('abcde'), [429, 429, 429, 429, 200], { apiMs: 4000 })
+  assert.equal((await d.send()).value?.status, 429)
+  assert.equal(d.api.length, 4)
+  assert.equal(d.leased().length, 4)
+  const slowLease = desk(queue('abcd'), [429, 429, 200], { leaseMs: 5100 })
+  assert.equal((await slowLease.send()).value?.status, 429)
+  assert.equal(slowLease.api.length, 2)
+  const mixed = desk(queue('abc'), [429, 401, 200], { apiMs: 6000, leaseMs: 2100 })
+  assert.ok((await mixed.send()).deny)
+  assert.equal(mixed.leased()[2].remaining_ms, 1900)
+  assert.equal(mixed.api.length, 2)
+})
+
+test('waiters check the queue again without sending a request, with one notice for the winner', async () => {
+  for (const promoted of [true, false]) {
+    const [a, b] = queue('ab')
+    const d = desk([a, { waiting: true }, { waiting: true }, { ...b, probe: 77 }], [429, 200], { promoted })
+    assert.equal((await d.send()).value?.status, 200)
+    assert.equal(d.api.length, 2)
+    assert.deepEqual(d.leased().map(x => x.exclude), [[], ['a'], ['a'], ['a']])
+    assert.ok(d.leased().every(l => l.coordinate))
+    assert.equal(d.outcomes()[1].probe, 77)
+    assert.equal(d.notices.length, Number(promoted))
+  }
+  const joined = desk([{ waiting: true }, { active: false }], [])
+  assert.ok((await joined.send()).deny)
+  assert.equal(joined.api.length, 0)
+  const stuck = desk([queue('ab')[0], ...Array(200).fill({ waiting: true })], [429])
+  assert.equal((await stuck.send()).value?.status, 429)
+  assert.equal(stuck.api.length, 1)
+  assert.ok(stuck.leased().length < 200)
+})
+
+test('the 401 exception renews only its own id and cannot reopen a prior 429', async () => {
+  const [a, b] = queue('ab')
+  const d = desk([a, b, a], [429, 401, 200])
+  assert.ok((await d.send()).deny)
+  assert.equal(d.api.length, 2)
+  const refused = desk(['t1', 't2', 't3', 't4'].map(t => lease('a', A, t)), [401, 401, 401])
+  assert.ok((await refused.send()).deny)
+  assert.equal(refused.api.length, 3)
 })
 
 test('a 401 names the refused token and goes out again on the one that replaced it', async () => {

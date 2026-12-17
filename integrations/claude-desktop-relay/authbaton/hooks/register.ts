@@ -1,10 +1,10 @@
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, HttpInit, Register } from 'claude-code'
 
 // AuthBaton local Unix socket for Claude Desktop Code tab seamless same-Team account switching.
 // Requests stay on Claude Desktop's own built-in Bun engine (native TLS/HTTP/proxy stack):
 // this mod only leases a short-lived same-Team access token over AuthBaton's 0600 local socket,
-// swaps Authorization + metadata.user_id.account_uuid in place, handles 429 failover via a second
-// next() call, and Fails-Open to the unmodified Desktop request whenever AuthBaton is inactive.
+// swaps Authorization + metadata.user_id.account_uuid in place, and retries a 429 on eligible
+// accounts within one deadline. An inactive relay leaves the original Desktop request alone.
 // A 401 on a leased token never reaches Claude Desktop (it would expire its own sign-in and end the
 // turn): retry on a renewed token or an eligible same-Team queue member. With neither, do not
 // send the user's request on a different, unselected Desktop login.
@@ -18,7 +18,8 @@ import type { EngineInterface, Register } from 'claude-code'
 const DESKTOP = 'claude-desktop'
 const TERMINALS = ['cli', 'sdk-cli']
 const SOCKET_SUFFIX = '/Library/Application Support/AuthManager/claude-desktop-relay.sock'
-const MAX_ATTEMPTS = 3
+const FAILOVER_MS = 10_000
+const MAX_AUTH_RETRIES = 2
 const REDACTED = '[redacted]'
 
 type LeaseReply = {
@@ -29,6 +30,8 @@ type LeaseReply = {
   account_uuid?: string
   access_token?: string
   has_fallback?: boolean
+  probe?: number
+  waiting?: boolean
   gen?: string
 }
 
@@ -219,7 +222,7 @@ function findMetadataUserIdSpan(text: string): [number, number] | undefined {
   return at === undefined ? undefined : findStringFieldInObject(text, at, 'user_id')
 }
 
-function extractModel(body: string | { readonly base64: string } | undefined): string | undefined {
+function extractModel(body: HttpInit['body']): string | undefined {
   if (typeof body !== 'string') {
     return undefined
   }
@@ -238,9 +241,9 @@ function extractModel(body: string | { readonly base64: string } | undefined): s
 // Rewrites only top-level metadata.user_id.account_uuid in place, keeping thinking blocks,
 // signatures, system/tools, and cache_control byte-for-byte intact.
 function rewriteMetadataUserId(
-  body: string | { readonly base64: string } | undefined,
+  body: HttpInit['body'],
   targetAccountUuid: string,
-): { body: string | { readonly base64: string } | undefined; rewritten: boolean } {
+): { body: HttpInit['body']; rewritten: boolean } {
   if (typeof body !== 'string' || !targetAccountUuid) {
     return { body, rewritten: false }
   }
@@ -349,19 +352,20 @@ function setStatus(state: SwapState, $: EngineInterface, label?: string) {
   }
 }
 
-async function fetchLease(
+async function readLease(
   $: EngineInterface,
   socketPath: string,
   exclude: string[],
   model?: string,
   refused?: { id: string; gen?: string },
+  remainingMs?: number,
 ): Promise<LeaseReply | undefined> {
   try {
     const res = await $.http.fetch('http://authbaton/v1/lease', {
       method: 'POST',
       socketPath,
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ exclude, model, refused }),
+      body: JSON.stringify({ exclude, model, refused, coordinate: true, remaining_ms: remainingMs }),
     })
     if (!res.ok) {
       return undefined
@@ -376,14 +380,15 @@ async function reportOutcome(
   $: EngineInterface,
   socketPath: string,
   payload: Record<string, unknown>,
-): Promise<void> {
+): Promise<boolean | undefined> {
   try {
-    await $.http.fetch('http://authbaton/v1/outcome', {
+    const res = await $.http.fetch('http://authbaton/v1/outcome', {
       method: 'POST',
       socketPath,
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
     })
+    if (res.ok) return JSON.parse(res.text).promoted
   } catch {
     // Non-fatal: AuthBaton may have stopped while the turn was running.
   }
@@ -445,7 +450,34 @@ export const register: Register = on => {
 
     const model = extractModel(e.init?.body)
     const tried: string[] = []
-    const firstLease = await fetchLease($, socketPath, tried, model)
+    let deadline: number | undefined
+    const canRetry = async () =>
+      !next.signal?.aborted && (deadline === undefined || (await $.clock.now()) < deadline)
+    // Wait outside the socket so other sessions can always report the result of a probe.
+    // Once a managed handoff has started, a lost broker must not expose Desktop's login.
+    const fetchLease = async (
+      exclude: string[],
+      refused?: { id: string; gen?: string },
+    ): Promise<LeaseReply | undefined> => {
+      const read = async () => {
+        const remaining = deadline === undefined ? undefined : Math.max(0, deadline - (await $.clock.now()))
+        return readLease($, socketPath, exclude, model, refused, remaining)
+      }
+      let reply = await read()
+      if (!reply?.waiting) return reply
+      deadline ??= (await $.clock.now()) + FAILOVER_MS
+      while (reply?.waiting && (await canRetry()) && (next.budget?.remainingMs ?? Infinity) > 100) {
+        try {
+          await $.clock.sleep(60, { signal: next.signal })
+        } catch {
+          break
+        }
+        if (!(await canRetry())) break
+        reply = await read()
+      }
+      return reply?.active && (await canRetry()) ? reply : { blocked: true }
+    }
+    const firstLease = await fetchLease(tried)
     const unavailable = { deny: '当前 Code 登录暂时不可用，接力队列里没有可接手的账号。请稍后重试或手动换号。' }
     if (firstLease?.blocked) {
       setStatus(state, $, undefined)
@@ -460,8 +492,9 @@ export const register: Register = on => {
     let lease: LeaseReply = firstLease
     const firstLabel = firstLease.label || '当前账号'
     let leftRefused = false
+    let authRetries = 0
 
-    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+    for (;;) {
       const accountId = lease.id!
       const label = lease.label || '当前账号'
       const switched = accountId !== firstLease.id
@@ -481,32 +514,37 @@ export const register: Register = on => {
           body: nextBody,
         },
       })
-      const elapsedMs = Math.max(0, (await $.clock.now()) - started)
+      const finished = await $.clock.now()
+      const elapsedMs = Math.max(0, finished - started)
       const value = 'value' in res ? res.value : undefined
       const status = value?.status ?? 0
       const rlStatus = getHeader(value?.headers, 'anthropic-ratelimit-unified-status')
       const rl5h = parseFloatHeader(value?.headers, 'anthropic-ratelimit-unified-5h-utilization')
       const rl7d = parseFloatHeader(value?.headers, 'anthropic-ratelimit-unified-7d-utilization')
+      const outcome = reportOutcome($, socketPath, {
+        id: accountId,
+        status,
+        model,
+        ms: elapsedMs,
+        uid_rewritten: rewritten,
+        switched,
+        switched_from: switched ? firstLabel : undefined,
+        probe: lease.probe,
+        gen: status === 401 ? lease.gen : undefined,
+        rl_status: rlStatus,
+        rl_5h: rl5h,
+        rl_7d: rl7d,
+      })
 
       // The API refused this token: the login was renewed (its earlier token stops working at
       // once) or is no longer good. AuthBaton is told, and the next lease names the refused one:
       // it brings the token that replaced it (AuthBaton waits for that), or another account.
       if (status === 401) {
-        await reportOutcome($, socketPath, {
-          id: accountId,
-          status: 401,
-          model,
-          ms: elapsedMs,
-          uid_rewritten: rewritten,
-          switched,
-          gen: lease.gen,
-        })
-        if (attempt + 1 < MAX_ATTEMPTS) {
+        await outcome
+        if (authRetries < MAX_AUTH_RETRIES && (await canRetry())) {
+          authRetries += 1
           const again = await fetchLease(
-            $,
-            socketPath,
             tried.filter(id => id !== accountId),
-            model,
             { id: accountId, gen: lease.gen },
           )
           if (
@@ -514,7 +552,9 @@ export const register: Register = on => {
             again.id &&
             again.access_token &&
             again.account_uuid &&
-            again.access_token !== lease.access_token
+            again.access_token !== lease.access_token &&
+            (again.id === accountId || !tried.includes(again.id)) &&
+            (await canRetry())
           ) {
             leftRefused = leftRefused || again.id !== accountId
             lease = again
@@ -525,33 +565,28 @@ export const register: Register = on => {
         return unavailable
       }
 
-      // Transparent in-request failover on 429 using Claude Code's native multi-send support.
-      // A 429 told to AuthBaton here is not told again below when no account is left to move to.
-      let reported = false
-      if (status === 429 && lease.has_fallback && attempt + 1 < MAX_ATTEMPTS) {
-        reported = true
-        await reportOutcome($, socketPath, {
-          id: accountId,
-          status: 429,
-          model,
-          ms: elapsedMs,
-          uid_rewritten: rewritten,
-          switched,
-          rl_status: rlStatus,
-          rl_5h: rl5h,
-          rl_7d: rl7d,
-        })
-        const fallback = await fetchLease($, socketPath, tried, model)
-        if (fallback?.active && fallback.id && fallback.access_token && fallback.account_uuid) {
+      // One clock for the whole chain, including the time spent on other accounts and probes.
+      // Only a 401 renewal may reuse an id. Never interrupt a response already in progress.
+      if (status === 429) {
+        deadline ??= finished + FAILOVER_MS
+        await outcome
+        if (!lease.has_fallback || !(await canRetry())) return res
+        const fallback = await fetchLease(tried)
+        if (
+          fallback?.active && fallback.id && !tried.includes(fallback.id) &&
+          fallback.access_token && fallback.account_uuid && (await canRetry())
+        ) {
           lease = fallback
           continue
         }
+        return res
       }
 
-      if (switched) {
-        setStatus(state, $, label)
-        // The account switched to may be refused as well; only a served request carries the conversation on.
-        if (status >= 200 && status < 300) {
+      if (switched || lease.probe !== undefined) {
+        // One notice per actual handoff, even when several sessions reach the same destination.
+        // An older broker does not return the promotion flag.
+        const promoted = await outcome
+        if ((promoted ?? switched) && status >= 200 && status < 300) {
           $.ui.toast(
             leftRefused
               ? `原账号暂时用不了，已无感切到 ${label}，对话继续`
@@ -559,23 +594,7 @@ export const register: Register = on => {
           )
         }
       }
-      if (!reported) {
-        void reportOutcome($, socketPath, {
-          id: accountId,
-          status,
-          model,
-          ms: elapsedMs,
-          uid_rewritten: rewritten,
-          switched,
-          switched_from: switched ? firstLabel : undefined,
-          rl_status: rlStatus,
-          rl_5h: rl5h,
-          rl_7d: rl7d,
-        })
-      }
       return res
     }
-
-    return unavailable
   })
 }
