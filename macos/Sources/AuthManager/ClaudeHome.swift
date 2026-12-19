@@ -131,6 +131,7 @@ enum ClaudeSheet: Identifiable {
     case tokenQuota
     // A Claude Code login for an account Claude 桌面 knows (用 … 登 Code): its email.
     case codeLogin(String)
+    case desktopLoginHelp
     case codeRelay
     case codeRelayUninstall
     case chromeSync
@@ -143,6 +144,7 @@ enum ClaudeSheet: Identifiable {
         case .switching(let request): "switch-\(request.id)"
         case .tokenQuota: "token-quota"
         case .codeLogin(let email): "code-login-\(email)"
+        case .desktopLoginHelp: "desktop-login-help"
         case .codeRelay: "code-relay"
         case .codeRelayUninstall: "code-relay-uninstall"
         case .chromeSync: "chrome-sync"
@@ -197,6 +199,7 @@ struct ClaudeHomePage: View {
                                                                 login: { self.sheet = .account(.login(provider: "claude", accountID: nil)) })
                 case .tokenQuota: TokenQuotaSheet(close: { self.sheet = nil })
                 case .codeLogin(let email): LoginView(provider: "claude", expect: email)
+                case .desktopLoginHelp: DesktopLoginGuide()
                 case .codeRelay: CodeRelaySheet(close: { self.sheet = nil })
                 case .codeRelayUninstall: CodeRelayUninstallSheet(close: { self.sheet = nil })
                 case .chromeSync: ChromeSyncSheet(close: { self.sheet = nil }, openUninstall: { self.sheet = .chromeSyncUninstall })
@@ -224,11 +227,17 @@ struct ClaudeHomePage: View {
         sheet = .codeRelay
     }
 
-    // The menu bar's 用 … 登 Code opens the login here.
     private func takeCodeLogin() {
-        guard let email = nav.codeLogin else { return }
+        guard let route = nav.codeLogin else { return }
         nav.codeLogin = nil
-        sheet = .codeLogin(email)
+        switch route {
+        case .add(let email): sheet = .codeLogin(email)
+        case .renew(let id):
+            guard let current = service.directories.claude?.current("claude"),
+                  current.id == id, current.codeLoginDays != nil else { return }
+            sheet = .account(.login(provider: "claude", accountID: id))
+        case .desktop: sheet = .desktopLoginHelp
+        }
     }
 
     // 换上 with the remembered scope, or the scope picked from the ▾ menu (which becomes the new default).
@@ -525,7 +534,9 @@ struct DesktopNotices: View {
                 Button("知道了") { Task { await service.claudeDesktop("dismiss") } }.buttonStyle(.pill(.onAttention))
             }
         }
-        if status.codeRelogin { relogin }
+        if status.codeLogin != .normal && !status.busy {
+            DesktopLoginStrip(login: status.codeLogin)
+        }
         if !status.installed {
             notice(.info, "这台 Mac 上没找到 Claude 桌面。装好并登录以后，会话同步才能用。") { EmptyView() }
         } else if !status.switchSupported {
@@ -545,25 +556,6 @@ struct DesktopNotices: View {
                 Button("改回真文件夹") { Task { await service.claudeDesktop("fix_symlinks", confirm: true) } }
                     .buttonStyle(.pill(.onAttention)).disabled(locked)
             }
-        }
-    }
-
-    // Claude 桌面's Code tab is refused until Claude is signed in to again (12-01, Gemini 稿): what to do in one line,
-    // why behind ⓘ. 打开 Claude only brings the running Claude to the front: the line shows only while it runs, and
-    // starting Claude is the service's (with an empty environment).
-    @ViewBuilder private var relogin: some View {
-        let relayOn = status.codeRelay?.enabled == true
-        let title = "Claude 桌面要重新登录"
-        let detail = relayOn ? "AuthBaton 的 Code 账号正常，在 Claude 里点「重新登录」即可" : "在 Claude 里点「重新登录」，Code 标签就能用了"
-        line(.alert) {
-            HStack(spacing: 4) {
-                (Text(title).fontWeight(.semibold) + Text("  ·  ").foregroundStyle(Palette.attention.opacity(0.6)) + Text(detail))
-                    .font(.system(size: 11)).foregroundStyle(Palette.attentionText)
-                    .fixedSize(horizontal: false, vertical: true)
-                ReloginWhy(relayOn: relayOn)
-            }
-        } actions: {
-            Button("打开 Claude") { ClaudeDesktopStatus.bringToFront() }.buttonStyle(.pill(.onAttention))
         }
     }
 
@@ -591,10 +583,133 @@ struct DesktopNotices: View {
     }
 }
 
-// ⓘ beside the 要重新登录 line: why Claude asks. Hovering opens it the way the menu bar item opens its panel (a moment's
-// wait first, a grace to reach the bubble); a click keeps it open until a click elsewhere.
+private struct DesktopLoginStrip: View {
+    let login: ClaudeDesktopStatus.CodeLogin
+    @State private var help = false
+
+    var body: some View {
+        ClaudeLoginStrip(topic: .desktop(login)) {
+            if login == .blocked {
+                Button("打开 Claude") { ClaudeDesktopStatus.bringToFront() }.buttonStyle(.pill(.onAttention))
+            } else {
+                Button("如何更新") { help = true }.buttonStyle(.pill(.secondary))
+                    .sheet(isPresented: $help) { DesktopLoginGuide() }
+            }
+        }
+    }
+}
+
+private struct DesktopLoginGuide: View {
+    @EnvironmentObject private var service: ServiceController
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let desktop = service.directories.claude?.claudeDesktop
+        VStack(alignment: .leading, spacing: 13) {
+            Text("如何更新桌面登录").font(.system(size: 16, weight: .bold))
+            if let current = desktop?.current {
+                HStack {
+                    Seal(current.display, style: .inUse, size: 22)
+                    AccountText(current.title).font(.system(size: 13, weight: .semibold))
+                }
+            }
+            if desktop?.codeLogin == .available {
+                Text("当前 Code 仍可使用，可以等 Claude 提示时再登录。")
+                    .foregroundStyle(Palette.deep)
+            }
+            Text("打开 Claude 桌面的 Code 标签。如果看到「重新登录」，点它并选择原来的账号和团队。")
+            Text("如果没有提示，想现在更新，请先保存工作并等任务结束，再从 Claude 的账号菜单退出登录，然后登录同一账号和团队。")
+            Text("这只会更新桌面登录。Claude Code 账号的登录期限单独计算。")
+                .foregroundStyle(Palette.ink3)
+            HStack {
+                Spacer()
+                Button("稍后处理") { dismiss() }.buttonStyle(.pill(.secondary)).keyboardShortcut(.cancelAction)
+                Button("打开 Claude") {
+                    dismiss()
+                    ClaudeDesktopStatus.bringToFront()
+                }
+                .buttonStyle(.pill(.primary)).disabled(desktop?.running != true || desktop?.busy == true)
+            }
+        }
+        .font(.system(size: 12)).foregroundStyle(Palette.ink).lineSpacing(3)
+        .fixedSize(horizontal: false, vertical: true).padding(21).frame(width: 442, alignment: .leading)
+        .background(Palette.card)
+    }
+}
+
+enum ClaudeLoginTopic: Equatable {
+    case desktop(ClaudeDesktopStatus.CodeLogin)
+    case deadline(Int)
+
+    var info: Bool {
+        if case .desktop(let state) = self { return state.advisory }
+        return false
+    }
+    var glyph: Glyph {
+        if case .deadline = self { return .clock }
+        return info ? .info : .alert
+    }
+    var title: String {
+        switch self {
+        case .deadline: "Claude Code 登录即将到期"
+        case .desktop(.blocked): "Claude 桌面需重新登录"
+        case .desktop: "桌面登录需要更新"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .deadline(let days): "还剩约 \(days) 天，请尽快重新登录"
+        case .desktop(.blocked): "Code 暂时无法启动新会话"
+        case .desktop(.available): "当前 Code 仍可使用"
+        case .desktop: "尚未确认 Code 能否启动新会话"
+        }
+    }
+    var question: String {
+        switch self {
+        case .deadline(let days): "为什么显示约 \(days) 天？"
+        case .desktop(.available): "为什么还能使用 Code？"
+        case .desktop: "为什么需要更新桌面登录？"
+        }
+    }
+    var explanation: String {
+        switch self {
+        case .deadline:
+            "按本机记录的登录期限向上取整，实际可能更早到期。日常续期能更新短期凭据，不能保证延长登录期限。"
+        case .desktop(.available):
+            "桌面申请新授权时发现登录时间较久，已有授权仍然可用。如果没有「重新登录」按钮，可以等 Claude 提示时再处理。"
+        case .desktop(.blocked):
+            "桌面启动 Code 会话需要近期登录。请在 Claude 里点「重新登录」。若没有按钮，先保存工作并等任务结束，再从账号菜单退出登录，登录原账号和团队。"
+        case .desktop:
+            "Claude 桌面记录了登录过旧，尚未看到启动 Code 会话的结果。可先查看桌面是否提示重新登录。"
+        }
+    }
+}
+
+struct ClaudeLoginStrip<Actions: View>: View {
+    let topic: ClaudeLoginTopic
+    @ViewBuilder var actions: Actions
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Icon(topic.glyph, size: 13, color: topic.info ? Palette.brand : Palette.attention)
+            HStack(spacing: 4) {
+                Text("\(Text(topic.title).fontWeight(.semibold))  ·  \(topic.detail)")
+                    .font(.system(size: 11)).foregroundStyle(topic.info ? Palette.deep : Palette.attentionText)
+                    .fixedSize(horizontal: false, vertical: true)
+                ReloginWhy(topic: topic)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            actions.fixedSize()
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(topic.info ? Palette.wash : Palette.attentionWash)
+        .overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) }
+    }
+}
+
+// Hover temporarily, click to pin the explanation.
 private struct ReloginWhy: View {
-    let relayOn: Bool
+    let topic: ClaudeLoginTopic
     @State private var showing = false
     @State private var pinned = false
     @State private var overButton = false
@@ -611,13 +726,13 @@ private struct ReloginWhy: View {
                 showing = true
             }
         } label: {
-            Icon(.info, size: 13, color: Palette.attention.opacity(0.85), weight: 1.6)
+            Icon(.info, size: 13, color: (topic.info ? Palette.deep : Palette.attention).opacity(0.85), weight: 1.6)
                 .frame(width: 20, height: 20)
-                .background(Circle().fill(showing || overButton ? Palette.attentionFill : Color.clear))
+                .background(Circle().fill(showing || overButton ? (topic.info ? Palette.brandLine : Palette.attentionFill) : Color.clear))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("为什么要重新登录？")
+        .accessibilityLabel(topic.question)
         .onHover { inside in
             overButton = inside
             settle()
@@ -638,13 +753,10 @@ private struct ReloginWhy: View {
 
     private var bubble: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("为什么要重新登录？").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
+            Text(topic.question).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
             Group {
-                Text("Claude 桌面开新 Code 会话时，仍会用它自己的 claude.ai 登录状态做一次安全确认，登录太旧就会被服务端拦下。")
-                relayOn
-                    ? Text("Chat 照常能用，") + Text("AuthBaton 的 Code 账号正常").fontWeight(.semibold).foregroundStyle(Palette.ink) + Text("，这里的账号不用改。")
-                    : Text("Chat 照常能用，这里的账号不用改。")
-                Text("AuthBaton 不能替你登录。点「打开 Claude」在 Claude 桌面重新登录后，这条提示会自动消失。")
+                Text(topic.explanation)
+                Text("Claude 桌面和 AuthBaton 的 Code 登录分别维护。即使邮箱相同，更新其中一份也不会更新另一份。")
             }
             .font(.system(size: 11)).foregroundStyle(Palette.ink2).lineSpacing(3)
             .fixedSize(horizontal: false, vertical: true)
@@ -946,7 +1058,7 @@ struct ClaudeEntryCard: View {
             if let cli = entry.cli, cli.transferFailed != nil { TransferBox(account: cli).padding(.horizontal, 14).padding(.bottom, 10) }
             if hasFooter(rule, codeRelayOn: codeRelayOn) { footer(rule, showCode: showCode) }
             if let cli = entry.cli, showCode {
-                AccountStrips(account: cli, directory: directory, open: { open(.account($0)) }).padding(.horizontal, 14)
+                AccountStrips(account: cli, directory: directory, open: { open(.account($0)) }, cardInset: 14)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

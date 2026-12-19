@@ -50,6 +50,7 @@ pub mod desktop;
 pub mod fsx;
 pub mod jsonraw;
 pub mod localtime;
+mod login_notice;
 pub mod logins;
 pub mod merge;
 pub mod model;

@@ -41,7 +41,7 @@ private final class FixtureIPC: @unchecked Sendable {
     func useChromeSync(_ chrome: String?) throws {
         let desktop = try chrome.map { chrome in try decoder.decode(ClaudeDesktopStatus.self, from: Data(#"""
             {"installed":true,"running":true,"switch_supported":true,"background":true,"syncing":false,"headline":"","sessions":0,"pending":0,
-             "restart_needed":false,"code_relogin":false,"accounts":[],"snapshots":[],"symlinks":0,
+             "restart_needed":false,"code_login": "normal","accounts":[],"snapshots":[],"symlinks":0,
              "chrome_sync":{"install_state":"installed","extension_id":"synthetic","claude_ext_installed":true,"claude_ext_enabled":true,
               "claude_ext_may_disable":false,"message":"","desktop_matches":false,"desktop_saved":false,"saved_accounts":[],\#(chrome)}}
             """#.utf8)) }

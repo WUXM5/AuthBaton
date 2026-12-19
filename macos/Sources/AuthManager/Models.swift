@@ -537,6 +537,7 @@ struct AccountCloud: Decodable, Equatable, Sendable {
 }
 struct LoginNotice: Decodable, Equatable, Sendable {
     let state: String
+    var days: Int? = nil
     let message: String
     var needsAttention: Bool { ["soon", "expired"].contains(state) }
 }

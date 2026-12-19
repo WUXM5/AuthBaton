@@ -153,8 +153,9 @@ private struct ClaudeMain: View {
                 .padding(.top, 17)
             }
             .padding(.horizontal, 19).padding(.top, 17).padding(.bottom, 15)
-            AccountStrips(account: account, directory: directory, open: open).padding(.horizontal, 19)
+            AccountStrips(account: account, directory: directory, open: open, cardInset: 19)
         }
+        .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
         .loopCard(radius: 19, raised: true)
         .accountMenu(account, directory, open: open)
     }

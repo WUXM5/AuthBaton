@@ -11,8 +11,7 @@
 //! What we tell people is open is narrower: the account Desktop signed in to last, with the
 //! organization from the log only when the newest line is about that account.
 //!
-//! AuthManager: the same log also tells when Desktop's Code tab cannot start a session until Claude is
-//! signed in to again ([`RELOGIN`]).
+//! The same log tracks Code sign-in evidence separately from the terminal login.
 //!
 //! AuthManager: macOS only; Claude is started with an empty environment (`env_clear`), so
 //! nothing of the service's environment reaches it; [`Watch`] also hears the steps of a switch
@@ -32,23 +31,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const INIT_MARKER: &str = "[LocalSessionManager] Initialization succeeded";
+pub(crate) const INIT_MARKER: &str = "[LocalSessionManager] Initialization succeeded";
 /// How much of a log to read the first time: all of it, as Desktop starts a new `main.log` at
 /// about 10 MB. A shorter tail can miss the line of the account in use after a few days, and
 /// fall back to an older file's line about another account.
 const TAIL_BYTES: u64 = 12 * 1024 * 1024;
-/// AuthManager: Desktop asks for a Code token with its own claude.ai sign-in, and the server refuses while that
-/// sign-in is too old (`session_stale_relogin`), until the person signs in to Claude again; Chat keeps working.
-/// Every line naming that code says so (`Cannot start session …`, `/authorize not sent …`, `short-circuiting …`,
-/// `restored the stored …` after a restart), except two about Claude's stored refusals: [`RELOGIN_DROPPED`] (signed
-/// in again, or another account) says it is over, and [`RELOGIN_CLEARING`] does not count, as `restored` or
-/// `dropped` always follows it. A new run of Claude ([`APP_START`]) counts as over too: when the sign-in is
-/// still too old Claude writes `restored` within seconds. Risk: the wording of the two lines may change with
-/// Claude's version (7.37 on a colleague's Mac, 6.28 here); the error code and the restart still decide then.
-const RELOGIN: &[u8] = b"session_stale_relogin";
-const RELOGIN_DROPPED: &[u8] = b"dropped the stored session_stale_relogin";
-const RELOGIN_CLEARING: &[u8] = b"clearing latched session_stale_relogin";
-const APP_START: &[u8] = b"Starting app {";
 
 pub fn detect(ctx: &Ctx) -> AppState {
     let running = is_running(ctx);
@@ -95,11 +82,12 @@ pub fn detect(ctx: &Ctx) -> AppState {
         }
     }
     // Only while Claude runs: once it has quit there is nothing to sign in to.
-    let code_relogin = running && relogin_logged(ctx);
     let (open_account, open_org) = match open.filter(|_| running) {
         Some((acct, org)) => (Some(acct), org),
         None => (None, None),
     };
+    let code_login =
+        if running { code_login(ctx, open_account.as_deref(), open_org.as_deref()) } else { crate::CodeLogin::Normal };
     // Keep a just-left account read-only for a moment: Desktop flushes it after switching.
     let grace = Duration::from_secs_f64(ctx.config().switch_grace_seconds.max(0.0));
     let mut recent = ctx.caches.recent_accounts.lock().unwrap();
@@ -119,7 +107,7 @@ pub fn detect(ctx: &Ctx) -> AppState {
         init_marker,
         open_account,
         open_org,
-        code_relogin,
+        code_login,
     }
 }
 
@@ -401,17 +389,19 @@ pub fn last_init(ctx: &Ctx) -> Option<InitLine> {
     None
 }
 
-/// AuthManager: what the newest decisive line ([`RELOGIN`]) says, from the newest log file that has one.
-fn relogin_logged(ctx: &Ctx) -> bool {
+/// Read backwards only to the last reset; replay the small per-file summaries in time order.
+fn code_login(ctx: &Ctx, account: Option<&str>, org: Option<&str>) -> crate::CodeLogin {
     let mut scans = ctx.caches.log_scan.lock().unwrap();
-    for path in log_files(ctx) {
+    let mut paths = log_files(ctx);
+    for (i, path) in paths.iter().enumerate() {
         let scan = scans.entry(path.clone()).or_default();
-        scan_log(&path, scan);
-        if let Some(relogin) = scan.relogin {
-            return relogin;
+        scan_log(path, scan);
+        if scan.login.starts_fresh() {
+            paths.truncate(i + 1);
+            break;
         }
     }
-    false
+    crate::login_notice::resolve(paths.iter().rev().map(|p| &scans[p].login), account, org)
 }
 
 fn find_all(hay: &[u8], needle: &[u8]) -> Vec<usize> {
@@ -454,36 +444,9 @@ fn scan_log(path: &Path, scan: &mut LogScan) -> Option<(String, String)> {
             scan.found_time = line_time(&buf[line..idx]);
         }
     }
-    if let Some(relogin) = relogin_news(&buf, start == 0) {
-        scan.relogin = Some(relogin);
-    }
+    scan.login.append(&buf, ((scan.offset - start) as usize).min(buf.len()), start == 0);
     scan.offset = start + buf.len() as u64;
     scan.found.clone()
-}
-
-/// AuthManager: what the newest decisive line ([`RELOGIN`]) in `buf` says: `true` sign in to Claude again. A line
-/// that starts before `buf` is left out unless `buf` starts the file: it was read whole before, and here its
-/// start may be cut off (`…the stored session_stale_relogin…` is not the line `dropped` begins).
-fn relogin_news(buf: &[u8], from_start: bool) -> Option<bool> {
-    let mut hits = find_all(buf, RELOGIN);
-    hits.extend(find_all(buf, APP_START));
-    hits.sort_unstable();
-    hits.into_iter().rev().find_map(|idx| {
-        let begin = match buf[..idx].iter().rposition(|b| *b == b'\n') {
-            Some(n) => n + 1,
-            None if from_start => 0,
-            None => return None,
-        };
-        let end = buf[idx..].iter().position(|b| *b == b'\n').map_or(buf.len(), |n| idx + n);
-        let line = &buf[begin..end];
-        if has(line, APP_START) || has(line, RELOGIN_DROPPED) {
-            Some(false)
-        } else if has(line, RELOGIN_CLEARING) {
-            None
-        } else {
-            Some(true)
-        }
-    })
 }
 
 fn has(hay: &[u8], needle: &[u8]) -> bool {
@@ -498,7 +461,7 @@ fn line_time(line: &[u8]) -> Option<f64> {
     crate::localtime::parse_local(text.get(..19)?)
 }
 
-fn value_after(text: &str, key: &str) -> Option<String> {
+pub(crate) fn value_after(text: &str, key: &str) -> Option<String> {
     let at = text.find(key)? + key.len();
     let v = text.get(at..at + 36)?;
     is_uuid(v).then(|| v.to_string())
@@ -930,44 +893,12 @@ mod tests {
         lines.iter().map(|l| format!("2026-12-01 10:00:00 [info] {l}\n")).collect::<String>().into_bytes()
     }
 
-    const STALE: &str =
-        "Cannot start session local_x: OAuthError (session_stale_relogin detail=GET /authorize reports this sign-in as too old)";
+    const STALE: &str = "Cannot start session local_x: OAuthError (session_stale_relogin detail=GET /authorize reports this sign-in as too old)";
     const RESTORED: &str = "[oauth] restored the stored session_stale_relogin failures: the sessionKey is unchanged, so the person must sign in again";
-    const DROPPED: &str = "[oauth] dropped the stored session_stale_relogin failures: the sessionKey changed or is gone";
+    const DROPPED: &str =
+        "[oauth] dropped the stored session_stale_relogin failures: the sessionKey changed or is gone";
     const CLEARING: &str = "[oauth] clearing latched session_stale_relogin failures";
     const STARTING: &str = "Starting app {";
-
-    #[test]
-    fn the_newest_decisive_line_says_whether_claude_must_be_signed_in_to_again() {
-        let news = |lines: &[&str]| relogin_news(&log(lines), true);
-        assert_eq!(news(&["started", "[updater] nothing new"]), None);
-        assert_eq!(news(&[STALE]), Some(true));
-        assert_eq!(news(&["[oauth-v2] short-circuiting fresh /authorize on latched session_stale_relogin for cacheKey=acct:x"]), Some(true));
-        assert_eq!(
-            news(&["oauth: /authorize not sent: the server says this sign-in is too old (session_stale_relogin), so the person must sign in again"]),
-            Some(true)
-        );
-        // Signed in again, or to another account. Clearing alone does not count: restored or dropped follows.
-        assert_eq!(news(&[STALE, CLEARING, DROPPED]), Some(false));
-        assert_eq!(news(&[STALE, CLEARING]), Some(true));
-        assert_eq!(news(&[STALE, DROPPED, CLEARING]), Some(false));
-        // A new run of Claude is fine, until Claude restores the refusals it kept.
-        assert_eq!(news(&[STALE, STARTING, "  version: '6.28899.6',", "}"]), Some(false));
-        assert_eq!(news(&[STALE, DROPPED, STARTING, CLEARING, RESTORED]), Some(true));
-    }
-
-    #[test]
-    fn a_line_cut_off_at_the_start_of_a_read_does_not_count() {
-        let whole = log(&[DROPPED]);
-        // The read begins inside the line, after "dropped the ": what is left reads like a refusal.
-        let cut = &whole[whole.windows(6).position(|w| w == b"stored").unwrap()..];
-        assert_eq!(relogin_news(cut, false), None);
-        assert_eq!(relogin_news(&whole, true), Some(false));
-        // Lines that start within the read count.
-        let mut more = cut.to_vec();
-        more.extend(log(&[STALE]));
-        assert_eq!(relogin_news(&more, false), Some(true));
-    }
 
     /// Claude's log folder, with Claude running or not.
     struct Logs {
@@ -1004,8 +935,93 @@ mod tests {
         }
 
         fn relogin(&self) -> bool {
-            detect(&self.ctx).code_relogin
+            detect(&self.ctx).code_login != crate::CodeLogin::Normal
         }
+    }
+
+    const TRY: &str = "[ccdCredential] everyday credential unavailable (session_stale_relogin); trying a held Remote Control credential";
+    const LOOKUP: &str = "[oauth-v2] lookup orgId=11111111-1111-1111-1111-111111111111 cacheKey=acct:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa|11111111-1111-1111-1111-111111111111:service user:sessions:claude_code";
+    const HIT: &str = "[oauth-v2] using cached token for orgId=11111111-1111-1111-1111-111111111111";
+    const WARM: &str = "[CCD] Session local_example warmed successfully in 497ms";
+
+    #[test]
+    fn a_restored_refusal_does_not_undo_the_code_fallback_across_files() {
+        use crate::CodeLogin::*;
+        let logs = Logs::new(true);
+        logs.write("main1.log", &log(&[STARTING, RESTORED, TRY]), 3600);
+        logs.write("main.log", &log(&[LOOKUP]), 0);
+        let read = || detect(&logs.ctx).code_login;
+        assert_eq!(read(), Stale);
+        logs.append(&log(&[HIT, WARM, CLEARING, RESTORED]));
+        assert_eq!(read(), Available);
+        assert_eq!(read(), Available);
+        logs.append(&log(&[STALE, LOOKUP, HIT, RESTORED]));
+        assert_eq!(read(), Blocked);
+        logs.append(&log(&[WARM]));
+        assert_eq!(read(), Available);
+        logs.append(&log(&[DROPPED, WARM, LOOKUP, HIT]));
+        assert_eq!(read(), Normal);
+    }
+
+    #[test]
+    fn only_a_complete_matched_fallback_or_a_successful_warmup_says_available() {
+        use crate::CodeLogin::*;
+        let logs = Logs::new(true);
+        let read = || detect(&logs.ctx).code_login;
+        logs.write("main.log", &log(&[RESTORED, LOOKUP, HIT]), 0);
+        assert_eq!(read(), Stale);
+        for bad in [
+            vec![TRY, HIT],
+            vec![TRY, LOOKUP, "other request", HIT],
+            vec![TRY, LOOKUP, "[oauth-v2] using cached token for orgId=22222222-2222-2222-2222-222222222222"],
+        ] {
+            logs.append(&log(&bad));
+            assert_eq!(read(), Stale);
+        }
+        logs.append(&log(&[TRY, LOOKUP]));
+        assert_eq!(read(), Stale);
+        let hit = log(&[HIT]);
+        logs.append(&hit[..hit.len() - 3]);
+        assert_eq!(read(), Stale);
+        logs.append(&hit[hit.len() - 3..]);
+        assert_eq!(read(), Available);
+        logs.append(&log(&[STARTING, RESTORED]));
+        assert_eq!(read(), Stale);
+        logs.append(&log(&["Cannot get base query config: oauth failed (session_stale_relogin)"]));
+        assert_eq!(read(), Blocked);
+        logs.append(&log(&[STARTING, "Failed to warm session local_test: OAuthError (session_stale_relogin)"]));
+        assert_eq!(read(), Blocked);
+    }
+
+    #[test]
+    fn a_change_of_account_or_team_does_not_keep_the_previous_warning() {
+        use crate::CodeLogin::*;
+        let logs = Logs::new(true);
+        let init = " [LocalSessionManager] Initialization succeeded — accountId=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa, orgId=11111111-1111-1111-1111-111111111111";
+        logs.write("main.log", &log(&[init, TRY, LOOKUP, HIT]), 0);
+        assert_eq!(detect(&logs.ctx).code_login, Available);
+        let next = init.replace("11111111", "22222222");
+        logs.append(&log(&[&next]));
+        assert_eq!(detect(&logs.ctx).code_login, Normal);
+        logs.append(&log(&[TRY, LOOKUP, HIT]));
+        assert_eq!(detect(&logs.ctx).code_login, Stale);
+        logs.append(&log(&[STALE, &next.replace("aaaaaaaa", "bbbbbbbb")]));
+        assert_eq!(detect(&logs.ctx).code_login, Normal);
+    }
+
+    #[test]
+    fn a_partial_first_line_is_not_a_refusal() {
+        use crate::CodeLogin::*;
+        let mut summary = crate::login_notice::LoginLog::default();
+        let bytes = log(&[DROPPED]);
+        let cut = &bytes[find_all(&bytes, b"stored")[0]..];
+        summary.append(cut, 0, false);
+        let read = |v: &crate::login_notice::LoginLog| crate::login_notice::resolve(std::iter::once(v), None, None);
+        assert_eq!(read(&summary), Normal);
+        summary.append(&log(&["oauth: /authorize not sent: too old (session_stale_relogin)"]), 0, true);
+        assert_eq!(read(&summary), Stale);
+        summary.append(&log(&[DROPPED]), 0, true);
+        assert_eq!(read(&summary), Normal);
     }
 
     #[test]

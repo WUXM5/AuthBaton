@@ -31,7 +31,7 @@ import Vision
     @Published var isConnecting = false
     let directoryError: String? = nil
     let loginBusy = false
-    let loginError: String? = nil
+    @Published var loginError: String?
     let isRefreshing = false
     var canRestart: Bool { !isConnecting }
     let socketPath = NSHomeDirectory() + "/Library/Application Support/AuthManager/service.sock"
@@ -67,9 +67,13 @@ import Vision
         let order = try Fixture.decoder.decode(ResetHistoryPage.self, from: Data(#"{"entries":[{"id":"s-5:0","account_id":"c-a","account_label":"a***@team.dev","source":"automatic","started_at":1790389804,"finished_at":1790389806,"outcome":"switch_back","message":"换回 a***@team.dev：周额度明天 14:00 重置，还剩 45%","trigger":null,"retry":false,"provider":"claude"},{"id":"s-4:0","account_id":"synthetic-p","account_label":"Codex · 12345678（个人）","source":"automatic","started_at":1790349322,"finished_at":1790349324,"outcome":"card_kept","message":"没用重置卡：周额度明天 11:00 自然重置，换到 Codex · nova","trigger":null,"retry":false,"provider":"codex"}],"next_cursor":null,"total":2}"#.utf8))
         return ResetHistoryPage(entries: order.entries + page.entries, nextCursor: nil, total: page.total + order.total)
     }
-    func clearLogin() { login = nil; loginTarget = nil }
+    func clearLogin() { login = nil; loginTarget = nil; loginError = nil }
     func cancelLogin() async {}
-    func startLogin(provider: String, label: String, accountID: String? = nil, cloudAccountID: String? = nil) async { calls.append("accounts.login \(provider)") }
+    func startLogin(provider: String, label: String, accountID: String? = nil, cloudAccountID: String? = nil) async {
+        calls.append("accounts.login \(provider)")
+        loginError = failNext
+        failNext = nil
+    }
     func readClientSignIns() async {}
     func submitLoginCode(_ code: String) async {}
 }
@@ -457,7 +461,7 @@ enum Fixture {
         }
         return [
             "installed": true, "running": true, "version": "4.4212.0", "switch_supported": true, "background": true, "syncing": false,
-            "headline": "3 个账号的会话都一样 · 在用 #2 work", "sessions": 25, "pending": 0, "restart_needed": false, "code_relogin": false,
+            "headline": "3 个账号的会话都一样 · 在用 #2 work", "sessions": 25, "pending": 0, "restart_needed": false, "code_login": "normal",
             "last_sync": ["at": now - 140, "ok": true, "message": "没有要改的"],
             "accounts": [
                 account("h-nova", 1, "nova@example.invalid", "nova@example.invalid", alias: nil, inUse: false,
@@ -718,7 +722,7 @@ enum Fixture {
             data["claude_desktop"] = desktop
         case "desktopmissing":
             data["claude_desktop"] = ["installed": false, "running": false, "switch_supported": false, "background": true, "syncing": false,
-                                      "headline": "这台 Mac 上没找到 Claude 桌面", "sessions": 0, "pending": 0, "restart_needed": false, "code_relogin": false,
+                                      "headline": "这台 Mac 上没找到 Claude 桌面", "sessions": 0, "pending": 0, "restart_needed": false, "code_login": "normal",
                                       "accounts": [], "snapshots": [], "symlinks": 0]
         case "credits", "creditsSpent", "creditsOff":
             let spent = scenario == "creditsSpent"
@@ -914,6 +918,19 @@ enum Fixture {
                 "busy": false, "relayed_count": 1,
             ]
             data["claude_desktop"] = desktop
+        case "loginsoon", "loginavailable", "loginstale", "loginblocked", "logindual", "loginbothblocked":
+            inUse(&data, "inusesame", now: now)
+            var desktop = data["claude_desktop"] as! [String: Any]
+            let blocked = scenario == "loginblocked" || scenario == "loginbothblocked"
+            desktop["code_login"] = blocked ? "blocked" : scenario == "loginstale" ? "stale" : scenario == "loginsoon" ? "normal" : "available"
+            if blocked { desktop["attention"] = "Claude 桌面需重新登录" }
+            data["claude_desktop"] = desktop
+            if ["loginsoon", "logindual", "loginbothblocked"].contains(scenario) {
+                change(&data, "c-a") { row in
+                    row["refresh_expires_at"] = now + 68 * 3600
+                    row["login_notice"] = ["state": "soon", "days": 3, "expires_at": now + 68 * 3600, "message": "登录期限还剩约 3 天，建议提前重新登录"]
+                }
+            }
         case "coderelaydeskonly", "deskrelogin", "deskreloginoff":
             // Code 无感换号 on, but every account is only signed in to Claude 桌面: no Code account in AuthBaton yet.
             data["accounts"] = (data["accounts"] as! [[String: Any]]).filter { $0["provider"] as? String != "claude" }
@@ -928,8 +945,8 @@ enum Fixture {
             ]
             // deskrelogin: Claude 桌面's log says its Code tab wants a new sign-in (12-01); …off with 无感换号 off.
             if scenario != "coderelaydeskonly" {
-                desktop["code_relogin"] = true
-                desktop["attention"] = "Claude 桌面要重新登录"
+                desktop["code_login"] = "blocked"
+                desktop["attention"] = "Claude 桌面需重新登录"
             }
             data["claude_desktop"] = desktop
         case "warmauto":
@@ -1297,8 +1314,8 @@ extension NSWindow {
                            ("換", "换"), ("滿", "满"), ("厎", "底"), ("末", "未"), ("撒", "撤"),
                            // 桌 in a tinted button reads as 泉 (11-26); the app never writes 泉.
                            ("泉", "桌"),
-                           // At small sizes the first glyph in the relay heading reads as 目.
-                           ("目动接力", "自动接力")] {
+                           // Vision reads 自动 as 目动 in the relay heading and compact warm-up times.
+                           ("目动", "自动")] {
             result = result.replacingOccurrences(of: from, with: to)
         }
         return result
@@ -1692,6 +1709,7 @@ extension NSWindow {
         Fixture.load("default", into: state)
         state.calls.removeAll()
         state.failNext = nil
+        state.loginError = nil
         state.clearAccountError()
         state.isConnected = true
         state.errorText = nil
@@ -3413,52 +3431,120 @@ extension NSWindow {
         check.expect(text.contains("gemini"), "右边的卡片显示 Gemini")
     }
 
-    section(47, "Claude 桌面要重新登录（12-01 Gemini 稿）：Claude Chat 卡底部一行写怎么做，ⓘ 点开说明，「打开 Claude」在右边；无感换号关着换说法；菜单栏 Chat 行第二行琥珀，点了去 Claude 页；登录好了都消失") {
-        UserDefaults.standard.set(ClaudeUse.desktop.rawValue, forKey: ClaudeUse.key)
-        defer { UserDefaults.standard.removeObject(forKey: ClaudeUse.key) }
-        // Not a first run: with no Code account a first sight would open the Claude guide (12-01).
+    section(47, "桌面登录时效与 Code 临期分别显示，登录后各自恢复") {
         UserDefaults.standard.set(Onboarding.done, forKey: Onboarding.claudeKey)
-        Fixture.load("deskrelogin", into: state)
+        Fixture.load("logindual", into: state)
         select(.claude)
-        state.calls.removeAll()
-        check.visible("Claude桌面要重新登录", "Claude Chat 卡底部写「Claude 桌面要重新登录」")
-        check.visible("AuthBaton的Code账号正常", "无感换号开着：说 AuthBaton 的 Code 账号正常、在 Claude 里点「重新登录」即可")
-        check.visible("打开Claude", "右边有「打开 Claude」")
-        // ⓘ sits right after the line's text; OCR may read it into the line as ①. 「打开 Claude」 is not pressed here: it
-        // would bring this Mac's Claude forward.
-        if let hit = Driver.windows().flatMap(Driver.read).first(where: { Driver.normalize($0.text).contains("即可") }) {
-            let after = !Driver.normalize(hit.text).hasSuffix("即可")
-            Driver.click(hit.window, NSPoint(x: hit.rect.maxX + (after ? -8 : 14), y: hit.rect.midY))
-            check.visible("为什么要重新登录", "点 ⓘ 出说明气泡")
-            check.visible("这条提示会自动消失", "气泡写明 AuthBaton 不能替你登录、登录后提示自动消失")
-            check.visible("这里的账号不用改", "气泡写明这里的账号不用改")
-        } else {
-            check.expect(false, "找到提示行的「即可」")
+        check.visible("桌面登录需要更新", "桌面仅提示更新")
+        check.visible("当前Code仍可使用", "已有可用授权")
+        check.visible("ClaudeCode登录即将到期", "Code 临期独立提醒")
+        check.visible("还剩约3天", "服务返回向上取整的天数")
+        check.expect(!Driver.visible("Code账号正常", wait: 0.2), "不会断言 Code 账号正常")
+        let dual = state.directory!.issues(dismissed: []).map(\.id)
+        snap("claude-login-dual")
+        // The text and the trailing ⓘ may be recognised as one line.
+        for (end, question) in [("当前Code仍可使用", "为什么还能使用Code"), ("请尽快重新登录", "为什么显示约3天")] {
+            guard let hit = Driver.read(main).first(where: { Driver.normalize($0.text).contains(Driver.normalize(end)) }) else {
+                check.expect(false, "找到说明入口 \(end)")
+                continue
+            }
+            let includesIcon = !Driver.normalize(hit.text).hasSuffix(Driver.normalize(end))
+            Driver.click(main, NSPoint(x: hit.rect.maxX + (includesIcon ? -6 : 14), y: hit.rect.midY))
+            check.visible(question, "点开说明 \(question)")
+            check.visible("登录分别维护", "说明两份登录独立")
+            closePopovers()
+            Driver.settle()
         }
-        closePopovers()
-        check.expect(state.calls.isEmpty, "看提示和说明不发请求")
+        Driver.press("重新登录", .exact)
+        check.visible("重新登录ClaudeCode", "在用账号卡打开 Code 登录")
+        check.visible("登录期限还剩约3天", "登录前展示同一期限")
+        Driver.press("取消", .exact)
+        Driver.settle()
+        Driver.press("如何更新", .exact)
+        check.visible("如何更新桌面登录", "打开桌面更新说明")
+        check.visible("没有提示", "没有横幅时说明如何主动更新")
+        // Vision returns one hit per line. The instruction wraps inside the sheet.
+        let guide = Driver.windows().filter { $0.sheetParent != nil }.flatMap(Driver.read).map(\.text).joined()
+        check.expect(Driver.normalize(guide).contains("原来的账号和团队"), "核对原登录")
+        snap("claude-login-guide")
+        Driver.press("稍后处理")
+        Driver.settle()
+        check.expect(state.calls.isEmpty, "查看说明未启动登录")
+        Fixture.load("loginavailable", into: state)
+        Driver.settle()
+        check.visible("当前Code仍可使用", "Code 续登不清除桌面提示")
+        check.expect(!Driver.visible("登录即将到期", wait: 0.3), "Code 自己的提示已清除")
+        let advisory = state.directory!.issues(dismissed: []).map(\.id)
+        check.expect(dual.count == advisory.count + 1 && dual.contains("account-c-a"), "双提醒只增加一项 Code 待办")
+        Fixture.load("loginstale", into: state)
+        Driver.settle()
+        check.visible("尚未确认", "仅有旧登录记录不推断成功或失败")
+        Fixture.load("loginbothblocked", into: state)
+        Driver.settle()
+        check.visible("Claude桌面需重新登录", "启动失败才提示桌面重登")
+        check.visible("打开Claude", "提供打开 Claude 按钮")
+        check.visible("还剩约3天", "Code 临期仍显示")
+        snap("claude-login-blocked")
+        Fixture.load("loginsoon", into: state)
+        Driver.settle()
+        check.expect(!Driver.visible("桌面需重新登录", wait: 0.3) && Driver.visible("还剩约3天"), "恢复桌面不清掉 Code 临期")
+        Fixture.load("inusesame", into: state)
+        Driver.settle()
+        check.expect(!Driver.visible("登录即将到期", wait: 0.3), "两份都恢复后不再提醒")
+        check.expect(state.directory!.issues(dismissed: []).map(\.id) == advisory, "桌面信息提示不增加待办")
+        UserDefaults.standard.set(ClaudeUse.desktop.rawValue, forKey: ClaudeUse.key)
         Fixture.load("deskreloginoff", into: state)
-        Driver.settle(0.5)
-        check.visible("Code标签就能用了", "无感换号关着：说在 Claude 里点「重新登录」，Code 标签就能用了")
-        check.expect(!Driver.visible("AuthBaton的Code账号正常", wait: 0.3), "无感换号关着不提 AuthBaton 的 Code 账号")
-        Fixture.load("coderelaydeskonly", into: state)
-        Driver.settle(0.5)
-        check.expect(!Driver.visible("Claude桌面要重新登录", wait: 0.3), "登录好了：提示行消失")
-        print("  → 菜单栏")
+        Driver.settle()
+        check.visible("Code暂时无法启动新会话", "关闭无感换号同样能看到桌面阻断")
+        check.expect(!Driver.visible("Code账号正常", wait: 0.2), "不碰其他账号")
+    }
+
+    section(86, "菜单栏两份登录各有入口，CLI 忙时保留原登录并可重试") {
+        UserDefaults.standard.set(Onboarding.done, forKey: Onboarding.claudeKey)
+        Fixture.load("logindual", into: state)
+        select(.claude)
         main.orderOut(nil)
-        Fixture.load("deskrelogin", into: state)
         var opened = false
-        let panel = open(MenuBarPanel(openWindow: { opened = true }), size: NSSize(width: 306, height: 900))
-        check.visible("Claude桌面要重新登录", "Chat 行第二行写「Claude 桌面要重新登录 ›」")
-        check.expect(!Driver.visible("会话一致", wait: 0.3), "要重新登录优先于「会话一致」")
-        AppNavigation.shared.show(.accounts)
-        Driver.press("Claude桌面要重新登录")
-        check.expect(opened && AppNavigation.shared.page == .claude, "点这一行打开主窗口的 Claude 页")
-        Fixture.load("coderelaydeskonly", into: state)
-        Driver.settle(0.5)
-        check.expect(!Driver.visible("Claude桌面要重新登录", wait: 0.3) && Driver.visible("会话一致"), "登录好了：第二行回到「会话一致」")
+        let panel = open(MenuBarPanel(openWindow: { opened = true }), size: NSSize(width: 306, height: 1050))
+        check.visible("桌面登录需要更新", "Chat 行提示时效")
+        check.visible("ClaudeCode登录即将到期", "单独的 Code 入口")
+        snap("claude-login-menu")
+        Driver.press("桌面登录需要更新")
         panel.orderOut(nil)
-        main.orderFrontRegardless()
+        main.makeKeyAndOrderFront(nil)
+        Driver.settle()
+        check.expect(opened && AppNavigation.shared.page == .claude, "菜单栏打开 Claude 页")
+        check.visible("如何更新桌面登录", "Chat 入口打开更新说明")
+        Driver.press("稍后处理")
+        Driver.settle()
+        main.orderOut(nil)
+        panel.makeKeyAndOrderFront(nil)
+        Driver.settle()
+        Driver.press("ClaudeCode登录即将到期")
+        panel.orderOut(nil)
+        main.makeKeyAndOrderFront(nil)
+        Driver.settle()
+        check.visible("重新登录ClaudeCode", "Code 入口打开对应的重新登录框")
+        check.visible("这里只更新", "说明更新范围")
+        check.visible("原来的账号和团队", "提示核对组织")
+        state.failNext = "Claude Code CLI 仍在运行。请保存工作，等任务结束并退出相关终端会话后重试。无需退出 Claude 桌面。"
+        Driver.press("开始官方登录")
+        check.visible("无需退出Claude桌面", "无需退出桌面")
+        check.visible("重试", "CLI 仍在运行时可重试")
+        snap("claude-login-busy")
+        Driver.press("重试", .exact)
+        check.expect(state.calls.filter { $0 == "accounts.login claude" }.count == 2, "模拟服务收到两次登录请求")
+        Driver.press("取消", .exact)
+        Driver.settle()
+        Fixture.load("loginblocked", into: state)
+        Driver.settle()
+        panel.makeKeyAndOrderFront(nil)
+        check.visible("Claude桌面需重新登录", "菜单栏显示桌面受阻")
+        Fixture.load("inusesame", into: state)
+        Driver.settle()
+        check.expect(!Driver.visible("桌面需重新登录", wait: 0.3) && Driver.visible("会话一致"), "恢复后同步状态重新出现")
+        panel.orderOut(nil)
+        main.makeKeyAndOrderFront(nil)
     }
 
     section(39, "菜单栏：在用云端续期的号时「退出」下一行写后果，点退出先确认，默认保持运行；没有时直接退出") {
@@ -4021,56 +4107,56 @@ extension NSWindow {
         select(.accounts)
         UserDefaults.standard.set("0.37.3", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.51.1", "记的版本更旧：开着的窗口弹出更新说明")
+        check.visible("已更新到 0.52.0", "记的版本更旧：开着的窗口弹出更新说明")
         // OCR reads 级 as 級 now and then.
         check.visible("从 0.37.3", "副标题写从哪版升级")
         // Check the exact title in the release notes and its distinctive text on screen.
-        check.expect(Changelog.notes.first?.items.first?.title == "减少后台重复检查"
-                     && Driver.visible("后台重复检查"), "列出这一版的条目")
+        check.expect(Changelog.notes.first?.items.first?.title == "分开提醒两份登录"
+                     && Driver.visible("分开提醒两份登录"), "列出这一版的条目")
         // OCR drops the 的 in 跳过的 now and then.
-        check.visible("37 个版本（0.51.0、0.50.0", "中间的版本收成一行")
+        check.visible("38 个版本（0.51.1、0.51.0", "中间的版本收成一行")
         check.expect(!Driver.visible("0.41.4 · 12月4日", wait: 0.3), "跳过的版本默认收着")
         // The entire summary is a button. OCR can miss the small chevron label.
-        Driver.press("37 个版本（0.51.0、0.50.0")
-        check.visible("0.51.0 · 12月17日", "展开后列出跳过的版本")
+        Driver.press("38 个版本（0.51.1、0.51.0")
+        check.visible("0.51.1 · 12月17日", "展开后列出跳过的版本")
         check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3" && model.pending != nil, "弹出时还不算看过")
         // The window closed with it still up: not seen, and back the next time the window is opened.
         model.windowGone()
         check.expect(model.shown == nil && model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3",
                      "没关掉就关了窗口：不算看过")
         model.windowAppeared()
-        check.visible("已更新到 0.51.1", "下次打开窗口再弹")
+        check.visible("已更新到 0.52.0", "下次打开窗口再弹")
         gotIt()
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil, "「知道了」关掉")
-        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.51.1" && model.pending == nil, "关掉才记为看过")
+        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.52.0" && model.pending == nil, "关掉才记为看过")
         model.launch()
         check.expect(model.pending == nil && model.shown == nil, "同一版本再打开不弹")
-        UserDefaults.standard.set("0.51.0", forKey: ChangelogModel.seenKey)
+        UserDefaults.standard.set("0.51.1", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("从 0.51.0", "从上一版升级")
+        check.visible("从 0.51.1", "从上一版升级")
         check.expect(!Driver.visible("之前跳过", wait: 0.3), "没有跳过的版本时不写那一行")
         Driver.escape(main)
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.51.1", "Esc 关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.52.0", "Esc 关掉，记为看过")
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.51.1", "再升一次又弹")
+        check.visible("已更新到 0.52.0", "再升一次又弹")
         Driver.settle()
         let bounds = main.contentView!.bounds
         Driver.click(main, NSPoint(x: bounds.maxX - 60, y: bounds.midY))
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.51.1", "点外面关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.52.0", "点外面关掉，记为看过")
         UserDefaults.standard.set("0.99.0", forKey: ChangelogModel.seenKey)
         model.launch()
         check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.99.0",
                      "降级不弹，也不改记下的版本")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: false)
-        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.51.1",
+        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.52.0",
                      "全新安装只记下版本、不弹")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: true)
-        check.visible("已更新到 0.51.1", "老用户第一次装上带更新说明的版本：当成升级弹出")
+        check.visible("已更新到 0.52.0", "老用户第一次装上带更新说明的版本：当成升级弹出")
         check.expect(!Driver.visible("从 0.", wait: 0.3), "副标题不写从哪版升级")
         gotIt()
         // An update relaunching AuthBaton on its own: the window coming up with it does not count.
@@ -4116,12 +4202,12 @@ extension NSWindow {
         model.launch()
         var opened = 0
         var panel = open(MenuBarPanel(openWindow: { opened += 1 }), size: NSSize(width: 306, height: 700))
-        check.visible("已更新到 0.51.1", "面板里写已更新到哪版")
+        check.visible("已更新到 0.52.0", "面板里写已更新到哪版")
         Driver.press("看看变了什么")
         check.expect(opened == 1 && model.shown == .update(from: "0.37.3"), "点了打开主窗口并弹出更新说明")
         check.expect(model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3", "弹框还没关时不算看过")
         model.close()
-        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.51.1", "关掉弹框记为看过")
+        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.52.0", "关掉弹框记为看过")
         check.expect(!Driver.visible("看看变了什么", wait: 0.5), "面板里的提示消失")
         panel.orderOut(nil)
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
@@ -4142,10 +4228,10 @@ extension NSWindow {
         let versionSuffix = String(Changelog.notes[0].version.dropFirst())
         check.visible(versionSuffix, "侧栏左下角写当前版本")
         Driver.press(versionSuffix)
-        check.visible("0.51.1 · 12月17日", "打开全部更新记录，每一版写版本和日期")
-        check.visible("0.51.0 · 12月17日", "上一版也在")
+        check.visible("0.52.0 · 12月19日", "打开全部更新记录，每一版写版本和日期")
+        check.visible("0.51.1 · 12月17日", "上一版也在")
         Driver.press("关闭", .exact)
-        check.expect(!Driver.visible("0.51.1 · 12月17日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
+        check.expect(!Driver.visible("0.52.0 · 12月19日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
     }
     section(63, "无感换号插件要更新（12-02）：开着无感换号、装的插件比 App 带的旧时，Claude 页顶上一条醒目提示带「更新插件」，点了发 code_relay_install confirm:true；算一件要处理的事，菜单栏点名、指向 Claude 页；插件是新的就不提") {
         Fixture.load("coderelayupdate", into: state)

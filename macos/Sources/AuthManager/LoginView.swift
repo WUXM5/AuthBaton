@@ -141,6 +141,19 @@ struct LoginView: View {
             } else if cloudAccountID != nil {
                 Text("授权完成后自动发到个人云端，更新同一个云端账号。请在浏览器里选这个账号；本机客户端保持现在的登录。")
                     .font(.system(size: 12)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true).padding(.top, 15)
+            } else if let target = claudeRelogin {
+                VStack(alignment: .leading, spacing: 7) {
+                    if let days = target.codeLoginDays {
+                        Text("登录期限还剩约 \(days) 天，实际可能更早到期。").foregroundStyle(Palette.attentionText)
+                    }
+                    Text("请在浏览器里选择原来的账号和团队。这里只更新 Code 登录，不会更新 Claude 桌面的登录。")
+                    if target.native && service.loginError == nil {
+                        Text("若 Claude Code CLI 正在运行，请等任务结束并退出相关终端会话。无需退出 Claude 桌面。")
+                            .foregroundStyle(Palette.ink3)
+                    }
+                }
+                .font(.system(size: 12)).foregroundStyle(Palette.ink2)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 15)
             } else if account?.native == true {
                 Banner(text: "这会更新在用账号的默认登录。先结束任务并退出官方客户端，完成后再打开。").padding(.top, 15)
             } else {
@@ -173,7 +186,7 @@ struct LoginView: View {
                     .buttonStyle(.pill(.primary, height: 27)).keyboardShortcut(.defaultAction)
                     .disabled(service.accountBusy)
                 } else {
-                    Button(cloudAccountID == nil ? "开始官方登录" : "登录并更新云端") {
+                    Button(claudeRelogin != nil && service.loginError != nil ? "重试" : cloudAccountID == nil ? "开始官方登录" : "登录并更新云端") {
                         Task { await service.startLogin(provider: provider, label: adding ? "" : accountLabel, accountID: account?.id, cloudAccountID: cloudAccountID) }
                     }
                     .buttonStyle(.pill(.primary, height: 27)).keyboardShortcut(.defaultAction)

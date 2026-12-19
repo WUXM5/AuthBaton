@@ -15,9 +15,11 @@ struct ClaudeDesktopStatus: Decodable, Equatable, Sendable {
     let sessions: Int
     let pending: Int
     let restartNeeded: Bool
-    // Claude 桌面 runs and its Code tab cannot start a session until Claude is signed in to again (its log says
-    // session_stale_relogin); Chat works. False again once it is signed in to, restarted fine, or quit.
-    let codeRelogin: Bool
+    enum CodeLogin: String, Decodable, Sendable {
+        case normal, stale, available, blocked
+        var advisory: Bool { self == .stale || self == .available }
+    }
+    let codeLogin: CodeLogin
     var lastSync: LastSync? = nil
     let accounts: [Account]
     let snapshots: [Snapshot]

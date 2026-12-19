@@ -454,7 +454,9 @@ fn a_refused_login_makes_no_staging_directory() {
     let mut login = LoginManager::new();
     assert_eq!(
         manager.begin_login("claude", "", Some("a"), &mut login),
-        Err("重新登录当前账号前，请先结束任务并退出相关官方客户端")
+        Err(
+            "Claude Code CLI 仍在运行。请保存工作，等任务结束并退出相关终端会话后重试。无需退出 Claude 桌面。"
+        )
     );
     assert_eq!(
         manager.begin_login("codex", "", Some("a"), &mut login),

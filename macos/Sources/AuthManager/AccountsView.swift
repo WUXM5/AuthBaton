@@ -220,10 +220,11 @@ private struct HeroCard: View {
                 }
                 .padding(.horizontal, 19).padding(.top, 17).padding(.bottom, 15)
                 if let current {
-                    AccountStrips(account: current, directory: directory, open: open, desktop: true).padding(.horizontal, 19)
+                    AccountStrips(account: current, directory: directory, open: open, desktop: true, cardInset: 19)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
             .loopCard(radius: 19, raised: true)
         }
     }

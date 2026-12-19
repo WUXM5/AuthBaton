@@ -82,9 +82,7 @@ pub(crate) struct LogScan {
     pub found_at: u64,
     /// When that line was written (Unix seconds), from its timestamp.
     pub found_time: Option<f64>,
-    /// AuthManager: what the newest decisive line in this file says about the sign-in Claude's Code tab needs:
-    /// `Some(true)` sign in to Claude again, `Some(false)` fine; `None` when the file has no such line.
-    pub relogin: Option<bool>,
+    pub login: crate::login_notice::LoginLog,
 }
 
 #[derive(Default)]
