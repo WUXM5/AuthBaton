@@ -99,7 +99,7 @@ struct ExternalTag: View {
         }
         .font(.system(size: large ? 11 : 10, weight: .medium))
         .foregroundStyle(trouble ? Palette.attentionText : lit ? Palette.deep : Palette.ink2)
-        .lineLimit(1).fixedSize()
+        .lineLimit(1)
         .padding(.horizontal, large ? 7 : 6).frame(height: large ? 21 : 20)
         .background(trouble ? Palette.attentionFill : lit ? Palette.card : Palette.chip, in: shape)
         .overlay(shape.strokeBorder(trouble ? Palette.attentionDash.opacity(0.4) : lit ? Palette.brand : Palette.ring, lineWidth: 1))
@@ -145,6 +145,7 @@ struct ExternalModeButton: View {
         Button { showing = true } label: {
             if asTag {
                 ExternalTag(text: large ? "外部 · \(external.name)" : external.name, trouble: external.trouble, lit: showing, large: large, iconOnly: iconOnly)
+                    .fixedSize()
             } else {
                 ExternalModeChip(mode: external.level, open: showing)
             }

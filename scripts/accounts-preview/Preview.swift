@@ -3390,6 +3390,29 @@ extension NSWindow {
         main.orderFrontRegardless()
     }
 
+    section(85, "菜单栏三张卡片并排时，外部来源长名称不能把面板撑出边界") {
+        main.orderOut(nil)
+        defer { main.orderFrontRegardless() }
+        var data = Fixture.directory("antigravity")
+        // Two current accounts with long source names, and a still longer one in the switch list.
+        for id in ["synthetic-orbit", "synthetic-claude", "synthetic-nova"] {
+            Fixture.change(&data, id) { account in
+                let source = id == "synthetic-nova" ? String(repeating: "团队", count: 30) : "research-platform"
+                account["state"] = "external"
+                account["external"] = ["mode": "switch", "joined": true, "source_label": source]
+            }
+        }
+        state.directory = try! Fixture.decoder.decode(AccountDirectory.self, from: JSONSerialization.data(withJSONObject: data))
+        let panel = open(MenuBarPanel(openWindow: {}), size: NSSize(width: 306, height: 1000))
+        defer { panel.orderOut(nil) }
+        snap("menubar-long-source")
+        let lines = Driver.read(panel)
+        check.expect(lines.contains { $0.text == "AuthBaton" && $0.rect.minX >= 10 }, "左边的标题完整显示")
+        let text = lines.map { Driver.normalize($0.text) }.joined(separator: " ")
+        check.expect(text.contains("5小时86%") && text.contains("7天30%"), "Claude 的两个额度窗口都可见")
+        check.expect(text.contains("gemini"), "右边的卡片显示 Gemini")
+    }
+
     section(47, "Claude 桌面要重新登录（12-01 Gemini 稿）：Claude Chat 卡底部一行写怎么做，ⓘ 点开说明，「打开 Claude」在右边；无感换号关着换说法；菜单栏 Chat 行第二行琥珀，点了去 Claude 页；登录好了都消失") {
         UserDefaults.standard.set(ClaudeUse.desktop.rawValue, forKey: ClaudeUse.key)
         defer { UserDefaults.standard.removeObject(forKey: ClaudeUse.key) }

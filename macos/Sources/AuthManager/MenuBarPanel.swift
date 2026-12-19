@@ -128,6 +128,8 @@ struct MenuBarPanel: View {
                              shown: count > 1 && shown == "antigravity", size: count > 2 ? 50 : 65)
                 }
             }
+            // The tallest compact card sets the row height. Width still comes from the panel.
+            .fixedSize(horizontal: false, vertical: count > 2)
         }
     }
 
@@ -169,31 +171,38 @@ struct MenuBarPanel: View {
                 .padding(.top, 7)
                 // An external source's account: its source under the name.
                 if let external = current?.external { ExternalTag(text: external.name, trouble: external.trouble).padding(.top, 3) }
-                Text(antigravity?.ringCaption(compact: compact) ?? caption(current, windows))
-                    .font(.system(size: 10)).foregroundStyle(Palette.ink3).monospacedDigit().lineLimit(1)
+                Text(antigravity?.ringCaption(compact: compact) ?? caption(current, windows, compact: compact))
+                    .font(.system(size: 10)).foregroundStyle(Palette.ink3).monospacedDigit()
+                    .lineLimit(compact ? 2 : 1).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 2)
                 if let credits = current?.usageCredits, current?.prominentCredits == nil {
                     Text(credits.summary).font(.system(size: 10)).monospacedDigit().foregroundStyle(Palette.ink2)
                         .lineLimit(1).minimumScaleFactor(0.8).padding(.top, 2)
                 }
             }
-            .padding(antigravity != nil && compact ? 8 : 10)
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, antigravity != nil && compact ? 8 : 10)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, maxHeight: compact ? .infinity : nil, alignment: .top)
             .loopCard(radius: 14)
             .overlay { if shown { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.brand.opacity(0.55), lineWidth: 1.2) } }
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .help("在 AuthBaton 里查看 \(GlyphTile.name(provider))")
+        .help([current?.displayName, current?.external?.name, "在 AuthBaton 里查看 \(GlyphTile.name(provider))"]
+            .compactMap { $0 }.joined(separator: "\n"))
     }
 
-    private func caption(_ account: ManagedAccount?, _ windows: [AccountQuota]) -> String {
+    private func caption(_ account: ManagedAccount?, _ windows: [AccountQuota], compact: Bool) -> String {
         guard let account else { return " " }
+        func refill(_ window: AccountQuota) -> String { compact ? window.refillBrief() : window.refill() }
         if let credits = account.prominentCredits {
-            if let index = windows.indexRefillingLast(below: 0) { return windows[index].refill() }
+            if let index = windows.indexRefillingLast(below: 0) { return refill(windows[index]) }
             return credits.subscriptionExhausted ? "套餐额度已用完" : " "
         }
-        if windows.count >= 2 { return windows.map { "\($0.shortLabel) \($0.remaining)%" }.joined(separator: " · ") }
-        return windows.first?.refill() ?? account.quotaCaption ?? " "
+        if windows.count >= 2 {
+            return windows.map { "\($0.shortLabel) \($0.remaining)%" }.joined(separator: compact ? "\n" : " · ")
+        }
+        return windows.first.map(refill) ?? account.quotaCaption ?? " "
     }
 
     // MARK: 要处理
@@ -616,7 +625,9 @@ struct SwitchRow: View {
                         if !antigravity { CloudBadge(account: account, size: 11) }
                     }
                     // An external source's account: its source under the name.
-                    if let external = account.external { ExternalTag(text: external.name, trouble: external.trouble) }
+                    if let external = account.external {
+                        ExternalTag(text: external.name, trouble: external.trouble).help(external.name)
+                    }
                 }
                 if next { PointerMark().fill(Palette.brand).frame(width: 6, height: 7.5).help(meaning) }
                 if account.needsAction { Circle().fill(Palette.attentionDot).frame(width: 5, height: 5) }
