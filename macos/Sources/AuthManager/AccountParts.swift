@@ -624,6 +624,8 @@ struct AccountStrips: View {
     // What the in-use Codex account says about the desktop. The accounts page has no other place for it; the
     // Codex page says it once in its own band, so its cards pass false.
     var desktop = false
+    // Regular messages are inset. A Code deadline fills the width of its host card.
+    var cardInset: CGFloat = 0
 
     private var locked: Bool { service.accountBusy || directory.busy || directory.recoveryNeeded }
 
@@ -660,6 +662,7 @@ struct AccountStrips: View {
                 }
             }
         }
+        .padding(.horizontal, cardInset)
     }
 
     @ViewBuilder private var health: some View {
@@ -679,9 +682,15 @@ struct AccountStrips: View {
                 Button(account.recoverTitle) { open(.recover(account.id)) }.buttonStyle(.pill(.primary, height: 22)).disabled(locked)
             }
         case .relogin:
-            IssueStrip(glyph: .alert, text: text) {
-                Button("重新登录") { open(.login(provider: account.provider, accountID: account.id)) }
-                    .buttonStyle(.pill(.primary, height: 22)).disabled(locked)
+            let login = Button("重新登录") { open(.login(provider: account.provider, accountID: account.id)) }
+                .disabled(locked)
+            if let days = account.codeLoginDays {
+                ClaudeLoginStrip(topic: .deadline(days)) { login.buttonStyle(.pill(.onAttention)) }
+                    .padding(.horizontal, -cardInset)
+            } else {
+                IssueStrip(glyph: .alert, text: text) {
+                    login.buttonStyle(.pill(.primary, height: 22))
+                }
             }
         default:
             if account.checkLabel != nil {

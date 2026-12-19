@@ -156,6 +156,7 @@ struct ClaudeSlotCard: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
         .loopCard(radius: 17, raised: true)
     }
 

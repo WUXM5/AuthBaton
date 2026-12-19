@@ -4,12 +4,12 @@
 //! 后台同步线程跟着引擎 config.json 的 `background`，一屏状态由刷新线程定期读出并缓存，
 //! 换号、添加账号、同步、恢复快照这类长操作各在一个工作线程里跑，界面经快照看进度。
 //! 界面拿到的账号只有不透明的 handle，从不拿到账号 ID；不含任何凭据。
-use claude_desktop::Ctx;
 use claude_desktop::api::{
     self, AccountView, Failure, FailureReason, HeadlineKind, LoginState, Overview, PassSummary,
     SwitchProgress, SwitchStage, SwitchTarget,
 };
 use claude_desktop::bypass::Carried;
+use claude_desktop::{CodeLogin, Ctx};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -539,8 +539,8 @@ impl Runtime {
         let failed = operation.as_ref().is_some_and(|o| o.ok == Some(false));
         let attention = if failed {
             Some("上次操作没成功")
-        } else if ov.desktop.code_relogin {
-            Some("Claude 桌面要重新登录")
+        } else if ov.desktop.code_login == CodeLogin::Blocked {
+            Some("Claude 桌面需重新登录")
         } else if restart_needed {
             Some("要重启一次 Claude")
         } else if !ov.symlinked_folders.is_empty() || broken {
@@ -616,7 +616,8 @@ impl Runtime {
         json!({
             "installed": ov.desktop.installed || ov.desktop.data_found,
             "running": ov.desktop.running,
-            "code_relogin": ov.desktop.code_relogin,
+            "code_login": ov.desktop.code_login,
+            "code_relogin": ov.desktop.code_login == CodeLogin::Blocked,
             "version": ov.desktop.version,
             "switch_supported": ov.desktop.can_switch,
             "background": ov.sync.background,
@@ -1047,28 +1048,58 @@ mod tests {
     }
 
     #[test]
+    fn desktop_advice_is_not_a_blocking_sign_in_or_an_account_action() {
+        let mut fixture = Fixture::with_claude("login-advice", true);
+        let file = fixture.root.join("logs/main.log");
+        let stale = "2026-12-01 10:00:00 [info] [oauth] restored the stored session_stale_relogin failures\n";
+        fs::write(&file, stale).unwrap();
+        let view = fixture.settle();
+        assert_eq!(view["code_login"], "stale");
+        assert_eq!(view["code_relogin"], false);
+        assert!(view["attention"].is_null());
+        fs::write(&file, format!("{stale}2026-12-01 10:00:01 [info] [CCD] Session local_a warmed successfully in 120ms\n")).unwrap();
+        fixture.runtime.next_refresh = Instant::now();
+        let view = fixture.settle();
+        assert_eq!(view["code_login"], "available");
+        assert_eq!(view["code_relogin"], false);
+        assert!(view["attention"].is_null());
+    }
+
+    #[test]
     fn claude_wanting_a_new_sign_in_is_told_while_it_runs() {
         use std::io::Write as _;
         let line = |text: &str| format!("2026-12-01 10:00:00 [info] {text}\n");
-        let stale = line("Cannot start session local_x: OAuthError (session_stale_relogin detail=GET /authorize reports this sign-in as too old)");
+        let stale = line(
+            "Cannot start session local_x: OAuthError (session_stale_relogin detail=GET /authorize reports this sign-in as too old)",
+        );
         let mut fixture = Fixture::with_claude("relogin", true);
         let log = fixture.root.join("logs/main.log");
         fs::write(&log, &stale).unwrap();
         let snapshot = fixture.settle();
         assert_eq!(snapshot["code_relogin"], true);
-        assert_eq!(snapshot["attention"], "Claude 桌面要重新登录");
+        assert_eq!(snapshot["attention"], "Claude 桌面需重新登录");
+        assert_eq!(snapshot["code_login"], "blocked");
         // Signed in again in Claude: the notice and the sidebar's dot go.
-        let dropped = line("[oauth] dropped the stored session_stale_relogin failures: the sessionKey changed or is gone");
-        fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(dropped.as_bytes()).unwrap();
+        let dropped = line(
+            "[oauth] dropped the stored session_stale_relogin failures: the sessionKey changed or is gone",
+        );
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .unwrap()
+            .write_all(dropped.as_bytes())
+            .unwrap();
         fixture.runtime.next_refresh = Instant::now();
         let snapshot = fixture.settle();
         assert_eq!(snapshot["code_relogin"], false);
+        assert_eq!(snapshot["code_login"], "normal");
         assert!(snapshot["attention"].is_null(), "{}", snapshot["attention"]);
         // Claude closed: nothing is said, whatever its log says.
         let mut closed = Fixture::new("relogin-closed");
         fs::write(closed.root.join("logs/main.log"), &stale).unwrap();
         let snapshot = closed.settle();
         assert_eq!(snapshot["code_relogin"], false);
+        assert_eq!(snapshot["code_login"], "normal");
         assert!(snapshot["attention"].is_null());
     }
 

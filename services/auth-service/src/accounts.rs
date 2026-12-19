@@ -961,7 +961,11 @@ impl Accounts {
                 return Err("账号类型不一致");
             }
             if account.native && (self.client_running)(provider) {
-                return Err("重新登录当前账号前，请先结束任务并退出相关官方客户端");
+                return Err(if provider == "claude" {
+                    "Claude Code CLI 仍在运行。请保存工作，等任务结束并退出相关终端会话后重试。无需退出 Claude 桌面。"
+                } else {
+                    "重新登录当前账号前，请先结束任务并退出相关官方客户端"
+                });
             }
         }
         let profile = random_id()?;

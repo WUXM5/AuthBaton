@@ -84,13 +84,36 @@ pub fn login_notice(provider: &str, metadata: Option<&Metadata>, time: u64) -> O
         _ => "当前不在重新登录提醒时段内".into(),
     };
     Some(
-        json!({"state":state,"expires_at":expiry,"message":message,"source":"本机登录记录；可能由官方客户端在登录时推算，不是订阅到期日"}),
+        json!({"state":state,"expires_at":expiry,"days":remaining.div_ceil(86400),"message":message,"source":"本机登录记录；可能由官方客户端在登录时推算，不是订阅到期日"}),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_display_and_menu_share_the_same_rounded_deadline() {
+        let metadata = Metadata {
+            owner: "synthetic".into(),
+            display: "example".into(),
+            plan: "team".into(),
+            expires_at: Some(30000),
+            refresh_expires_at: Some(400000),
+        };
+        for (left, days, state) in [
+            (259201, 4, "normal"),
+            (259200, 3, "soon"),
+            (172801, 3, "soon"),
+            (172800, 2, "soon"),
+            (1, 1, "soon"),
+            (0, 0, "expired"),
+        ] {
+            let v = login_notice("claude", Some(&metadata), 400000 - left).unwrap();
+            assert_eq!(v["state"], state);
+            assert_eq!(v["days"], days);
+        }
+    }
+
     #[test]
     fn login_warning_uses_refresh_deadline_not_access_expiry() {
         let mut metadata = Metadata {

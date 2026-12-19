@@ -21,6 +21,16 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.52.0", month: 12, day: 19, items: [
+            .init(title: "分开提醒两份登录",
+                  detail: "Claude Code 登录快到期时，在账号卡上显示剩余天数。桌面登录单独提醒，更新一边不会清掉另一边的提示。"),
+            .init(title: "区分桌面登录状态",
+                  detail: "桌面登录较久但 Code 仍可用时，可以查看如何更新。确认无法启动新会话时，才提示去 Claude 桌面重新登录。"),
+            .init(title: "接力队列更好读",
+                  detail: "Claude 周额度达到见底线时，队列直接显示回满时间。鼠标停留片刻才展开接力预览，移开后更快收起。"),
+            .init(title: "按额度窗口安排查询",
+                  detail: "接力会分别考虑各个额度窗口的消耗速度。菜单栏里的长来源名称也会收在面板内。"),
+        ]),
         ReleaseNote(version: "0.51.1", month: 12, day: 17, items: [
             .init(title: "减少后台重复检查",
                   detail: "Codex 桌面连接稳定时，AuthBaton 会减少查找桌面进程的次数。"),

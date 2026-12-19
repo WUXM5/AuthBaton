@@ -33,6 +33,26 @@ struct MenuBarPanel: View {
                 if let antigravity = directory.antigravity, !antigravity.accounts.isEmpty {
                     AgMenuSwitchList(status: antigravity, expanded: $expanded, openWindow: openWindow)
                 }
+                if let account = directory.current("claude"), let days = account.codeLoginDays,
+                   directory.primaryAction(for: account) == .relogin {
+                    AccountButton {
+                        AppNavigation.shared.show(.claude)
+                        AppNavigation.shared.codeLogin = .renew(account.id)
+                        openWindow()
+                    } label: {
+                        HStack(spacing: 9) {
+                            Icon(.clock, size: 14, color: Palette.attention)
+                            Text("Claude Code 登录即将到期 · 约 \(days) 天")
+                                .font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.attentionText)
+                            Spacer()
+                            Icon(.chevronRight, size: 10, color: Palette.attentionText)
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 7)
+                        .background(Palette.attentionWash, in: RoundedRectangle(cornerRadius: 9))
+                    }
+                    .disabled(service.accountBusy || directory.busy || directory.recoveryNeeded)
+                    .padding(.top, 8)
+                }
                 if let desktop = directory.claudeDesktop, desktop.installed { claudeDesktop(desktop) }
                 if let network = directory.network, network.available { networkRow(network) }
             } else if service.isConnected {
@@ -439,9 +459,10 @@ struct MenuBarPanel: View {
         let next = desktop.picks?.next.flatMap { handle in desktop.accounts.first { $0.handle == handle } }
         let confirming = expanded == "claude_desktop"
         // Claude 桌面 wanting a new sign-in comes before how the sessions are (12-01); the row opens the Claude page.
-        let relogin = desktop.codeRelogin && !desktop.busy
+        let relogin = desktop.codeLogin != .normal && !desktop.busy
+        let advisory = desktop.codeLogin.advisory
         let state: String = desktop.busy ? (desktop.operation?.kind == "add" ? "正在添加账号…" : "正在换号…")
-            : relogin ? "Claude 桌面要重新登录 ›"
+            : relogin ? (desktop.codeLogin == .available ? "桌面登录需要更新 · Code 仍可用 ›" : ClaudeLoginTopic.desktop(desktop.codeLogin).title + " ›")
             : desktop.restartNeeded ? "要重启一次 Claude" : desktop.pending > 0 ? "\(desktop.pending) 处待同步"
             : desktop.background ? "会话一致" : "后台同步关着"
         // Named as the window's desktop slot: with 无感换号 on, this is the desktop's chat / work only (Claude Chat).
@@ -459,9 +480,9 @@ struct MenuBarPanel: View {
                     AccountText(current.map { "在用 \($0.title)" } ?? "没认出在用的账号")
                         .font(.system(size: 12)).lineLimit(1)
                     HStack(spacing: 4) {
-                        if relogin { Circle().fill(Palette.attentionDot).frame(width: 5, height: 5) }
+                        if relogin { Circle().fill(advisory ? Palette.brand : Palette.attentionDot).frame(width: 5, height: 5) }
                         Text(state).font(.system(size: 10)).lineLimit(1)
-                            .foregroundStyle(desktop.restartNeeded || desktop.attention != nil ? Palette.attentionText : Palette.ink3)
+                            .foregroundStyle(relogin && advisory ? Palette.deep : desktop.restartNeeded || desktop.attention != nil ? Palette.attentionText : Palette.ink3)
                     }
                 }
                 Spacer(minLength: 3.5)
@@ -484,6 +505,7 @@ struct MenuBarPanel: View {
             .contentShape(Rectangle())
             .onAccountTap {
                 AppNavigation.shared.show(.claude)
+                if relogin { AppNavigation.shared.codeLogin = .desktop }
                 openWindow()
             }
             if let known = directory.flatMap({ $0.claudeChatOnly(ClaudeUse.resolve(claudeUse, $0)) }) { chatOnly(known) }
@@ -523,7 +545,7 @@ struct MenuBarPanel: View {
             }
             Button {
                 AppNavigation.shared.show(.claude)
-                AppNavigation.shared.codeLogin = target.loginEmail
+                AppNavigation.shared.codeLogin = .add(target.loginEmail)
                 openWindow()
             } label: {
                 Text("用 \(target.loginEmail) 登 Code").frame(maxWidth: .infinity)

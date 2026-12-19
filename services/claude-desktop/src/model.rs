@@ -270,6 +270,17 @@ impl Plan {
     }
 }
 
+/// Evidence for starting a desktop Code session, independent of the CLI login.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeLogin {
+    #[default]
+    Normal,
+    Stale,
+    Available,
+    Blocked,
+}
+
 /// What Claude Desktop is doing right now, as far as we can tell.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppState {
@@ -290,9 +301,7 @@ pub struct AppState {
     pub open_account: Option<String>,
     /// That account's organization, when Desktop's log names it.
     pub open_org: Option<String>,
-    /// AuthManager: Desktop runs and its Code tab cannot start a session until Claude is signed in to again
-    /// (the server finds its claude.ai sign-in too old); Chat works.
-    pub code_relogin: bool,
+    pub code_login: crate::model::CodeLogin,
 }
 
 impl AppState {

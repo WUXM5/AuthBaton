@@ -33,6 +33,13 @@ extension ManagedAccount {
         [identityLine, plan?.uppercased()].compactMap { $0 }.joined(separator: " · ")
     }
 
+    // Only the locally maintained Code login has this deadline. External accounts renew at their source.
+    var codeLoginDays: Int? {
+        guard provider == "claude", native, external == nil, !cloudRenewed,
+              loginNotice?.state == "soon", ["healthy", "saved", "delegated"].contains(ownState) else { return nil }
+        return loginNotice?.days
+    }
+
     var needsAction: Bool {
         if transferFailed != nil || cloudTrouble != nil { return true }
         // Its source signs it in and renews it: a hand is needed there when its login runs out or has (12-04),
