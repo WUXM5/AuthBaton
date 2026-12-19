@@ -3,6 +3,7 @@
 //! The usage database is AuthBaton's own file; it holds token counts and costs, no credentials.
 
 pub(crate) mod dao;
+mod long_context;
 mod schema;
 
 use crate::error::AppError;
@@ -64,7 +65,7 @@ impl RecoverPoisoned for Option<crate::services::usage_stats::LogCountCache> {
 /// Tables and built-in prices this build creates. Bump it whenever `schema.rs` changes, including
 /// a new `seed_model_pricing` from upstream: an older database then gets the new tables and the
 /// added prices on its next open, and opening a current one skips both (a query opens it each time).
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 #[derive(Clone)]
 pub struct Database {
@@ -85,23 +86,22 @@ impl Database {
         .map_err(|e| AppError::Database(format!("Configure SQLite connection: {e}")))
     }
 
-    fn wrap(conn: Connection) -> Result<Self, AppError> {
-        let current = conn
-            .query_row("PRAGMA user_version;", [], |row| row.get::<_, i32>(0))
-            .map_err(|e| AppError::Database(e.to_string()))?
-            == SCHEMA_VERSION;
-        let db = Self {
+    fn wrap(mut conn: Connection) -> Result<Self, AppError> {
+        if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))?
+            < SCHEMA_VERSION
+        {
+            // A dashboard query and the importer can both be the first opener.
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            Self::create_tables_on_conn(&tx)?;
+            Self::ensure_model_pricing_seeded_on_conn(&tx)?;
+            long_context::reprice(&tx)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
+        }
+        Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             log_count_cache: Arc::new(Mutex::new(None)),
-        };
-        if !current {
-            db.create_tables()?;
-            db.ensure_model_pricing_seeded()?;
-            let conn = lock_conn!(db.conn);
-            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
-                .map_err(|e| AppError::Database(e.to_string()))?;
-        }
-        Ok(db)
+        })
     }
 
     /// Opens (creating if needed) the usage database at `path`, owner-only.

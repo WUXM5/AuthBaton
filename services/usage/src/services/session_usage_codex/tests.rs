@@ -2455,6 +2455,49 @@ fn test_total_fallback_uses_session_baseline_across_model_switch() -> Result<(),
 }
 
 #[test]
+fn long_context_counts_cache_and_leaves_the_base_price_intact() -> Result<(), AppError> {
+    let db = Database::memory()?;
+    let conn = lock_conn!(db.conn);
+    let mut prices = HashMap::new();
+    // Reuse the same price cache, including a return to the short tier.
+    for (id, model, input, expected) in [
+        ("above", "gpt-6.3-astra", 272_001, "0.500016"),
+        ("at", "gpt-6.3-astra", 272_000, "0.260000"),
+        ("terra", "gpt-6.1-terra", 272_001, "0.062502"),
+    ] {
+        let delta = DeltaTokens {
+            input,
+            cached_input: 260_000,
+            cache_write_input: 10_000,
+            output: 1_000,
+        };
+        assert!(insert_codex_session_entry_on_conn(
+            &conn,
+            id,
+            &delta,
+            model,
+            None,
+            None,
+            None,
+            None,
+            &mut 0,
+            &mut prices,
+        )?);
+        let total: String = conn.query_row(
+            "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id=?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(
+            total.parse::<Decimal>().unwrap(),
+            expected.parse::<Decimal>().unwrap(),
+            "{id}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn test_thread_settings_model_switch_imports_correct_usage_and_cost() -> Result<(), AppError> {
     use std::io::Write;
 

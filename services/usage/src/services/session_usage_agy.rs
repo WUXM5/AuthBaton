@@ -267,6 +267,7 @@ fn costs(
     // 会话日志里的输入不含缓存（行也标成 fresh）。不能按 app_type 算：agy 的代理行是含缓存的
     // 口径（`sql_helpers::CACHE_INCLUSIVE_APP_TYPES`），按它算会把缓存从输入里再扣一遍。
     let cost = CostCalculator::calculate_with_cache_semantics(
+        "agy",
         &usage,
         pricing,
         rust_decimal::Decimal::ONE,

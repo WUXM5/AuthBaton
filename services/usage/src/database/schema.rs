@@ -3,7 +3,7 @@
 //! Only the usage tables, created in their current shape: the usage database is new, so none of
 //! cc-switch's migrations apply. `providers` keeps cc-switch's columns so its queries and tests
 //! run unchanged; AuthBaton fills it with one row per account (see `crate::authbaton`).
-//! `seed_model_pricing` is copied verbatim; `repair_current_model_pricing` is left out because
+//! `seed_model_pricing` adds the Astra 6.3 base rate; `repair_current_model_pricing` is left out because
 //! it only rewrites prices an older cc-switch database had stored.
 
 use super::{lock_conn, Database};
@@ -11,12 +11,6 @@ use crate::error::AppError;
 use rusqlite::Connection;
 
 impl Database {
-    /// 创建所有数据库表
-    pub(crate) fn create_tables(&self) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-        Self::create_tables_on_conn(&conn)
-    }
-
     /// 在指定连接上创建表（供迁移和测试使用）
     pub(crate) fn create_tables_on_conn(conn: &Connection) -> Result<(), AppError> {
         Self::in_savepoint(conn, "create_tables", || {
@@ -427,18 +421,18 @@ impl Database {
             ),
             // GPT-6 系列（Astra 2026-09-04 发布，1.05M 窗口；Sol / Luna 2026-09-22 发布）
             // 2026-09-23 核对官方价页 + 模型页 + models.dev：录入 Standard 短上下文价，
-            // cache read 0.1×、cache write 1.25× 输入价。>272K 长上下文档（输入与缓存 2×、输出 1.5×）、
-            // Batch/Flex、Fast mode、区域加价本表无法表达，与 gpt-5.5 同样忽略。
+            // 长上下文档按每次请求的输入量单独计算，价格表保留短上下文单价。
             // effort 档 low/medium/high/xhigh 由查价剥后缀回落到本行；max 不在剥离列表
             //（会与 *-max 真 id 撞名），不另加后缀行。
             ("gpt-6-astra", "GPT-6 Astra", "10", "50", "1", "12.5"),
             // GPT-6.2 Sol / Astra（2026-11-17 发布）：2026-11-17 核对官方模型页 + 价页 + models.dev，
             // 取 Standard ≤272K 短上下文价，cache write 取 30 分钟档（12 小时档为 2 倍）。
-            // 长上下文档、Batch/Fast/Ultrafast 与 astra-law 配置本表无法表达，同 GPT-6 一样忽略。
             // https://developers.openai.com/api/docs/models/gpt-6.2-sol
             // https://developers.openai.com/api/docs/models/gpt-6.2-astra
             ("gpt-6.2-sol", "GPT-6.2 Sol", "2", "10", "0.10", "2.50"),
             ("gpt-6.2-astra", "GPT-6.2 Astra", "8", "40", "0.40", "10"),
+            // https://developers.openai.com/api/docs/models/gpt-6.3-astra
+            ("gpt-6.3-astra", "GPT-6.3 Astra", "8", "40", "0.40", "10"),
             // GPT-6.1 Sol: Standard short-context pricing; cached input is 0.05× input.
             // https://developers.openai.com/api/docs/models/gpt-6.1-sol
             ("gpt-6.1-sol", "GPT-6.1 Sol", "2", "10", "0.10", "2.50"),

@@ -1089,6 +1089,28 @@ fn test_claude_desktop_folds_into_claude_for_display() -> Result<(), AppError> {
 }
 
 #[test]
+fn long_context_only_applies_to_listed_codex_models() {
+    for model in [
+        "gpt-6.3-astra",
+        "openai/GPT-6.1-TERRA-2026-10-26@HIGH",
+        "gpt-6.2-sol",
+    ] {
+        assert!(uses_long_context("codex", model, 272_001));
+        assert!(!uses_long_context("codex", model, 272_000));
+        assert!(!uses_long_context("claude", model, 300_000));
+        assert!(!uses_long_context("agy", model, 300_000));
+    }
+    for model in [
+        "gpt-6.3-astra-custom",
+        "gpt-5.4-mini",
+        "gpt-5.4-nano",
+        "other",
+    ] {
+        assert!(!uses_long_context("codex", model, 300_000));
+    }
+}
+
+#[test]
 fn test_backfill_missing_usage_costs_uses_new_gpt_5_5_pricing() -> Result<(), AppError> {
     let db = Database::memory()?;
 
@@ -1120,9 +1142,9 @@ fn test_backfill_missing_usage_costs_uses_new_gpt_5_5_pricing() -> Result<(), Ap
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
-    assert_eq!(input_cost, "5.000000");
-    assert_eq!(output_cost, "30.000000");
-    assert_eq!(total_cost, "35.000000");
+    assert_eq!(input_cost, "10.000000");
+    assert_eq!(output_cost, "45.000000");
+    assert_eq!(total_cost, "55.000000");
 
     Ok(())
 }
@@ -1141,19 +1163,19 @@ fn test_backfill_new_model_pricing_after_upgrade() -> Result<(), AppError> {
             "OpenAI/GPT-6-SOL@HIGH",
             "codex",
             3_000_000,
-            ["2.000000", "10.000000", "0.200000", "2.500000", "14.700000"],
+            ["4.000000", "15.000000", "0.400000", "5.000000", "24.400000"],
         ),
         (
             "OpenAI/GPT-6.1-SOL@HIGH",
             "codex",
             3_000_000,
-            ["2.000000", "10.000000", "0.100000", "2.500000", "14.600000"],
+            ["4.000000", "15.000000", "0.200000", "5.000000", "24.200000"],
         ),
         (
             "gpt-6-luna",
             "codex",
             3_000_000,
-            ["0.100000", "0.500000", "0.010000", "0.125000", "0.735000"],
+            ["0.200000", "0.750000", "0.020000", "0.250000", "1.220000"],
         ),
         (
             "gpt-5.6-cyber",
@@ -1173,11 +1195,11 @@ fn test_backfill_new_model_pricing_after_upgrade() -> Result<(), AppError> {
             "codex",
             3_000_000,
             [
-                "30.000000",
-                "180.000000",
+                "60.000000",
+                "270.000000",
                 "0.000000",
                 "0.000000",
-                "210.000000",
+                "330.000000",
             ],
         ),
         // 剥日期后缀后精确命中 gpt-4o-mini，不会落到更短的 gpt-4o
@@ -1303,8 +1325,8 @@ fn test_backfill_distinguishes_legacy_and_total_cache_semantics() -> Result<(), 
     assert_eq!(
         rows,
         vec![
-            ("legacy-cache-semantics".to_string(), "1.000000".to_string()),
-            ("total-cache-semantics".to_string(), "1.000000".to_string()),
+            ("legacy-cache-semantics".to_string(), "2.000000".to_string()),
+            ("total-cache-semantics".to_string(), "2.000000".to_string()),
         ]
     );
 
@@ -1460,8 +1482,8 @@ fn test_backfill_missing_usage_costs_uses_stored_multiplier() -> Result<(), AppE
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    assert_eq!(input_cost, "5.000000");
-    assert_eq!(total_cost, "7.500000");
+    assert_eq!(input_cost, "10.000000");
+    assert_eq!(total_cost, "15.000000");
 
     Ok(())
 }
@@ -1581,7 +1603,7 @@ fn test_backfill_missing_usage_costs_falls_back_to_request_model() -> Result<(),
         [],
         |row| row.get(0),
     )?;
-    assert_eq!(total_cost, "5.000000");
+    assert_eq!(total_cost, "10.000000");
 
     Ok(())
 }

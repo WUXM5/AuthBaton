@@ -4,7 +4,7 @@
 
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
-use crate::proxy::usage::calculator::ModelPricing;
+use crate::proxy::usage::calculator::{CostBreakdown, ModelPricing};
 use crate::services::sql_helpers::{
     fresh_input_sql, real_total_tokens_sql, INPUT_TOKEN_SEMANTICS_FRESH,
     INPUT_TOKEN_SEMANTICS_LEGACY, INPUT_TOKEN_SEMANTICS_TOTAL,
@@ -2458,7 +2458,8 @@ impl Database {
             return Ok(false);
         }
 
-        let pricing = match Self::get_log_model_pricing_cached(conn, pricing_cache, log)? {
+        let model = pricing_model_for_log(log);
+        let pricing = match Self::get_model_pricing_cached(conn, pricing_cache, model)? {
             Some(info) => info,
             None => return Ok(false),
         };
@@ -2492,11 +2493,22 @@ impl Database {
         let cache_creation_cost = rust_decimal::Decimal::from(log.cache_creation_tokens as u64)
             * pricing.cache_creation
             / million;
-        // 总成本 = 基础成本之和 × 倍率
-        let base_total = input_cost + output_cost + cache_read_cost + cache_creation_cost;
-        let total_cost = base_total * multiplier;
+        let cost = CostBreakdown::from_base(
+            input_cost,
+            output_cost,
+            cache_read_cost,
+            cache_creation_cost,
+            multiplier,
+            uses_long_context(
+                &log.app_type,
+                model,
+                billable_input_tokens
+                    + u64::from(log.cache_read_tokens)
+                    + u64::from(log.cache_creation_tokens),
+            ),
+        );
         // 单价全为 0（免费模型）时算出来仍是 0，写回去下次照样当缺价，只是白白 UPDATE。
-        if total_cost.is_zero() {
+        if cost.total_cost.is_zero() {
             return Ok(false);
         }
 
@@ -2510,11 +2522,11 @@ impl Database {
                 value.to_string()
             }
         }
-        log.input_cost_usd = cost_string(input_cost);
-        log.output_cost_usd = cost_string(output_cost);
-        log.cache_read_cost_usd = cost_string(cache_read_cost);
-        log.cache_creation_cost_usd = cost_string(cache_creation_cost);
-        log.total_cost_usd = cost_string(total_cost);
+        log.input_cost_usd = cost_string(cost.input_cost);
+        log.output_cost_usd = cost_string(cost.output_cost);
+        log.cache_read_cost_usd = cost_string(cost.cache_read_cost);
+        log.cache_creation_cost_usd = cost_string(cost.cache_creation_cost);
+        log.total_cost_usd = cost_string(cost.total_cost);
 
         conn.execute(
             "UPDATE proxy_request_logs
@@ -2566,47 +2578,22 @@ impl Database {
         cache.insert(model.to_string(), pricing.clone());
         Ok(Some(pricing))
     }
+}
 
-    fn get_log_model_pricing_cached(
-        conn: &Connection,
-        cache: &mut HashMap<String, PricingInfo>,
-        log: &RequestLogDetail,
-    ) -> Result<Option<PricingInfo>, AppError> {
-        // 写入时的计价基准已落库（v11+）：回填只按它重算，找不到就保持 0 成本
-        // 等补价。不能换用 model/request_model 猜——路由接管 + request 计价模式下
-        // 三者可能各不相同（model=上游回显、request_model=客户端别名、
-        // pricing_model=实际出站模型），换基准会按错误价格永久固化。
-        // 占位符（"" = 未计价错误行 / "unknown"）视同缺失，走历史行逻辑。
-        if let Some(pricing_model) = log
-            .pricing_model
-            .as_deref()
-            .filter(|pm| !is_placeholder_pricing_model(pm))
-        {
-            return Self::get_model_pricing_cached(conn, cache, pricing_model);
-        }
-
-        if let Some(pricing) = Self::get_model_pricing_cached(conn, cache, &log.model)? {
-            return Ok(Some(pricing));
-        }
-
-        // 仅当 model 列是占位符（解析失败留下的 ""/"unknown" 等）时才回退到
-        // request_model 定价。model 是真实模型名但缺定价时必须保持 0 成本等待
-        // 补价：路由接管下 request_model 是客户端别名（如 claude-sonnet-4-6），
-        // 按别名回填会把真实上游模型的 tokens 按错误价格永久固化（行一旦有成本
-        // 就不再进入回填范围）。
-        if !is_placeholder_pricing_model(&log.model) {
-            return Ok(None);
-        }
-
-        let Some(request_model) = log.request_model.as_deref() else {
-            return Ok(None);
-        };
-        if request_model == log.model {
-            return Ok(None);
-        }
-
-        Self::get_model_pricing_cached(conn, cache, request_model)
+// The model used to look up the base price must also determine the context tier.
+// Only a placeholder model may fall back to the client's requested name.
+fn pricing_model_for_log(log: &RequestLogDetail) -> &str {
+    if let Some(model) = log
+        .pricing_model
+        .as_deref()
+        .filter(|m| !is_placeholder_pricing_model(m))
+    {
+        return model;
     }
+    if is_placeholder_pricing_model(&log.model) {
+        return log.request_model.as_deref().unwrap_or(&log.model);
+    }
+    &log.model
 }
 
 pub(crate) fn find_model_pricing(conn: &Connection, model_id: &str) -> Option<ModelPricing> {
@@ -2955,6 +2942,44 @@ fn model_pricing_candidates(model_id: &str) -> Vec<PricingCandidate> {
     }
 
     candidates
+}
+
+// Based on cc-switch 4.0.57 codex_pricing.rs (MIT). Use only models with a Long
+// column in https://developers.openai.com/api/docs/pricing, including older GPTs.
+pub(crate) const LONG_CONTEXT_THRESHOLD: u64 = 272_000;
+
+pub(crate) fn uses_long_context(app: &str, model: &str, input: u64) -> bool {
+    if app != "codex" || input <= LONG_CONTEXT_THRESHOLD {
+        return false;
+    }
+    model_pricing_candidates(model).iter().any(|candidate| {
+        matches!(
+            candidate.model_id.as_str(),
+            "gpt-6.3-astra"
+                | "gpt-6.2-astra"
+                | "gpt-6.2-sol"
+                | "gpt-6.1-sol"
+                | "gpt-6.1-terra"
+                | "gpt-6-astra"
+                | "gpt-6-sol"
+                | "gpt-6-luna"
+                | "gpt-6.3-astra-healthcare"
+                | "gpt-6.2-astra-healthcare"
+                | "gpt-6.2-sol-healthcare"
+                | "gpt-6.1-sol-healthcare"
+                | "gpt-6.1-terra-healthcare"
+                | "gpt-6-astra-healthcare"
+                | "gpt-6-luna-healthcare"
+                | "gpt-5.6"
+                | "gpt-5.6-sol"
+                | "gpt-5.6-terra"
+                | "gpt-5.6-luna"
+                | "gpt-5.5"
+                | "gpt-5.5-pro"
+                | "gpt-5.4"
+                | "gpt-5.4-pro"
+        )
+    })
 }
 
 fn clean_model_id_for_pricing(model_id: &str) -> String {

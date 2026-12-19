@@ -519,10 +519,10 @@ mod tests {
             [],
             |row| row.get(0),
         )?;
-        // gpt-5.5 input $5/M × 1M tokens，回填后再汇总
+        // A single 1M-input gpt-5.5 request uses the long rate before rollup.
         assert!(
-            (total_cost - 5.0).abs() < 1e-6,
-            "expected backfilled cost 5.0, got {total_cost}"
+            (total_cost - 10.0).abs() < 1e-6,
+            "expected backfilled cost 10.0, got {total_cost}"
         );
         Ok(())
     }

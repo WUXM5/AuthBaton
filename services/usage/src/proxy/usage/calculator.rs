@@ -3,6 +3,7 @@
 //! 使用高精度 Decimal 类型避免浮点数精度问题
 
 use super::parser::TokenUsage;
+use crate::services::usage_stats::uses_long_context;
 use rust_decimal::Decimal;
 use std::str::FromStr;
 
@@ -14,6 +15,35 @@ pub struct CostBreakdown {
     pub cache_read_cost: Decimal,
     pub cache_creation_cost: Decimal,
     pub total_cost: Decimal,
+}
+
+impl CostBreakdown {
+    /// Apply the tier to the entire request. Keep the stored components independent of
+    /// the service multiplier, including when upgrading historical short-rate estimates.
+    pub(crate) fn from_base(
+        mut input_cost: Decimal,
+        mut output_cost: Decimal,
+        mut cache_read_cost: Decimal,
+        mut cache_creation_cost: Decimal,
+        multiplier: Decimal,
+        long_context: bool,
+    ) -> Self {
+        if long_context {
+            input_cost *= Decimal::TWO;
+            output_cost *= Decimal::new(15, 1);
+            cache_read_cost *= Decimal::TWO;
+            cache_creation_cost *= Decimal::TWO;
+        }
+        let total_cost =
+            (input_cost + output_cost + cache_read_cost + cache_creation_cost) * multiplier;
+        Self {
+            input_cost,
+            output_cost,
+            cache_read_cost,
+            cache_creation_cost,
+            total_cost,
+        }
+    }
 }
 
 /// 模型定价信息
@@ -42,6 +72,7 @@ impl CostCalculator {
         let input_includes_cache_read =
             crate::services::sql_helpers::is_cache_inclusive_app(app_type);
         Self::calculate_with_cache_semantics(
+            app_type,
             usage,
             pricing,
             cost_multiplier,
@@ -50,6 +81,7 @@ impl CostCalculator {
     }
 
     pub(crate) fn calculate_with_cache_semantics(
+        app_type: &str,
         usage: &TokenUsage,
         pricing: &ModelPricing,
         cost_multiplier: Decimal,
@@ -86,17 +118,19 @@ impl CostCalculator {
                 * pricing.cache_creation_cost_per_million
                 / million;
 
-        // 总成本 = 各项基础成本之和 × 倍率
-        let base_total = input_cost + output_cost + cache_read_cost + cache_creation_cost;
-        let total_cost = base_total * cost_multiplier;
-
-        CostBreakdown {
+        // Codex includes cache reads and writes in input_tokens, before the deduction above.
+        CostBreakdown::from_base(
             input_cost,
             output_cost,
             cache_read_cost,
             cache_creation_cost,
-            total_cost,
-        }
+            cost_multiplier,
+            uses_long_context(
+                app_type,
+                usage.model.as_deref().unwrap_or_default(),
+                usage.input_tokens.into(),
+            ),
+        )
     }
 
     pub fn try_calculate_for_app(
