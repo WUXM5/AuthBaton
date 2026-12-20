@@ -268,6 +268,10 @@ struct ResetChances {
     var help: String { expiries.isEmpty ? text : expiries.joined(separator: "\n") }
 }
 
+enum RefillStyle {
+    case compact, current, detail
+}
+
 extension AccountQuota {
     var title: String {
         if let scope { return "\(scope) · \(label)" }
@@ -281,27 +285,33 @@ extension AccountQuota {
 
     var verb: String { expires == true ? "到期" : "回满" }
 
-    // When the window is back (11-26, Gemini 稿): "14:47 回满", "明天 16:00 回满", "52 分钟后回满". Detail pages add
-    // how long that is, or the clock beside minutes to go.
-    func refill(exact: Bool = false, now: Date = DisplayClock.now) -> String {
-        guard let date = resetDate else { return "官方没给回满时间" }
-        guard let due = When.due(date, now: now) else { return "\(verb)时间已过，等下次查询" }
-        guard exact else { return due.text(verb) }
-        return due.text(verb) + " · " + (due.minutes ? due.soonClock : "还剩 " + When.span(to: date, now: now))
+    // One reading supplies both parts. The clock stays put when the countdown starts or space gets tight.
+    func refillParts(_ style: RefillStyle, now: Date = DisplayClock.now) -> (main: String, note: String?) {
+        guard let date = resetDate else { return ("官方没给回满时间", nil) }
+        guard let due = When.due(date, now: now) else { return ("\(verb)时间已过，等下次查询", nil) }
+        let main = due.clockText(verb)
+        if style == .compact { return (main, nil) }
+        if let minutes = due.soonMinutes { return (main, "\(minutes) 分钟后") }
+        return (main, style == .detail ? "还剩 " + When.span(to: date, now: now) : nil)
     }
 
-    // Where even that is too wide (11-26, Gemini 稿): 回满 goes, 到期 stays. "下周二 17:00", "52 分钟后".
+    func refill(now: Date = DisplayClock.now) -> String {
+        refillParts(.compact, now: now).main
+    }
+
+    // Brief labels keep the day and clock, omitting only the default verb 回满.
     func refillBrief(now: Date = DisplayClock.now) -> String {
         guard verb == "回满", let date = resetDate, let due = When.due(date, now: now) else { return refill(now: now) }
-        return due.minutes ? "\(due.time) 分钟后" : [due.day, due.time].compactMap { $0 }.joined(separator: " ")
+        return due.clock
     }
 
-    // The tooltip says what the text leaves out: how long to go and the full day beside a clock time, the clock
-    // beside minutes to go.
+    // Keep both readings available even when only the clock fits.
     func refillHelp(now: Date = DisplayClock.now) -> String {
         guard let date = resetDate, let due = When.due(date, now: now) else { return "" }
         let name = shortLabel.trimmingCharacters(in: .whitespaces) + "额度"
-        if due.minutes { return "\(name) · \(due.soonClock) \(verb) · 还剩 \(due.time) 分钟" }
+        if let minutes = due.soonMinutes {
+            return "\(name) · \(due.day ?? "今天") \(due.time) \(verb) · 还剩 \(minutes) 分钟"
+        }
         return "\(name) · \(When.span(to: date, now: now))后\(verb) · \(When.dayClock(due.at))"
     }
 }

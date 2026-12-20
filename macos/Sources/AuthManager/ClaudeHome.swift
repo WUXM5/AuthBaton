@@ -974,7 +974,7 @@ struct ClaudeEntryCard: View {
     let open: (ClaudeSheet) -> Void
     let switchTo: (SwitchScope?) -> Void
     // Inside a slot the slot draws the card.
-    var chrome = true
+    var inSlot = false
     // Where the rules take Code next.
     var next = false
     // Opened in place from a queue row: folds back into the row.
@@ -1019,8 +1019,8 @@ struct ClaudeEntryCard: View {
             }
             VStack(alignment: .leading, spacing: 0) {
                 if let cli = entry.cli {
-                    QuotaFigures(account: cli, notch: directory.notch(for: cli), size: 36, inlineCaption: true,
-                                 refillWhenLow: true, extras: cli.extraWindows, packExtras: codeHeader) {
+                    QuotaFigures(account: cli, notch: directory.notch(for: cli), size: 36, providerCard: true,
+                                 refillStyle: inSlot ? .current : .compact, extras: cli.extraWindows, packExtras: codeHeader) {
                         ChancesTicket(account: cli)
                         if let warmup = cli.warmup, warmup.enabled {
                             // Auto names today's start; on purpose not warming, or a fixed hour, it stays 预热 (12-01).
@@ -1046,7 +1046,8 @@ struct ClaudeEntryCard: View {
                     }
                     .padding(.top, 14)
                 } else if let desk = entry.desk {
-                    DeskOnlyQuota(desk: desk, login: { open(.account(.login(provider: "claude", accountID: nil))) }, turnOn: { open(.tokenQuota) })
+                    DeskOnlyQuota(desk: desk, refillStyle: inSlot ? .current : .compact,
+                                  login: { open(.account(.login(provider: "claude", accountID: nil))) }, turnOn: { open(.tokenQuota) })
                         .padding(.top, 14)
                     if use.desk && !desk.participates {
                         Text("不参与「下一个」").font(.system(size: 11)).foregroundStyle(Palette.ink3).padding(.top, 9)
@@ -1062,9 +1063,9 @@ struct ClaudeEntryCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(CardChrome(on: chrome, raised: entry.inUse, muted: entry.cli?.mutedWeek == true))
+        .modifier(CardChrome(on: !inSlot, raised: entry.inUse, muted: entry.cli?.mutedWeek == true))
         .overlay {
-            if chrome, entry.cli?.transferFailed != nil {
+            if !inSlot, entry.cli?.transferFailed != nil {
                 RoundedRectangle(cornerRadius: 17, style: .continuous).strokeBorder(Palette.attention, lineWidth: 1.5)
             }
         }
@@ -1228,6 +1229,7 @@ struct DeskNumber: View {
 struct DeskOnlyQuota: View {
     @EnvironmentObject private var service: ServiceController
     let desk: ClaudeDesktopStatus.Account
+    var refillStyle: RefillStyle = .detail
     let login: () -> Void
     let turnOn: () -> Void
 
@@ -1256,7 +1258,7 @@ struct DeskOnlyQuota: View {
                             .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                         }
                         QuotaBar(remaining: window.remaining).padding(.top, 10)
-                        Text(window.refill()).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1).padding(.top, 7)
+                        RefillText(window: window, style: refillStyle).padding(.top, 7)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

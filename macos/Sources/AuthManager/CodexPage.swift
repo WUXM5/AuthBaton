@@ -328,9 +328,9 @@ struct CodexCard: View {
                     if let collapse { FoldButton(open: true, label: account.displayName, action: collapse) }
                     AccountMenu(account: account, directory: directory, open: open)
                 }
-                // An Antigravity account's numbers are Gemini's; like a Claude card, a week at its line shows when it is back.
-                QuotaFigures(account: account, notch: directory.notch(for: account), size: 36, inlineCaption: true,
-                             refillWhenLow: account.provider == "antigravity") {
+                // Expanded queue cards keep just the clock, as do their compact rows.
+                QuotaFigures(account: account, notch: directory.notch(for: account), size: 36, providerCard: true,
+                             refillStyle: account.native ? .current : .compact) {
                     if account.provider == "antigravity" {
                         AgCardChips(account: account, directory: directory, open: open)
                     } else {

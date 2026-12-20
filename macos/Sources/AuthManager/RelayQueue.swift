@@ -500,7 +500,7 @@ struct RelayOrderNotes: View {
         if let first = urgent.first {
             let week = first.primaryWindows.first(where: \.isWeek)
             let resets = queue.accounts.first { $0.id == first.id }?.weekResetsAt
-                .flatMap { When.due(Date(timeIntervalSince1970: $0)) }.map { " \($0.text("重置"))，" } ?? ""
+                .flatMap { When.due(Date(timeIntervalSince1970: $0)) }.map { " \($0.clockText("重置"))，" } ?? ""
             let who = urgent.count > 1 ? "\(first.displayName) 等 \(urgent.count) 个账号的周额度"
                 : "\(first.displayName) 周额度" + (week.map { "还剩 \($0.remaining)%，" } ?? "") + resets
             text = who + "富余时间紧张。" + resume
@@ -1116,6 +1116,7 @@ private struct RelayNextStrip: View {
         if let week = account.weekSpent {
             Text(week.refill()).font(.system(size: 12)).foregroundStyle(Palette.Low.time)
                 .frame(height: 48)
+                .help(week.refillHelp())
         } else {
             let windows = Array(account.primaryWindows.prefix(2))
             let notch = directory.notch(for: account)
@@ -1142,8 +1143,7 @@ private struct RelayNextStrip: View {
         switch back.waiting {
         case "stay":
             if let at = back.at, let due = When.due(Date(timeIntervalSince1970: at), now: now) {
-                return due.minutes ? ("\(due.time) 分钟", "\(due.time) 分钟后再判断是否换回")
-                    : ([due.day, due.time].compactMap { $0 }.joined(separator: " "), due.text("再判断是否换回"))
+                return (due.soonMinutes.map { "\($0) 分钟" } ?? due.clock, due.text("再判断是否换回"))
             }
         case "codex_tasks": return ("等任务", "Codex 任务结束后再判断是否换回")
         case "codex_blocked": return ("暂缓", "Codex 桌面暂时无法换号")
@@ -1246,7 +1246,7 @@ struct RelayReasonBubble: View {
             if place.cooling, let at = place.refillAt, let due = When.due(Date(timeIntervalSince1970: at)) {
                 HStack(spacing: 6) {
                     Circle().fill(Palette.Low.mark).frame(width: 5, height: 5)
-                    Text("5 小时额度 \(due.text("回满"))").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.Low.text)
+                    Text("5 小时额度 \(due.clockText("回满"))").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.Low.text)
                 }
             }
         }
@@ -1349,7 +1349,7 @@ private struct RelayEmptyStrip: View {
     private func refill(_ account: ManagedAccount, _ window: AccountQuota, _ due: RefillDue, compact: Bool) -> some View {
         HStack(spacing: compact ? 5 : 12) {
             Text("最早\(window.verb)").fontWeight(.medium).fixedSize()
-            Text(due.label + (due.unit == nil ? "" : "后"))
+            Text(due.label)
                 .font(.system(size: compact ? 13 : 20, weight: .semibold, design: .rounded))
                 .monospacedDigit().foregroundStyle(Palette.RelayAlert.title).fixedSize()
             AccountText(account.displayName).lineLimit(1).truncationMode(.middle)

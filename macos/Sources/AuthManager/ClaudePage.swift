@@ -144,7 +144,7 @@ private struct ClaudeMain: View {
                     Spacer(minLength: 7)
                     AccountMenu(account: account, directory: directory, open: open, filled: true)
                 }
-                QuotaFigures(account: account, notch: directory.notch(for: account), size: 44, exact: true) {
+                QuotaFigures(account: account, notch: directory.notch(for: account), size: 44, refillStyle: .detail) {
                     Spacer(minLength: 0)
                     if let lag { AccountText(lag).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1) }
                     AccountActions(account: account, directory: directory, open: open, showSwitch: false)

@@ -99,17 +99,41 @@ struct AccountPicker<Items: View, Label: View>: View {
 
 // MARK: 额度数字
 
+// Keep the clock in place. Lose the note before wrapping the line.
+struct RefillText: View {
+    let window: AccountQuota
+    let style: RefillStyle
+
+    var body: some View {
+        let now = DisplayClock.now
+        let parts = window.refillParts(style, now: now)
+        let main = Text(parts.main).font(.system(size: 12, weight: style == .current ? .medium : .regular))
+        ViewThatFits(in: .horizontal) {
+            if let note = parts.note {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    main
+                    Text("· \(note)").font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                }
+                // Leave some separation between adjacent countdowns on small two-column cards.
+                .frame(minWidth: style == .current ? 178 : nil, alignment: .leading)
+                .fixedSize()
+            }
+            main
+        }
+        .foregroundStyle(Palette.ink2).monospacedDigit().lineLimit(1)
+        .help(window.refillHelp(now: now))
+    }
+}
+
 // The account's main windows as big numbers. One window gets one figure; two sit side by side.
 struct QuotaFigures<Trailing: View>: View {
     let account: ManagedAccount
     var notch: Int? = nil
     var size: CGFloat = 49
-    // Codex cards put "7 天额度剩余" after the number instead of under it.
-    var inlineCaption = false
-    // Detail pages add how long it is to "明天 16:00 回满".
-    var exact = false
-    // Claude cards: the window the account waits on below its 见底线 shows when it is back instead of what is left.
-    var refillWhenLow = false
+    // Provider cards put the caption beside the number and promote the clock at the threshold.
+    // The overview and detail keep their stacked percentage and caption in both columns.
+    var providerCard = false
+    var refillStyle: RefillStyle = .current
     // Model or feature windows of their own, as thin bars under the last column.
     var extras: [AccountQuota] = []
     // In the full-width Code card, use the space opposite Fable for the ticket and warmup.
@@ -118,7 +142,7 @@ struct QuotaFigures<Trailing: View>: View {
 
     var body: some View {
         let windows = Array(account.primaryWindows.prefix(2))
-        let waiting = refillWhenLow ? notch.flatMap { windows.indexRefillingLast(below: $0) } : nil
+        let waiting = providerCard ? notch.flatMap { windows.indexRefillingLast(below: $0) } : nil
         VStack(alignment: .leading, spacing: 10) {
             if let credits = account.prominentCredits {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -131,7 +155,7 @@ struct QuotaFigures<Trailing: View>: View {
                 }
                 if let index = windows.indexRefillingLast(below: 0) {
                     let window = windows[index]
-                    trailingRow(text: "\(window.shortLabel)额度已用完 · \(window.refill(exact: exact))")
+                    trailingRow(text: "\(window.shortLabel)额度已用完 · \(window.refill())", window: window)
                 } else {
                     // A desktop event can be ahead of the window times from the latest full query.
                     trailingRow(text: credits.subscriptionExhausted ? "套餐额度已用完" : nil)
@@ -141,8 +165,8 @@ struct QuotaFigures<Trailing: View>: View {
                 Figure(value: nil, size: size)
                 Text(account.quotaCaption ?? "额度暂不可查").font(.system(size: 12)).foregroundStyle(Palette.ink3)
                 trailingRow(text: nil)
-            } else if refillWhenLow, let week = account.weekSpent {
-                // The week used up: the 5-hour window and Fable have nothing to give, so only when the week is back shows (11-22).
+            } else if providerCard, account.provider != "codex", let week = account.weekSpent {
+                // Claude and Gemini stop the other windows when the week is spent.
                 VStack(alignment: .leading, spacing: 0) {
                     if let due = RefillDue(week) {
                         DueFigure(due: due, size: size)
@@ -151,16 +175,18 @@ struct QuotaFigures<Trailing: View>: View {
                     }
                     QuotaBar(remaining: 0, below: notch).padding(.top, 10)
                 }
-                trailingRow(text: "7 天剩 0%" + (notch.map { " · 见底线 \($0)%" } ?? ""))
+                .help(week.refillHelp())
+                trailingRow(text: "7 天剩 0%" + (notch.map { " · 见底线 \($0)%" } ?? ""), window: week)
             } else if windows.count == 1 {
-                let due = waiting == 0 ? RefillDue(windows[0]) : nil
-                column(windows[0], due: due)
+                let window = windows[0]
+                let due = waiting == 0 ? RefillDue(window) : nil
+                column(window, due: due)
                 extraRows
-                trailingRow(text: due != nil ? leftText(windows[0]) : windows[0].refill(exact: exact))
+                trailingRow(text: due != nil ? "\(window.shortLabel) \(leftText(window))" : nil, window: window)
             } else {
                 // On a card (caption beside the number) the two windows sit 12 apart, so two 100% fit a 384 card.
                 let paired = packExtras && !extras.isEmpty && account.quotaCaption == nil
-                EqualColumns(spacing: inlineCaption ? 12 : 20) {
+                EqualColumns(spacing: providerCard ? 12 : 20) {
                     ForEach(Array(windows.enumerated()), id: \.offset) { index, window in
                         let due = index == waiting ? RefillDue(window) : nil
                         VStack(alignment: .leading, spacing: paired ? 7 : 10) {
@@ -169,19 +195,7 @@ struct QuotaFigures<Trailing: View>: View {
                                 Text(leftText(window)).font(.system(size: 12)).foregroundStyle(Palette.ink3).lineLimit(1)
                                     .help(window.refillHelp())
                             } else {
-                                Group {
-                                    if exact {
-                                        // How long to go goes first when the column is too narrow for both.
-                                        ViewThatFits(in: .horizontal) {
-                                            Text(window.refill(exact: true))
-                                            Text(window.refill())
-                                        }
-                                    } else {
-                                        Text(window.refill())
-                                    }
-                                }
-                                .font(.system(size: 12)).foregroundStyle(Palette.ink2).monospacedDigit()
-                                .help(window.refillHelp())
+                                refillLine(window)
                             }
                             if index == 0 && paired { HStack(spacing: 7) { trailing } }
                             if index == windows.count - 1 { extraRows }
@@ -201,6 +215,11 @@ struct QuotaFigures<Trailing: View>: View {
         }
     }
 
+    private func refillLine(_ window: AccountQuota) -> some View {
+        let low = window.remaining <= (notch ?? 0)
+        return RefillText(window: window, style: low && refillStyle == .current ? .compact : refillStyle)
+    }
+
     // "剩 2% · 见底线 4%" under the bar of the window shown as a refill time.
     private func leftText(_ window: AccountQuota) -> String {
         "剩 \(window.remaining)%" + (notch.map { " · 见底线 \($0)%" } ?? "")
@@ -216,7 +235,8 @@ struct QuotaFigures<Trailing: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             if let due {
                 DueFigure(due: due, size: size)
-            } else if inlineCaption {
+                    .help(window.refillHelp())
+            } else if providerCard {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Figure(value: window.remaining, size: size, below: notch)
                     // Two windows side by side at 100% leave no room: the caption shortens to the window's name, never wraps.
@@ -230,15 +250,17 @@ struct QuotaFigures<Trailing: View>: View {
                 Figure(value: window.remaining, size: size, below: notch)
                 Text(window.remainingCaption).font(.system(size: 11)).foregroundStyle(Palette.ink3).padding(.top, 2)
             }
-            QuotaBar(remaining: window.remaining, below: notch).padding(.top, inlineCaption ? 10 : 14)
+            QuotaBar(remaining: window.remaining, below: notch).padding(.top, providerCard ? 10 : 14)
         }
     }
 
-    private func trailingRow(text: String?) -> some View {
+    private func trailingRow(text: String?, window: AccountQuota? = nil) -> some View {
         HStack(spacing: 7) {
             if let text {
                 Text(text).font(.system(size: 12)).foregroundStyle(Palette.ink2).monospacedDigit()
-                    .help(account.primaryWindows.first?.refillHelp() ?? "")
+                    .help(window?.refillHelp() ?? "")
+            } else if let window {
+                refillLine(window)
             }
             if let caption = account.quotaCaption, !account.primaryWindows.isEmpty {
                 Text("· \(caption)").font(.system(size: 11)).foregroundStyle(Palette.ink3)
@@ -250,8 +272,8 @@ struct QuotaFigures<Trailing: View>: View {
 }
 
 extension QuotaFigures where Trailing == EmptyView {
-    init(account: ManagedAccount, notch: Int? = nil, size: CGFloat = 49, inlineCaption: Bool = false, exact: Bool = false) {
-        self.init(account: account, notch: notch, size: size, inlineCaption: inlineCaption, exact: exact) { EmptyView() }
+    init(account: ManagedAccount, notch: Int? = nil, size: CGFloat = 49, providerCard: Bool = false, refillStyle: RefillStyle = .current) {
+        self.init(account: account, notch: notch, size: size, providerCard: providerCard, refillStyle: refillStyle) { EmptyView() }
     }
 }
 
@@ -264,51 +286,44 @@ extension Array where Element == AccountQuota {
     }
 }
 
-// When a window is back, split for the big figure as the refill text says it (11-26, Gemini 稿): "明天" "13:00"
-// "回满", or "52" "分钟" "后回满"; nil when the time is unknown or already past.
+// Keep the clock large while letting the day and caption fit a narrow column.
 struct RefillDue {
-    let day: String?
-    let time: String
-    let unit: String?
+    private let due: When.Due
     let caption: String
 
     init?(_ window: AccountQuota, now: Date = DisplayClock.now) {
         guard let date = window.resetDate, let due = When.due(date, now: now) else { return nil }
-        day = due.day
-        time = due.time
-        unit = due.minutes ? "分钟" : nil
-        caption = (due.minutes ? "后" : "") + window.verb
+        self.due = due
+        caption = window.verb
     }
 
-    // Before the caption: "明天 13:00", "14:47", "52 分钟".
-    var label: String { [day, time, unit].compactMap { $0 }.joined(separator: " ") }
-    // "明天 13:00 回满", "52 分钟后回满".
-    var text: String { label + (unit == nil ? " " : "") + caption }
+    var day: String? { due.day }
+    var time: String { due.time }
+    var label: String { due.clock }
+    var text: String { due.clockText(caption) }
 }
 
-// The big figure of the window an account waits on: when it is back, not what is left.
-// The unit drops to the size of "%" and then the caption goes when the column is too narrow.
+// Reduce the day to the size of "%" before dropping the caption.
 struct DueFigure: View {
     let due: RefillDue
     var size: CGFloat = 36
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            line(unit: size, caption: true)
-            line(unit: size * 0.42, caption: true)
-            line(unit: size * 0.42, caption: false)
+            line(daySize: size, caption: true)
+            line(daySize: size * 0.42, caption: true)
+            line(daySize: size * 0.42, caption: false)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(due.text)
     }
 
-    private func line(unit: CGFloat, caption: Bool) -> some View {
+    private func line(daySize: CGFloat, caption: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
-            HStack(alignment: .firstTextBaseline, spacing: unit == size ? size * 0.2 : 2) {
-                if let day = due.day { Text(day).font(.system(size: unit, weight: .semibold, design: .rounded)) }
+            HStack(alignment: .firstTextBaseline, spacing: daySize == size ? size * 0.2 : 2) {
+                if let day = due.day { Text(day).font(.system(size: daySize, weight: .semibold, design: .rounded)) }
                 Text(due.time).font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit()
                     .kerning(-size * 0.02)
-                if let word = due.unit { Text(word).font(.system(size: unit, weight: .semibold, design: .rounded)) }
             }
             .foregroundStyle(Palette.Low.time)
             if caption {

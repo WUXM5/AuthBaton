@@ -546,7 +546,8 @@ enum Fixture {
         var accounts: [[String: Any]] = [
             account("ag-nova", "nova@example.com", current: variant != "agunknown",
                     // agfraction: a week with a fraction of a percent left, as 12-08's real account had (0.41%).
-                    groups: [gemini(five: 74, week: variant == "agfraction" ? 0.4 : 62, fiveIn: 3.1 * 3600), thirdParty(five: 38, week: 26)],
+                    groups: [gemini(five: variant == "refilllow" ? 2 : 74, week: variant == "agfraction" ? 0.4 : 62,
+                                    fiveIn: variant.hasPrefix("refill") ? 52 * 60 : 3.1 * 3600), thirdParty(five: 38, week: 26)],
                     cards: [card("weekly", "Weekly reset", 1, 26 * 60, buckets: ["gemini-weekly", "3p-weekly"]),
                             card("group", "Model group reset", 2, 4.4 * 86400, buckets: ["3p-weekly"])],
                     order: "reset_first",
@@ -675,6 +676,23 @@ enum Fixture {
             "network": network(now, "busy"),
         ]
         switch scenario {
+        case "refill", "refilllow":
+            // Anchor these readings to the test, even at the end of a long run. Exercise a single Codex window,
+            // two Claude windows and the Gemini projection, all due at the same time.
+            let start = Date().timeIntervalSince1970.rounded(.down)
+            inUse(&data, "inuse", now: start)
+            antigravity(&data, scenario, now: start)
+            for id in ["synthetic-orbit", "c-b3"] {
+                change(&data, id) { account in
+                    var usage = account["usage"] as! [String: Any]
+                    var windows = usage["windows"] as! [[String: Any]]
+                    windows[0]["used_percent"] = scenario == "refilllow" ? 98 : 32
+                    windows[0]["resets_at"] = start + 52 * 60
+                    windows[0]["resets_at_iso"] = nil
+                    usage["windows"] = windows
+                    account["usage"] = usage
+                }
+            }
         case "antigravity", "agagy", "agunknown", "agoff", "agempty", "aglogin", "agadded", "agfailed", "agfraction", "agcloud", "agexternal",
              "agswitching", "agswitched", "agrefreshing":
             antigravity(&data, scenario, now: now)
@@ -2714,6 +2732,9 @@ extension NSWindow {
         let call = check.lastCall("accounts.claude_desktop") ?? ""
         check.expect(call.contains("\"desktop_action\":\"token_quota\"") && call.contains("\"enabled\":true") && call.contains("\"confirm\":true"),
                      "确认后发送 token_quota enabled:true confirm:true")
+        // The third account in the drawer falls below the fold at the default height.
+        main.setContentSize(NSSize(width: 1020, height: 1000))
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
         Fixture.load("deskquota", into: state)
         select(.claude)
         check.visible("还没在Claude桌面用过Code模式", "lab 没有 Claude Code 登录时写明原因")
@@ -3043,7 +3064,8 @@ extension NSWindow {
         print("  → 周额度用完")
         Fixture.load("inuselow", into: state)
         select(.claude)
-        check.expect(!Driver.visible("59分钟后回满", wait: 0.3), "桌面在用号周额度用完：不再写 5 小时额度")
+        let hiddenFive = state.directory!.accounts.first { $0.id == "c-a" }!.primaryWindows.first { !$0.isWeek }!
+        check.expect(!Driver.visible(hiddenFive.refill(), wait: 0.3), "桌面在用号周额度用完：不再写 5 小时额度")
         check.expect(Driver.count("第3位") >= 2 && Driver.visible("beta-2"), "Code 到了见底线：提示条换成第 3 位 beta-2（第 1 位周额度用完，被跳过）")
         print("  → 队列里没有能接力的号")
         Fixture.load("inusenone", into: state)
@@ -3166,7 +3188,7 @@ extension NSWindow {
                          "\(name)：「放弃」发送 \(action)")
         }
     }
-    section(40, "回满时间（11-26 Gemini 稿）：不到 1 小时写分钟倒计时，1 小时起写钟点；今天不写日期，明天、本周周X、下周X、更远写日期；都向上取整") {
+    section(40, "回满时间始终写钟点，在用卡最后一小时补分钟，队列和见底大字只写钟点") {
         let now = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 10, minute: 20))!  // a Wednesday
         func window(_ seconds: Double, label: String = "7 天窗口", expires: Bool = false, from: Date) -> AccountQuota {
             AccountQuota(label: label, usedPercent: 20, resetsAt: from.timeIntervalSince1970 + seconds, resetsAtIso: nil, scope: nil, kind: nil, expires: expires)
@@ -3175,8 +3197,8 @@ extension NSWindow {
             window(seconds, expires: expires, from: from ?? now).refill(now: from ?? now)
         }
         let cases: [(Double, String, String)] = [
-            (52 * 60, "52 分钟后回满", "不到 1 小时写分钟倒计时"),
-            (30, "1 分钟后回满", "最少写 1 分钟"),
+            (52 * 60, "11:12 回满", "不到 1 小时保留钟点"),
+            (30, "10:21 回满", "不足 1 分钟向上进位"),
             (59 * 60 + 30, "11:20 回满", "差 59 分 30 秒：进位到 60 分钟就写钟点"),
             (4 * 3600 + 26 * 60 + 10, "14:47 回满", "今天的只写钟点，秒向上进到分"),
             (23 * 3600 + 30 * 60, "明天 09:50 回满", "跨午夜写明天"),
@@ -3198,16 +3220,69 @@ extension NSWindow {
         let sunday = now.addingTimeInterval(4 * 86400 + 11 * 3600 + 40 * 60)
         check.expect(text(3 * 3600, from: sunday) == "明天 01:00 回满", "周日晚上回满在周一：写明天（\(text(3 * 3600, from: sunday))）")
         let week = window(86400 + 5 * 3600 + 40 * 60, from: now)
-        check.expect(week.refill(exact: true, now: now) == "明天 16:00 回满 · 还剩 1 天 5 小时 40 分", "详情页补上还剩多久（\(week.refill(exact: true, now: now))）")
+        check.expect(week.refillParts(.detail, now: now) == ("明天 16:00 回满", "还剩 1 天 5 小时 40 分"), "详情页补上还剩多久")
+        check.expect(week.refillParts(.current, now: now) == ("明天 16:00 回满", nil), "在用卡一小时以上只写钟点")
         check.expect(week.refillHelp(now: now) == "7 天额度 · 1 天 5 小时 40 分后回满 · 11月26日 周四 16:00", "悬停补上还剩多久和完整日期（\(week.refillHelp(now: now))）")
         let soon = window(52 * 60, label: "5 小时窗口", from: now)
-        check.expect(soon.refill(exact: true, now: now) == "52 分钟后回满 · 今天 11:12", "详情页分钟倒计时补上钟点（\(soon.refill(exact: true, now: now))）")
+        check.expect(soon.refillParts(.current, now: now) == ("11:12 回满", "52 分钟后")
+                     && soon.refillParts(.detail, now: now) == ("11:12 回满", "52 分钟后"), "在用卡和详情页钟点在前，分钟在后")
+        check.expect(soon.refillParts(.compact, now: now) == ("11:12 回满", nil), "队列不加倒计时")
+        check.expect(window(30, from: now).refillParts(.current, now: now) == ("10:21 回满", "1 分钟后"), "倒计时至少 1 分钟")
+        let boundary = window(3600, from: now)
+        check.expect(boundary.refillParts(.current, now: now) == ("11:20 回满", nil)
+                     && boundary.refillParts(.current, now: now.addingTimeInterval(59)) == ("11:20 回满", nil)
+                     && boundary.refillParts(.current, now: now.addingTimeInterval(60)) == ("11:20 回满", "59 分钟后"),
+                     "倒计时向上取整到 60 分钟时还不写，跨过边界钟点不变")
+        let late = sunday.addingTimeInterval(108 * 60)
+        let midnight = window(24 * 60, from: late)
+        check.expect(midnight.refillParts(.current, now: late) == ("明天 00:12 回满", "24 分钟后")
+                     && midnight.refillBrief(now: late) == "明天 00:12"
+                     && midnight.refillParts(.current, now: late.addingTimeInterval(12 * 60)) == ("00:12 回满", "12 分钟后"),
+                     "周日跨午夜写明天，过午夜自动去掉日期")
+        check.expect(window(12 * 60 - 1, from: late).refillParts(.current, now: late) == ("明天 00:00 回满", "12 分钟后"),
+                     "23:59:59 进位到明天")
+        check.expect(window(180, expires: true, from: now).refillParts(.current, now: now) == ("10:23 到期", "3 分钟后"),
+                     "到期类窗口也保留钟点")
+        let card = When.due(now.addingTimeInterval(180), now: now)
+        check.expect(card?.text("到期") == "3 分钟后到期" && card?.text("预热") == "3 分钟后预热", "重置卡到期与预热保留倒计时")
+        let unknown = AccountQuota(label: "7 天窗口", usedPercent: 0, resetsAt: nil, resetsAtIso: nil, scope: nil, kind: nil, expires: nil)
+        check.expect(unknown.refillParts(.current, now: now) == ("官方没给回满时间", nil)
+                     && boundary.refillParts(.current, now: now.addingTimeInterval(3600)) == ("回满时间已过，等下次查询", nil),
+                     "没有时间或时间已过时不推算倒计时")
         check.expect(soon.refillHelp(now: now) == "5 小时额度 · 今天 11:12 回满 · 还剩 52 分钟", "分钟倒计时的悬停补上钟点（\(soon.refillHelp(now: now))）")
-        check.expect(week.refillBrief(now: now) == "明天 16:00" && soon.refillBrief(now: now) == "52 分钟后"
+        check.expect(week.refillBrief(now: now) == "明天 16:00" && soon.refillBrief(now: now) == "11:12"
                      && window(4 * 86400 + 21 * 3600 + 40 * 60, expires: true, from: now).refillBrief(now: now) == "下周一 08:00 到期", "窄处省掉「回满」，「到期」不省")
         let due = RefillDue(week, now: now), dueSoon = RefillDue(soon, now: now)
         check.expect(due?.label == "明天 16:00" && due?.caption == "回满" && due?.text == "明天 16:00 回满", "见底大字：明天 16:00 + 回满")
-        check.expect(dueSoon?.label == "52 分钟" && dueSoon?.caption == "后回满" && dueSoon?.text == "52 分钟后回满", "见底大字不到 1 小时：52 分钟 + 后回满")
+        check.expect(dueSoon?.label == "11:12" && dueSoon?.caption == "回满" && dueSoon?.text == "11:12 回满"
+                     && RefillDue(midnight, now: late)?.text == "明天 00:12 回满", "见底大字不到 1 小时也只写钟点")
+    }
+    section(87, "三家在用卡的回满钟点和分钟提示") {
+        for scenario in ["refill", "refilllow"] {
+            Fixture.load(scenario, into: state)
+            let directory = state.directory!
+            let current = directory.current("codex")!.primaryWindows[0]
+            let clock = RefillDue(current)!.time
+            for page in [Page.codex, .claude, .antigravity] {
+                select(page)
+                snap("\(scenario)-\(page)")
+                let text = Driver.normalize(Driver.text().joined())
+                let hasMinutes = text.contains("52分钟后")
+                check.expect(text.contains(clock) && hasMinutes == (scenario == "refill"),
+                             "\(page) \(scenario) 保留 \(clock)，仅普通在用卡补 52 分钟后")
+                if page == .codex, scenario == "refilllow" {
+                    check.expect(text.contains("7天剩2%"), "单窗口见底仍写明额度周期")
+                }
+            }
+            if scenario == "refill" {
+                // A 354 pt card leaves 157 pt per column after padding and the inter-column gap.
+                let label = RefillText(window: current, style: .current).frame(width: 157, alignment: .leading)
+                let narrow = open(label, size: NSSize(width: 180, height: 92))
+                let text = Driver.normalize(Driver.read(narrow).map(\.text).joined())
+                check.expect(text.contains(clock) && !text.contains("分钟"), "窄栏先收起分钟，钟点显示完整")
+                narrow.orderOut(nil)
+            }
+        }
     }
     // External sources (11-27, Gemini 稿). A row's button sits level with its name, to its right; the nearest such hit is it.
     func pressRow(_ name: String, _ wanted: String, _ match: Driver.Match = .contains) -> Bool {

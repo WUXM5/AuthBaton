@@ -132,7 +132,7 @@ struct ClaudeSlotCard: View {
             if let entry {
                 // The relay's pointer is about Code: on a page without it, the desktop's account is nobody's next.
                 ClaudeEntryCard(entry: entry, use: use, directory: directory, open: present, switchTo: { switchTo(entry, $0) },
-                                chrome: false, next: ClaudeUse.sides(use, directory).code && entry.cli != nil
+                                inSlot: true, next: ClaudeUse.sides(use, directory).code && entry.cli != nil
                                     && directory.relayOn("claude") && directory.strategy?.nextClaude == entry.cli?.id,
                                 codeHeader: sides == [.code])
             } else if sides == [.code], let known = directory.claudeChatOnly(use) {
@@ -778,6 +778,7 @@ struct ClaudeMiniQuota: View {
                 }
                 MiniBar(remaining: 0)
             }
+            .help(week.refillHelp())
         } else {
             // Top-aligned: the windows have a third line, Fable has not, and the bars line up.
             HStack(alignment: .top, spacing: 10) {
