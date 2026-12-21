@@ -21,6 +21,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.53.0", month: 12, day: 21, items: [
+            .init(title: "为接力保留备用额度",
+                  detail: "Claude Code 自动排序时，如果剩余额度不多，周额度又来得及用完，接力会优先用周额度较多的账号，尽量留一个备用。"),
+            .init(title: "一眼看清几点回满",
+                  detail: "Codex、Claude 和 Antigravity 都会显示具体的回满时间。最后一小时，在用卡片有空间时还会显示剩余分钟数。"),
+            .init(title: "修正 Codex 长上下文花费估算",
+                  detail: "对适用的模型，单次请求的输入超过 272,000 个 token 时，按长上下文价格估算 API 花费。保留的请求明细也会重新计算。"),
+        ]),
         ReleaseNote(version: "0.52.0", month: 12, day: 19, items: [
             .init(title: "分开提醒两份登录",
                   detail: "Claude Code 登录快到期时，在账号卡上显示剩余天数。桌面登录单独提醒，更新一边不会清掉另一边的提示。"),
