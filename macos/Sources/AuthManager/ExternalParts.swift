@@ -356,8 +356,6 @@ struct ExternalGroups: View {
 
 struct ExternalGroup: View {
     static let openKey = "external.groupOpen"
-    @EnvironmentObject private var service: ServiceController
-    @AppStorage(ExternalGroup.openKey) private var opened = true
     let source: ExternalSource
     let provider: String
     let directory: AccountDirectory
@@ -371,14 +369,61 @@ struct ExternalGroup: View {
         let waiting = rows.filter { directory.rule(for: $0.id)?.participate != true && !$0.inUse(directory) }
         let merged = (source.merged ?? []).filter { $0.provider == provider }
         if !rows.isEmpty || !merged.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                header(waiting: waiting.count, queued: queued.count)
-                if opened { tray(waiting: waiting, queued: queued.count, merged: merged) }
+            ExternalGroupFrame(source: source, waiting: waiting.count, queued: queued.count) {
+                tray(waiting: waiting, queued: queued.count, merged: merged)
             }
         }
     }
 
-    private func header(waiting: Int, queued: Int) -> some View {
+    private func tray(waiting: [ManagedAccount], queued: Int, merged: [ExternalSource.Merged]) -> some View {
+        VStack(spacing: 0) {
+            if waiting.isEmpty && queued > 0 {
+                Text("\(queued) 个外部账号均已加入上方接力队列").font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                    .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            }
+            ForEach(Array(waiting.enumerated()), id: \.element.id) { index, account in
+                ExternalRow(account: account, directory: directory, source: source, switchTitle: switchTitle, switchTo: switchTo, open: open)
+                    .overlay(alignment: .top) { if index > 0 { Rectangle().fill(Palette.divider).frame(height: 1) } }
+            }
+            if !merged.isEmpty {
+                let emails = merged.compactMap(\.email)
+                HStack(spacing: 7) {
+                    Icon(.copy, size: 12, color: Palette.ink3)
+                    (Text("已合并 \(merged.count) 个本机已有账号：") + Text(emails.joined(separator: "、")).foregroundStyle(Palette.ink2).fontWeight(.medium)
+                     + Text("（只显示本机这份）"))
+                        .textSelection(.enabled)
+                        .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(2)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(Palette.ink.opacity(0.025))
+                .overlay(alignment: .top) { if !waiting.isEmpty || queued > 0 { Rectangle().fill(Palette.divider).frame(height: 1) } }
+            }
+        }
+    }
+}
+
+struct ExternalGroupFrame<Content: View>: View {
+    @AppStorage(ExternalGroup.openKey) private var opened = true
+    let source: ExternalSource
+    let waiting: Int
+    let queued: Int
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+        VStack(alignment: .leading, spacing: 6) {
+            header
+            if opened {
+                content
+                    .background(Palette.card.opacity(0.64), in: shape)
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(Palette.dashStrong.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+            }
+        }
+    }
+
+    private var header: some View {
         HStack(spacing: 7) {
             Button { withAnimation(.easeOut(duration: 0.18)) { opened.toggle() } } label: {
                 HStack(spacing: 7) {
@@ -428,37 +473,6 @@ struct ExternalGroup: View {
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 4).frame(height: 26)
-    }
-
-    private func tray(waiting: [ManagedAccount], queued: Int, merged: [ExternalSource.Merged]) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
-        return VStack(spacing: 0) {
-            if waiting.isEmpty && queued > 0 {
-                Text("\(queued) 个外部账号均已加入上方接力队列").font(.system(size: 11)).foregroundStyle(Palette.ink3)
-                    .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-            }
-            ForEach(Array(waiting.enumerated()), id: \.element.id) { index, account in
-                ExternalRow(account: account, directory: directory, source: source, switchTitle: switchTitle, switchTo: switchTo, open: open)
-                    .overlay(alignment: .top) { if index > 0 { Rectangle().fill(Palette.divider).frame(height: 1) } }
-            }
-            if !merged.isEmpty {
-                let emails = merged.compactMap(\.email)
-                HStack(spacing: 7) {
-                    Icon(.copy, size: 12, color: Palette.ink3)
-                    (Text("已合并 \(merged.count) 个本机已有账号：") + Text(emails.joined(separator: "、")).foregroundStyle(Palette.ink2).fontWeight(.medium)
-                     + Text("（只显示本机这份）"))
-                        .textSelection(.enabled)
-                        .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(2)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(Palette.ink.opacity(0.025))
-                .overlay(alignment: .top) { if !waiting.isEmpty || queued > 0 { Rectangle().fill(Palette.divider).frame(height: 1) } }
-            }
-        }
-        .background(Palette.card.opacity(0.64), in: shape)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(Palette.dashStrong.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
     }
 }
 

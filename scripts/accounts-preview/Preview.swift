@@ -1174,7 +1174,7 @@ enum Fixture {
                            "prepaid": 1250, "used": 800, "cap": 3000] as [String: Any]]
             }
             let remote: [String: Any] = ["paired": true, "enabled": true, "custody": false, "transfer": false, "rows": [],
-                                        "sources": 1, "external": [["id": "sample", "label": "Rowan", "source": "benchmark-harness",
+                                        "sources": 1, "external": [["id": "sample", "source_id": "sample-source", "label": "Rowan", "source": "benchmark-harness",
                                         "allowed": false, "granted": false, "joined": false, "remaining": 76, "checked": time - 150]]]
             var status: [String: Any] = [
                 "installed": true, "busy": false, "managed": false, "automatic": false, "smart": false, "edited": false,
@@ -1182,6 +1182,23 @@ enum Fixture {
                 "checked": time - 120, "hold": 0, "version": "1.0.106", "active": "Atlas", "login": "atlas@example.com",
                 "team": "Studio", "records": [], "remote": remote, "accounts": [row("Atlas", 68, 80), row("Birch", 82, 104), row("Ceres", 37, 26)]
             ]
+            if scenario == "groksolo" {
+                var local = remote
+                local["external"] = []
+                status["remote"] = local
+                status["smart"] = true
+                var solo = row("atlas@example.com", 99, 88)
+                solo["quota"] = ["remaining": 99, "checked": time - 120, "period": "周", "end": time + 88 * 3600, "prepaid": 0] as [String: Any]
+                status["accounts"] = [solo]
+                status["active"] = "atlas@example.com"
+                status.removeValue(forKey: "windows")
+            }
+            if ["grokon", "grokopen", "grokheld", "grokwide"].contains(scenario) {
+                status["automatic"] = true
+                status["smart"] = true
+                status["next"] = "Ceres"
+                if scenario == "grokheld" { status["hold"] = time + 3600 }
+            }
             if scenario == "grokfirst" { status.removeValue(forKey: "active"); status["accounts"] = [] }
             if scenario == "grokwait" { status["pending"] = ["target": "Birch", "at": time, "auto": false] as [String: Any] }
             data["grok"] = status
@@ -1756,7 +1773,7 @@ extension NSWindow {
         UserDefaults.standard.removeObject(forKey: "dismissedExpiryReminders")
         for key in [ClaudeUse.key, ClaudeUse.scopeKey, ClaudeUse.driftKey, CodexUse.key, CodexUse.hotKey, Onboarding.codexKey, Onboarding.claudeKey,
                     ClaudeRelayDeck.expandedKey, ClaudeDrawer.openKey, CodexRelayDeck.expandedKey, CodexDrawer.openKey, ExternalGroup.openKey,
-                    ChatOnlyPill.quietKey, "antigravity.deckExpanded", "antigravity.drawerOpen", AgOtherGroups.openKey] {
+                    ChatOnlyPill.quietKey, "antigravity.deckExpanded", "antigravity.drawerOpen", "grokbuild.deckExpanded", AgOtherGroups.openKey] {
             UserDefaults.standard.removeObject(forKey: key)
         }
         // 无感换号's one-time sheet would open over any Claude page with two accounts; sections that test it clear this.
@@ -3342,7 +3359,8 @@ extension NSWindow {
         check.expect(Driver.visible("只有setup-token") && Driver.visible("仅setup-token") && Driver.visible("去网页登录"), "只有 setup-token 的号写原因、给去网页登录")
         check.expect(Driver.visible("已合并1个本机已有账号") && Driver.visible("只显示本机这份"), "底栏写合并了的本机账号")
         state.calls.removeAll()
-        check.expect(pressRow("run-d@lab.example", "去网页登录"), "找到 run-d 的「去网页登录」")
+        // Vision can read the final d in run-d as a. This status is unique to that row.
+        check.expect(pressRow("仅setup-token", "去网页登录"), "找到 run-d 的「去网页登录」")
         check.expect(state.calls.contains { $0.hasPrefix("open https://lab-center.example.invalid/accounts") }, "「去网页登录」打开来源的账号页")
         state.calls.removeAll()
         check.expect(pressRow("run-c@lab.example", "加入接力"), "找到 run-c 的「加入接力」")
@@ -3842,6 +3860,62 @@ extension NSWindow {
             let rect = view.convert(view.bounds, to: nil)
             return anchors.contains { $0.window == view.window && abs(rect.midY - $0.rect.midY) < 14 && rect.minX > $0.rect.maxX - 2 && rect.minX - $0.rect.maxX < 40 }
         }
+    }
+    section(88, "Grok 与其他工具共用接力控件，排队、排序和确认只发给 Grok") {
+        Fixture.load("groksolo", into: state)
+        select(.grok)
+        check.expect(Driver.visible("1个参与") && Driver.views(NSSwitch.self).first?.state == .off,
+                     "关闭时与其他工具一样显示参与数量和关闭状态")
+        check.expect(!Driver.visible("样本不足", wait: 0.2) && !Driver.visible("按富余", wait: 0.2), "关闭时不重复显示排序和样本说明")
+        state.calls.removeAll()
+        Driver.press("排队")
+        check.visible("共用见底线", "规则胶囊说明所有 Grok 账号共用见底线")
+        Driver.press("5%")
+        let limit = check.lastCall("accounts.grok") ?? ""
+        check.expect(limit.contains("\"action\":\"limit\"") && limit.contains("\"number\":5") && state.calls.count == 1,
+                     "修改见底线只发送 Grok 设置")
+        state.calls.removeAll()
+        if let master = Driver.views(NSSwitch.self).first {
+            Driver.click(master)
+            check.expect(Driver.visible("开启自动接力") && state.calls.isEmpty, "确认排队前不发请求")
+            Driver.press("开启", .exact)
+            let call = check.lastCall("accounts.grok") ?? ""
+            check.expect(call.contains("\"action\":\"automatic\"") && call.contains("\"enabled\":true") && call.contains("\"confirm\":true"), "只启用 Grok 的到线排队")
+        } else { check.expect(false, "找到 Grok 接力开关") }
+        Fixture.load("grokon", into: state)
+        Driver.settle(0.6)
+        check.expect(Driver.visible("下一个接力账号") && state.directory?.grok?.target?.id == "Ceres", "下一个账号使用服务提供的候选")
+        state.calls.removeAll()
+        check.expect(pressOrderChip("按富余"), "点开共用排序按钮")
+        check.expect(Driver.normalize(Driver.text().joined()).contains("样本不足"), "排序说明在弹层中")
+        if let toggle = popoverSwitch() { Driver.click(toggle) } else { check.expect(false, "找到排序开关") }
+        let call = check.lastCall("accounts.grok") ?? ""
+        check.expect(call.contains("\"action\":\"smart\"") && call.contains("\"enabled\":false") &&
+                     check.lastCall("accounts.auto_order") == nil, "排序仅调用 Grok")
+        _ = pressOrderChip("按富余")
+        check.expect(popoverSwitch() == nil, "再点收起 Grok 排序菜单")
+        Fixture.load("grokheld", into: state)
+        Driver.settle()
+        check.visible("已暂停", "拖动后保留排序暂停标记")
+        state.calls.removeAll()
+        Driver.press("现在恢复")
+        let resume = check.lastCall("accounts.grok") ?? ""
+        check.expect(resume.contains("\"action\":\"smart\"") && resume.contains("\"enabled\":true"), "恢复只清除 Grok 排序暂停")
+        Driver.settle()
+        state.calls.removeAll()
+        if let master = Driver.views(NSSwitch.self).first {
+            Driver.click(master)
+            check.expect(Driver.visible("关闭自动接力") && state.calls.isEmpty, "停止排队前先确认")
+            Driver.press("关闭", .exact)
+            let stop = check.lastCall("accounts.grok") ?? ""
+            check.expect(stop.contains("\"action\":\"automatic\"") && stop.contains("\"enabled\":false") && stop.contains("\"confirm\":true"), "确认后只关闭 Grok")
+        } else { check.expect(false, "找到开启状态的接力开关") }
+        Fixture.load("grokwait", into: state)
+        Driver.settle()
+        check.expect(Driver.visible("取消换号") && Driver.visible("核对并换号"), "关闭自动接力也能处理手动换号")
+        state.calls.removeAll()
+        Driver.press("核对并换号")
+        check.expect(Driver.visible("整组已空闲") && state.calls.isEmpty, "用户核对空闲前不提交换号")
     }
     section(52, "自动排序队列（12-01 Gemini 稿）：队列按服务给的顺序排，变位的号带 ↑ / ↓，冷却中的第 1 位带 ↺；悬停气泡写服务给的原因，只在自动排序开着时有；队列标题「按富余时间」菜单里有开关和 Claude 的说明") {
         main.setContentSize(NSSize(width: 1020, height: 1300))
@@ -5406,10 +5480,16 @@ struct PreviewUsageBackend: UsageBackend {
             let out = URL(fileURLWithPath: args[2], isDirectory: true)
             try! FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
             let state = ServiceController.shared
-            for (scenario, page) in [("grok", Page.grok), ("grokfirst", .grok), ("grokwait", .grok), ("grokclients", .clients), ("grokhome", .accounts)] {
+            for (scenario, page) in [("grok", Page.grok), ("groksolo", .grok), ("grokon", .grok), ("grokopen", .grok),
+                                     ("grokheld", .grok), ("grokwide", .grok), ("grokfirst", .grok), ("grokwait", .grok),
+                                     ("grokclients", .clients), ("grokhome", .accounts)] {
+                RelayHighlight.shared.previewOpen = scenario == "grokopen"
+                UserDefaults.standard.set(scenario == "grokwide", forKey: "grokbuild.deckExpanded")
                 Fixture.load(scenario, into: state)
                 AppNavigation.shared.show(page)
-                _ = render(DashboardView(), size: NSSize(width: 1120, height: 800), appearance: scenario == "grokwait" ? "dark" : "light", to: out.appendingPathComponent(scenario + ".png"))
+                let size = NSSize(width: scenario == "grokheld" ? 948 : 1120, height: scenario == "grokwide" ? 960 : 800)
+                _ = render(DashboardView(), size: size, appearance: scenario == "grokwait" ? "dark" : "light",
+                           to: out.appendingPathComponent(scenario + ".png"))
             }
             _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: "light", to: out.appendingPathComponent("grokmenu.png"))
             exit(0)

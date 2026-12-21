@@ -155,7 +155,7 @@ impl Engine {
             for e in &source.directory {
                 let id = external::key(&source.id, e["account_ref"].as_str().unwrap_or_default());
                 let w = &e["quota"]["windows"][0];
-                external.push(json!({"id":id,"label":clean(&e["label"]).unwrap_or_else(||"Grok".into()),"source":source.label,
+                external.push(json!({"id":id,"label":clean(&e["label"]).unwrap_or_else(||"Grok".into()),"source":source.label,"source_id":source.id,
                     "granted":e["grok_use"]==true&&e["status"]=="ready"&&source.state=="connected"&&!source.unpaired,
                     "allowed":r.allowed.contains(&id),"joined":r.joined.contains(&id),"checked":e["quota"]["observed_at"],
                     "remaining":w["remaining_percent"],"reset":w["resets_at"]}));

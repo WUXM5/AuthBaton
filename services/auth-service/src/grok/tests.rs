@@ -150,12 +150,64 @@ fn no_auto_decision_for_stale_unpriced_or_shared_pools() {
     s.rows[0].update(quota(3.));
     s.rows[1].update(quota(50.));
     assert!(s.candidate(4000).is_none());
+    assert!(s.next_at_limit(4000).is_none());
     s.rows[1].quota.as_mut().unwrap().pool = Some("different".into());
-    assert!(s.candidate(4000).is_some());
+    s.rows[0].quota.as_mut().unwrap().remaining = 99.;
+    assert_eq!(s.next_at_limit(4000).unwrap().id, s.rows[1].id);
+    assert!(s.candidate(4000).is_none());
+    s.rows[0].quota.as_mut().unwrap().remaining = 3.;
+    assert_eq!(
+        s.candidate(4000).unwrap().id,
+        s.next_at_limit(4000).unwrap().id
+    );
     assert!(s.candidate(4301).is_none());
+    assert!(s.next_at_limit(4301).is_none());
+    s.rows[1].expires = Some(4119);
+    assert!(s.next_at_limit(4000).is_none());
+    s.rows[1].expires = None;
     s.rows[1].quota.as_mut().unwrap().included = false;
     assert!(s.candidate(4000).is_none());
+    assert!(s.next_at_limit(4000).is_none());
 }
+#[test]
+fn relay_preview_tracks_smart_order_and_manual_hold_without_queuing() {
+    let fixture = Fixture::new();
+    let mut e = fixture.engine();
+    let t = now();
+    for (id, remaining) in [("one", 99.), ("two", 30.), ("three", 70.)] {
+        let login = login(id, "studio");
+        e.remember(&login, login.identity().unwrap()).unwrap();
+        let row = e.state.rows.last_mut().unwrap();
+        row.update(Quota {
+            checked: t,
+            start: t - 7200,
+            end: t + 86_400,
+            pool: Some(id.into()),
+            ..quota(remaining)
+        });
+        if id != "one" {
+            row.samples = (0..4)
+                .map(|i| (t - i * 1200, remaining + i as f64))
+                .rev()
+                .collect();
+        }
+    }
+    let s = &mut e.state;
+    s.group_mut().active = Some(s.rows[0].id.clone());
+    s.group_mut().smart = true;
+    let preview = |e: &Engine| e.snapshot(false, None, None, &Default::default())["next"].clone();
+    assert!(preview(&e).is_null());
+    e.state.group_mut().automatic = true;
+    assert_eq!(preview(&e), e.state.rows[2].id);
+    e.state.group_mut().hold = t + 3600;
+    assert_eq!(preview(&e), e.state.rows[1].id);
+    e.state.group_mut().hold = 0;
+    e.state.rows[2].samples.clear();
+    assert_eq!(preview(&e), e.state.rows[1].id);
+    assert!(e.state.candidate(t).is_none());
+    assert!(e.state.group().pending.is_none());
+}
+
 #[test]
 fn pending_switch_cancel_is_durable_and_never_replayed() {
     let t = Fixture::new();
@@ -286,6 +338,10 @@ fn external_account_has_separate_view_use_and_queue_permissions() {
         confirm: Some(true),
         ..Default::default()
     };
+    assert_eq!(
+        e.snapshot(false, None, None, &links)["remote"]["external"][0]["source_id"],
+        "source"
+    );
     assert!(e.remote(&req("external-join"), &links).is_err());
     e.remote(&req("external-allow"), &links).unwrap();
     assert_eq!(

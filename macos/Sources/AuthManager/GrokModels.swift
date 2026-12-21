@@ -73,6 +73,7 @@ struct GrokStatus: Decodable, Equatable, Sendable {
     }
     struct External: Decodable, Equatable, Sendable, Identifiable {
         let id, label, source: String
+        let sourceId: String?
         let allowed, granted, joined: Bool
         let checked, remaining, reset: Double?
     }
@@ -95,15 +96,36 @@ struct GrokStatus: Decodable, Equatable, Sendable {
     let records: [Record]
     let remote: Remote
     let pending: Pending?
+    let next: String?
     var groupName: String { group == 0 ? "默认组" : "独立组" }
+    var needsStartupOffer: Bool { leader != true && current != nil && !managed }
     var current: Account? { accounts.first { $0.id == active } }
-    var next: Account? {
-        if let pending { return accounts.first { $0.id == pending.target } }
-        let candidates = accounts.filter { $0.id != active && $0.eligible && $0.participate && ($0.usable?.remaining ?? -1) > Double(limit) }
-        if smart && hold < Date().timeIntervalSince1970 && candidates.allSatisfy({ $0.slack != nil }) {
-            return candidates.min { ($0.slack ?? .infinity) < ($1.slack ?? .infinity) }
+    // The service knows which accounts actually have independent, included
+    // quota. A pending manual switch remains actionable with automation off.
+    var target: Account? {
+        guard let id = pending?.target ?? (automatic ? next : nil) else { return nil }
+        return accounts.first { $0.id == id }
+    }
+    var relayOrder: QueueStatus {
+        QueueStatus(on: smart, holdUntil: smart && hold > Date().timeIntervalSince1970 ? hold : nil, accounts: [])
+    }
+    func notch(_ account: Account) -> Int? { automatic && account.participate ? limit : nil }
+
+    // Read-only presentation for the shared quota cards and relay strip.
+    // Grok actions still go through accounts.grok and its group confirmation.
+    func managed(_ account: Account) -> ManagedAccount {
+        let usage = account.usable.map { q in
+            let window = AccountQuota(label: q.period + "额度", usedPercent: Double(100 - q.percent), resetsAt: q.end,
+                                      resetsAtIso: nil, scope: nil, kind: nil, expires: nil)
+            return QuotaStatus(state: "ready", message: "", windows: [window], checkedAt: q.checked,
+                               refreshing: false, resetCredits: nil, claudeResets: nil)
         }
-        return candidates.first
+        return ManagedAccount(
+            id: account.id, provider: "grokbuild", label: account.label, identity: account.team, plan: nil, expiresAt: account.expires,
+            refreshExpiresAt: nil, native: account.id == active, automatic: false,
+            state: account.error == nil ? "healthy" : "retry", message: account.error ?? "",
+            staged: nil, lastLocal: nil, lastOnline: nil, lastRefresh: nil, nextCheck: 0, usage: usage, reset: nil,
+            renewalMode: nil, loginNotice: nil, checkStatus: nil, checkOnline: nil, warmup: nil, cloud: nil)
     }
     var connection: String {
         if let windows { return "Leader 已连接 · \(windows) 个客户端" }

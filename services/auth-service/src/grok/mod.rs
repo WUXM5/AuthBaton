@@ -275,15 +275,23 @@ impl State {
         self.records.truncate(100);
     }
     fn candidate(&self, t: u64) -> Option<&Row> {
+        let current = self
+            .row(self.group().active.as_ref()?)
+            .ok()?
+            .quota
+            .as_ref()?;
+        if current.remaining > self.limit as f64 {
+            return None;
+        }
+        self.next_at_limit(t)
+    }
+    // The preview uses exactly the same eligibility and order as a real handoff.
+    // It can be shown before the current account reaches its threshold.
+    fn next_at_limit(&self, t: u64) -> Option<&Row> {
         let g = self.group();
         let a = self.row(g.active.as_ref()?).ok()?;
         let current = a.quota.as_ref()?;
-        if a.error.is_some()
-            || !current.fresh(t)
-            || current.remaining > self.limit as f64
-            || !current.included
-            || current.pool.is_none()
-        {
+        if a.error.is_some() || !current.fresh(t) || !current.included || current.pool.is_none() {
             return None;
         }
         let mut candidates: Vec<_> = self
@@ -862,7 +870,11 @@ impl Engine {
                 let g = self.state.group_mut();
                 g.smart = r.enabled == Some(true);
                 g.hold = 0;
-                Ok("样本不足时保留手动顺序")
+                Ok(if g.smart {
+                    "已启用按富余时间排序"
+                } else {
+                    "已使用固定顺序"
+                })
             }
             "limit" => {
                 self.state.limit = r
@@ -931,6 +943,11 @@ impl Engine {
         let s = &self.state;
         let g = s.group();
         let obs = &self.seen;
+        let next = if g.automatic && g.pending.is_none() {
+            s.next_at_limit(now()).map(|r| &r.id)
+        } else {
+            None
+        };
         let rows:Vec<_>=s.rows.iter().map(|r|json!({"id":r.id,"label":r.label,"team":r.team,"expires":r.expires,"quota":r.quota,"error":r.error,"participate":r.participate,
             "eligible":g.active.as_deref().and_then(|a|s.row(a).ok()).is_none_or(|a|r.owner.same_boundary(&a.owner)),
             "slack":r.slack(now(),s.limit)})).collect();
@@ -939,7 +956,7 @@ impl Engine {
             "version":obs.version,"dir":self.dir().display().to_string(),"group":s.selected,"leader":obs.configured,
             "edited":g.edit.is_some(),"windows":obs.leader.map(|v|v.1),"managed":obs.conflict,"login":obs.found,"team":obs.team,
             "checked":obs.observed,"active":g.active,"pending":g.pending,"accounts":rows,"limit":s.limit,"automatic":g.automatic,
-            "smart":g.smart,"hold":g.hold,"records":s.records,"busy":busy,"message":message.or(obs.problem.as_deref()),"user_code":code,
+            "next":next,"smart":g.smart,"hold":g.hold,"records":s.records,"busy":busy,"message":message.or(obs.problem.as_deref()),"user_code":code,
             "remote":self.remote_snapshot(links)})
     }
 }
@@ -1028,6 +1045,13 @@ impl Runtime {
         let code = self.code.clone();
         let links = self.links.clone();
         let background = r.action == "poll";
+        // Queue preferences already have a visible state. Keep their history
+        // without pinning a second status line above the active account.
+        let quiet = background
+            || matches!(
+                r.action.as_str(),
+                "smart" | "order" | "automatic" | "limit" | "participate"
+            );
         if !background {
             self.message = None;
         }
@@ -1065,17 +1089,17 @@ impl Runtime {
                     return (e, Err("Grok 状态保存失败，已暂停变更"), false);
                 }
             }
-            (e, result, background)
+            (e, result, quiet)
         }));
         Ok(())
     }
     pub fn tick(&mut self, cloud: &crate::cloud::Config, ext: &crate::external::Config) {
         if self.job.as_ref().is_some_and(JoinHandle::is_finished) {
             match self.job.take().unwrap().join() {
-                Ok((engine, result, bg)) => {
+                Ok((engine, result, quiet)) => {
                     self.engine = Some(engine);
                     self.next = now() + 15;
-                    if !bg || result.is_err() {
+                    if !quiet || result.is_err() {
                         self.message = Some(result.unwrap_or_else(|e| e).into());
                     }
                     if result == Err("Grok 状态保存失败，已暂停变更") {

@@ -65,7 +65,8 @@ struct RelayActivitySwitch: View {
     @State private var sweep = RelaySweep()
     @State private var expiry: TimeInterval?
 
-    private var watching: String? { enabled && visible && !reduceMotion ? provider : nil }
+    // Grok reports quota snapshots, not per-minute token activity.
+    private var watching: String? { enabled && visible && !reduceMotion && provider != "grokbuild" ? provider : nil }
 
     var body: some View {
         HStack(spacing: 6) {

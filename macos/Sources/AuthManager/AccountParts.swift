@@ -494,16 +494,13 @@ struct AccountMenuItems: View {
     .disabled(directory.strategy == nil)
 }
 
-struct AccountMenu: View {
-    @EnvironmentObject private var service: ServiceController
-    let account: ManagedAccount
-    let directory: AccountDirectory
-    let open: (AccountSheet) -> Void
+struct AccountActionsMenu<Items: View>: View {
     var filled = false
+    @ViewBuilder let items: Items
 
     var body: some View {
         Menu {
-            AccountMenuItems(service: service, account: account, directory: directory, open: open)
+            items
         } label: {
             MoreDots(color: filled ? Palette.ink2 : Palette.ink3)
                 .frame(width: 26, height: 26)
@@ -514,6 +511,20 @@ struct AccountMenu: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
+    }
+}
+
+struct AccountMenu: View {
+    @EnvironmentObject private var service: ServiceController
+    let account: ManagedAccount
+    let directory: AccountDirectory
+    let open: (AccountSheet) -> Void
+    var filled = false
+
+    var body: some View {
+        AccountActionsMenu(filled: filled) {
+            AccountMenuItems(service: service, account: account, directory: directory, open: open)
+        }
         .disabled(AccountMenuItems.locked(service, account, directory))
         .help(help)
         .accessibilityLabel("\(account.displayName) 的更多操作")

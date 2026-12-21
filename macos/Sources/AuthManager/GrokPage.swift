@@ -80,29 +80,12 @@ private struct GrokStartup: View {
     private func apply(_ req: GrokRequest) { dismiss(); Task { await service.grok(req) } }
 }
 
-private struct GrokMeter: View {
-    let reading: GrokStatus.Reading
-    var compact = false
-    var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 3 : 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text("\(reading.percent)").font(.system(size: compact ? 12 : 37, weight: .bold)).kerning(compact ? 0 : -1)
-                Text("%").font(.system(size: compact ? 11 : 16, weight: .semibold))
-                if compact { Spacer() }
-                Text(reading.period + (compact ? "额度" : "额度剩余")).font(.system(size: 11)).foregroundStyle(Palette.ink3)
-            }
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Palette.soft)
-                    Capsule().fill(Palette.brand).frame(width: proxy.size.width * reading.remaining / 100)
-                }
-            }.frame(height: compact ? 4 : 14)
-            HStack {
-                Text(reading.clock)
-                if !compact, let n = reading.due?.soonMinutes { Text("\(n) 分钟后").foregroundStyle(Palette.ink3) }
-            }.font(.system(size: compact ? 10.5 : 12)).foregroundStyle(Palette.ink2)
-        }.monospacedDigit()
-    }
+private struct GrokQueueEntry: Identifiable {
+    let account: GrokStatus.Account
+    let rank: Int
+    let native: Bool
+    var id: String { account.id }
+    var place: String { "第 \(rank) 位" }
 }
 
 struct GrokPage: View {
@@ -110,7 +93,10 @@ struct GrokPage: View {
     @State private var prompt: GrokPrompt?
     @State private var startup = false
     @State private var records = false
-    @State private var wide = false
+    @AppStorage("grokbuild.deckExpanded") private var wide = false
+    @State private var openRow: String?
+    @State private var drawer = false
+    @State private var editing: String?
     @State private var showFees = false
     @State private var adding = false
     @State private var leadAfterImport = false
@@ -123,7 +109,10 @@ struct GrokPage: View {
                     settings(s)
                     add(s)
                 } content: {
-                    messages(s)
+                    if s.busy || service.accountError != nil || s.message != nil || s.review != nil || s.group == 1
+                        || s.needsStartupOffer {
+                        messages(s)
+                    }
                     if s.group == 1 && s.remote.binding != nil {
                         Text(s.remote.leaseStatus ?? "等待独立组领取登录").foregroundStyle(Palette.ink2)
                     } else if s.accounts.isEmpty { discovery(s) }
@@ -134,7 +123,7 @@ struct GrokPage: View {
                         queue(s)
                     }
                     if s.remote.paired || s.remote.binding != nil { GrokCloudCard(status: s) }
-                    if s.remote.sources > 0 { external(s) }
+                    if !s.remote.external.isEmpty { external(s) }
                 }
                 .sheet(isPresented: $startup) { GrokStartup(status: s) }
                 .sheet(isPresented: $records) { history(s) }
@@ -186,7 +175,7 @@ struct GrokPage: View {
                 Text("GROK_HOME=\"$HOME/.grok-authbaton\" grok --leader --leader-socket \"$HOME/.grok-authbaton/leader.sock\"")
                     .font(.system(size: 11, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
-            if s.leader != true && s.current != nil && !s.managed {
+            if s.needsStartupOffer {
                 HStack {
                     Text("以后直接输入 grok 即可启用 Leader。")
                     Spacer()
@@ -217,8 +206,9 @@ struct GrokPage: View {
                        "只在临时目录启动官方 Grok CLI。授权后请核对用户和团队，确认后才保存在本机。当前窗口不受影响。\(device ? "请按官方页面提示输入设备码。" : "")",
                        "继续", .init(action: device ? "device" : "browser", account: account))
     }
+    private static let limits = [0, 1, 2, 3, 5, 10]
     private func settings(_ s: GrokStatus) -> some View {
-        Menu("换号与设置") {
+        Menu {
             Button("终端启动方式…") { startup = true }
             Button("检查连接") { run(.init(action: "inspect")) }
             Menu("窗口组") {
@@ -226,14 +216,15 @@ struct GrokPage: View {
                 Button("独立组") { run(.init(action: "group", number: 1)) }
             }
             Menu("额度见底线 · \(s.limit)%") {
-                ForEach([0, 1, 2, 3, 5, 10], id: \.self) { n in
+                ForEach(Self.limits, id: \.self) { n in
                     Button("\(n)%") { run(.init(action: "limit", number: n)) }
                 }
             }
             Button("个人云端与设备权限") { AppNavigation.shared.show(.cloud) }
             Button("客户端与服务") { AppNavigation.shared.show(.clients) }
             Button("执行记录") { records = true }
-        }.fixedSize().disabled(s.busy)
+        } label: { UseMenuLabel(title: "换号与设置") }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().disabled(s.busy)
     }
     private func discovery(_ s: GrokStatus) -> some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -274,22 +265,24 @@ struct GrokPage: View {
     }
     private func stage(_ s: GrokStatus, _ a: GrokStatus.Account) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("在用 · \(s.groupName)").font(.system(size: 13, weight: .semibold))
+            Text("在用").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink).padding(.horizontal, 3.5)
             VStack(spacing: 0) {
                 HStack(spacing: 9) {
-                    Icon(.terminal, size: 15, color: Palette.deep)
-                    Text("Grok CLI").fontWeight(.semibold).foregroundStyle(Palette.deep)
-                    Divider().frame(height: 20)
+                    AccountChannel(glyphs: [.terminal], title: "Grok CLI · " + s.groupName, highlighted: true)
+                    Rectangle().fill(Palette.brandLine).frame(width: 1, height: 23)
                     Seal(a.label, style: .inUse, size: 21)
-                    AccountText(name: a.label).fontWeight(.semibold)
+                    AccountText(name: a.label).font(.system(size: 13, weight: .semibold)).lineLimit(1).layoutPriority(1)
                     Text(a.team).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
                     Spacer()
                     Button { run(.init(action: "inspect")) } label: { Pill(s.connection, style: .brand) }.buttonStyle(.plain)
                     accountMenu(s, a)
-                }.padding(.horizontal, 15).frame(height: 45).background(Palette.wash.opacity(0.65))
-                HStack(spacing: 23) {
-                    if let q = a.usable { GrokMeter(reading: q).frame(maxWidth: .infinity) }
-                    else {
+                }.padding(.horizontal, 14).frame(height: 45).background(Palette.wash.opacity(0.55))
+                    .overlay(alignment: .bottom) { Rectangle().fill(Palette.divider).frame(height: 1) }
+                HStack(spacing: 12) {
+                    if a.usable != nil {
+                        QuotaFigures(account: s.managed(a), notch: s.notch(a), size: 36, providerCard: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("套餐额度暂不可读").fontWeight(.semibold)
                             Text(a.error ?? "等待重新查询").foregroundStyle(Palette.ink3)
@@ -297,8 +290,7 @@ struct GrokPage: View {
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if let q = a.usable, q.prepaid != nil || q.used != nil {
-                        Divider()
-                        VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 12) {
                             HStack {
                                 Text("额外消费").fontWeight(.medium)
                                 Spacer()
@@ -314,16 +306,21 @@ struct GrokPage: View {
                             }
                         }.frame(maxWidth: .infinity)
                     }
-                }.padding(.horizontal, 19).padding(.vertical, 14).fixedSize(horizontal: false, vertical: true)
-                Divider()
-                HStack {
-                    Pill("官方 CLI 续期", style: .brand)
-                    Pill("≤ \(s.limit)%")
+                }.padding(14).fixedSize(horizontal: false, vertical: true)
+                Rectangle().fill(Palette.divider).frame(height: 1)
+                HStack(spacing: 6) {
+                    if let rank = s.accounts.filter(\.participate).firstIndex(where: { $0.id == a.id }) {
+                        Pill("第 \(rank + 1) 位", small: true)
+                    }
+                    Pill("官方 CLI 续期", style: .brand, small: true)
                     Spacer()
                     if let q = a.quota { Text("最近核对 \(When.text(q.checked))").foregroundStyle(Palette.ink3) }
-                    Button("查询额度") { run(.init(action: "check", account: a.id)) }.buttonStyle(.plain).foregroundStyle(Palette.deep)
-                }.font(.system(size: 11.5)).frame(height: 42).padding(.horizontal, 15)
-            }.loopCard()
+                    Button("查询额度") { run(.init(action: "check", account: a.id)) }.buttonStyle(.pill(.secondary, height: 24))
+                }.font(.system(size: 11.5)).frame(height: 42).padding(.horizontal, 14)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+            .loopCard(radius: 17, raised: true)
+            .disabled(s.busy)
         }
     }
     private func amount(_ title: String, _ value: String) -> some View {
@@ -342,33 +339,30 @@ struct GrokPage: View {
         prompt = .init(title, "\(s.groupName) · \(s.connection)\n\(desc)\n同组窗口会共享登录，后续请求可能带上之前的会话内容。", queue ? "安排换号" : waiting ? "整组已空闲，确认换号" : "确认换号", .init(action: queue ? "queue" : "switch", account: a.id, expected: s.active))
     }
     @ViewBuilder private func relay(_ s: GrokStatus) -> some View {
-        if let a = s.next {
-            HStack(spacing: 10) {
-                Icon(s.pending != nil ? .clock : .relay, size: 16, color: Palette.deep)
-                if s.pending != nil {
+        if let a = s.target {
+            if s.pending != nil {
+                HStack(spacing: 10) {
+                    Icon(.clock, size: 16, color: Palette.deep)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("等待换到 \(a.label)").fontWeight(.semibold)
+                        AccountText("等待换到 \(a.label)").fontWeight(.semibold).lineLimit(1)
                         Text("请确认同组窗口都已空闲。").font(.system(size: 11)).foregroundStyle(Palette.ink3)
                     }
                     Spacer()
                     Button("取消换号") { run(.init(action: "cancel")) }.buttonStyle(.pill(.secondary, height: 24))
-                } else {
-                    Text("下一个接力账号").fontWeight(.semibold)
-                    Seal(a.label, style: .inUse, size: 16)
-                    AccountText(name: a.label).fontWeight(.medium)
-                    if let q = a.usable { Text("\(q.percent)%　\(q.clock)").monospacedDigit() }
-                    Spacer()
-                    Text(s.automatic ? "到线后提醒" : "手动换号").font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                    Button("核对并换号") { switchTo(a, s) }.buttonStyle(.pill(.secondary, height: 25))
+                }.foregroundStyle(Palette.deep).padding(.horizontal, 15).frame(minHeight: 62)
+                    .background(Palette.wash, in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.brandLine)).disabled(s.busy)
+            } else if let current = s.current, let rank = s.accounts.filter(\.participate).firstIndex(where: { $0.id == a.id }) {
+                RelayNextStrip(current: s.managed(current), account: s.managed(a), rank: rank + 1, rule: nil, back: nil,
+                               notch: s.notch(a), cards: nil, available: a.eligible && !s.busy, queueBelow: s.limit) {
+                    switchTo(a, s)
                 }
-                Button(s.pending != nil ? "核对并换号" : s.windows != nil ? "本轮结束后换上" : "下次启动使用") { switchTo(a, s) }
-                    .buttonStyle(.pill(.secondary, height: 25))
-            }.foregroundStyle(Palette.deep).padding(.horizontal, 15).frame(minHeight: 60)
-                .background(Palette.wash, in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.brandLine)).disabled(s.busy)
+            }
         }
     }
     private func accountMenu(_ s: GrokStatus, _ a: GrokStatus.Account) -> some View {
-        Menu {
+        AccountActionsMenu {
             Button("查询此账号额度") { run(.init(action: "check", account: a.id)) }
             Button(a.participate ? "不参与接力" : "加入接力") { run(.init(action: "participate", account: a.id, enabled: !a.participate)) }
             if s.active != a.id { Button("重新登录") { login(false, account: a.id) } }
@@ -380,116 +374,199 @@ struct GrokPage: View {
             Button("从本机移除…") {
                 prompt = .init("移除 \(a.label)？", "仅删除本机管理记录，不退出官方客户端，不删除会话或云端授权。", "移除", .init(action: "remove", account: a.id))
             }.disabled(s.active == a.id)
-        } label: { Icon(.info, size: 14, color: Palette.ink3) }
-            .menuStyle(.borderlessButton).fixedSize().disabled(s.busy)
+        }
+        .disabled(s.busy)
+        .accessibilityLabel("\(a.label) 的更多操作")
     }
-
 
     private func queue(_ s: GrokStatus) -> some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 9) {
-                Icon(.relay, size: 14, color: Palette.deep)
-                Text("自动接力队列").fontWeight(.semibold)
-                Text("\(s.accounts.filter(\.participate).count) 个参与").foregroundStyle(Palette.ink3)
-                Menu(s.smart ? "按富余时间" : "手动顺序") {
-                    Button("手动顺序") { run(.init(action: "smart", enabled: false)) }
-                    Button("按富余时间") { run(.init(action: "smart", enabled: true)) }
-                }.fixedSize()
-                Spacer()
-                Toggle("到线排队", isOn: Binding(get: { s.automatic }, set: { on in
-                    if on {
-                        prompt = .init("开启到线排队？", "只比较已验证的独立额度池。无法确认收费方式、账号归属或任务状态时不自动换号。", "开启", .init(action: "automatic", enabled: true))
-                    } else { run(.init(action: "automatic", enabled: false, confirm: true)) }
-                })).toggleStyle(.switch).controlSize(.mini)
-                Button("执行记录") { records = true }.buttonStyle(.pill(.secondary, height: 24))
-                PillSegments(segments: [.init(value: false, title: "紧凑"), .init(value: true, title: "展开")], selection: wide) { wide = $0 }
-            }.font(.system(size: 12)).padding(.bottom, 2)
-            if s.smart && s.accounts.contains(where: { $0.participate && $0.slack == nil }) {
-                Text("消耗样本不足时保留手动顺序。").font(.system(size: 11)).foregroundStyle(Palette.ink3)
-            }
-            ForEach([true, false], id: \.self) { participates in
-                let rows = s.accounts.filter { $0.participate == participates }
-                if !participates && !rows.isEmpty {
-                    Text("不参与接力").fontWeight(.semibold).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 7)
-                }
-                ForEach(Array(rows.enumerated()), id: \.element.id) { i, a in
-                    accountRow(s, a, i).draggable(a.id)
-                        .dropDestination(for: String.self) { items, _ in
-                            var ids = s.accounts.map(\.id)
-                            guard let source = items.first, let from = ids.firstIndex(of: source),
-                                  let to = ids.firstIndex(of: a.id), from != to else { return false }
-                            ids.insert(ids.remove(at: from), at: to)
-                            run(.init(action: "order", ids: ids))
-                            return true
-                        }
-                }
-            }
-        }.disabled(s.busy)
-    }
-
-    private func accountRow(_ s: GrokStatus, _ a: GrokStatus.Account, _ i: Int) -> some View {
-        let active = a.id == s.active
-        let next = a.id == s.next?.id
-        return HStack(spacing: 10) {
-            Image(systemName: "circle.grid.2x2.fill").font(.system(size: 10)).foregroundStyle(Palette.ink3)
-            if a.participate { Pill("第 \(i + 1) 位", style: next ? .brand : .neutral, small: true) }
-            Seal(a.label, style: .inUse, size: wide ? 24 : 16)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    AccountText(name: a.label).fontWeight(.semibold).lineLimit(1)
-                    if active { Pill("在用", style: .brand) }
-                    if s.pending?.target == a.id { Pill("等待换号", style: .brand) }
-                    Text(a.team).foregroundStyle(Palette.ink3).lineLimit(1)
-                }
-                if wide {
-                    Text(a.expires.map { "登录有效至 " + When.text($0) } ?? "由官方 CLI 维护登录").foregroundStyle(Palette.ink3)
-                }
-            }
-            Spacer(minLength: 4)
-            if active && !wide { Text("↑ 在上方").foregroundStyle(Palette.ink3) }
-            else {
-                if let q = a.usable { GrokMeter(reading: q, compact: !wide).frame(maxWidth: 250) }
-                else { Button(a.error ?? "查询额度") { run(.init(action: "check", account: a.id)) }.lineLimit(1).buttonStyle(.plain) }
-                if !active {
-                    if a.eligible {
-                        Button("换上") { switchTo(a, s) }.buttonStyle(.pill(.secondary, height: 23))
-                    } else { Pill("需独立组", style: .attention) }
-                }
-            }
-            accountMenu(s, a)
+        let rows = s.accounts.filter(\.participate).enumerated().map {
+            GrokQueueEntry(account: $1, rank: $0 + 1, native: $1.id == s.active)
         }
-        .font(.system(size: 12)).padding(.horizontal, 11).padding(.vertical, active && !wide ? 6 : 9)
-        .background(active ? Color.clear : Palette.card, in: RoundedRectangle(cornerRadius: 11))
-        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(next ? Palette.brand : Palette.edge,
-                 style: StrokeStyle(lineWidth: next ? 1.2 : 0.7, dash: active ? [4, 3] : [])))
-    }
-
-    private func external(_ s: GrokStatus) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("外部来源").fontWeight(.semibold)
-            if s.remote.external.isEmpty { Text("已连接的来源暂未提供 Grok 账号。").foregroundStyle(Palette.ink3) }
-            ForEach(s.remote.external) { a in
-                HStack {
-                    Icon(.link, size: 14)
-                    Text(a.label).fontWeight(.medium)
-                    Text(a.source).foregroundStyle(Palette.ink3)
-                    Pill(!a.granted ? "只看" : a.joined ? "已参与" : a.allowed ? "可在本机使用" : "只看")
-                    Spacer()
-                    if let n = a.remaining, let t = a.checked { Text("\(Int(n))% · \(When.text(t)) 读取") }
-                    if a.granted {
-                        Menu("权限") {
-                            if a.allowed {
-                                Button("在独立组使用…") { prompt = .init("使用 \(a.label)", "仅在独立目录启用登录助手，来源负责续期。", "确认", .init(action: "external-use", account: a.id)) }
-                                if !a.joined { Button("加入接力…") { prompt = .init("加入手动接力", "使用时才向来源领取短期登录。", "加入", .init(action: "external-join", account: a.id)) } }
-                                Button("改为只看…") { prompt = .init("改为只看", "停止新领取，既有授权在到期前可能仍有效。", "确认", .init(action: "external-allow", account: a.id, enabled: false)) }
-                            } else {
-                                Button("允许本机使用…") { prompt = .init("授权 \(a.label)", "使用范围仅限 Grok CLI，不会转存到个人云端。加入接力需另行确认。", "允许", .init(action: "external-allow", account: a.id, enabled: true)) }
-                            }
-                        }.fixedSize()
+        let spares = s.accounts.filter { !$0.participate }
+        let movable = !wide && rows.count > 1 && !service.accountBusy && !s.busy
+        let next = s.target?.id
+        let order = s.relayOrder
+        return VStack(alignment: .leading, spacing: 7) {
+            RelayQueueHeader(provider: "grokbuild", count: rows.count, expanded: rows.isEmpty ? nil : $wide,
+                             enabled: s.automatic, queue: order, locked: s.busy) { on in
+                prompt = on
+                    ? .init("开启自动接力？", "到见底线时，只在已确认的独立额度池之间排队。确认同组任务都已结束后才会换号。",
+                            "开启", .init(action: "automatic", enabled: true))
+                    : .init("关闭自动接力？", "停止到线排队，取消自动安排的换号。手动安排的换号会保留。",
+                            "关闭", .init(action: "automatic", enabled: false))
+            } history: { records = true }
+            if s.automatic, let until = order.holdUntil {
+                RelayOrderHold(provider: "grokbuild", until: until, queue: order)
+            }
+            if rows.isEmpty {
+                RelayQueueEmpty()
+            } else {
+                RelayCollection(items: rows, active: \.native, expanded: wide, movable: movable) { id, target in
+                    if let ids = moved(id, to: target, in: s.accounts.map(\.id)) { run(.init(action: "order", ids: ids)) }
+                } row: { row, drag in
+                    accountRow(s, row, next: row.id == next, movable: movable)
+                        .queueRow(row.id, drag: drag)
+                        .relayLinked(row.id, radius: wide || openRow == row.id ? 19 : 12)
+                }
+            }
+            if !spares.isEmpty {
+                RelayDrawer(title: "不参与自动接力", names: spares.map(\.label), open: $drawer) {
+                    ForEach(spares) { a in
+                        standby(s, a, expand: nil)
+                            .padding(9).relayRowStyle(active: false, next: a.id == next)
                     }
                 }
             }
-        }.padding(15).loopCard()
+        }
+        .disabled(s.busy)
+        .onChange(of: wide) { openRow = nil }
+    }
+
+    private func threshold(_ s: GrokStatus, _ a: GrokStatus.Account) -> some View {
+        let open = Binding(get: { editing == a.id }, set: { editing = $0 ? a.id : nil })
+        return RelayThresholdChip(title: "≤\(s.limit)% · 排队", open: open)
+            .help("Grok 账号共用见底线。开启自动接力后生效。")
+            .popover(isPresented: open, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Grok 账号共用见底线").font(.system(size: 12, weight: .semibold))
+                    PillSegments(segments: Self.limits.map { .init(value: $0, title: "\($0)%") }, selection: s.limit) { value in
+                        editing = nil
+                        run(.init(action: "limit", number: value))
+                    }
+                    Text("自动接力开启时，到线后排队，确认空闲后换号。").font(.system(size: 11)).foregroundStyle(Palette.ink2)
+                }.padding(14).fixedSize()
+            }
+    }
+
+    private func accountRow(_ s: GrokStatus, _ row: GrokQueueEntry, next: Bool, movable: Bool) -> some View {
+        let a = row.account
+        let card = !row.native && (wide || openRow == row.id)
+        return RelayFold(open: card, radius: 19, enabled: !row.native) {
+            if row.native {
+                RelayAnchorLine(account: s.managed(a), place: row.place, next: next, movable: movable) {
+                    threshold(s, a)
+                }.relayRowStyle(active: true, next: next)
+            } else if card {
+                expandedCard(s, row, next: next)
+            } else {
+                HStack(spacing: 9) {
+                    DragGrip(active: movable)
+                    RankMark(place: row.place, next: next)
+                    standby(s, a) { openRow = a.id }
+                }
+                .padding(.horizontal, 9).padding(.vertical, 8)
+                .relayRowStyle(active: false, next: next)
+            }
+        }
+    }
+
+    private func standby(_ s: GrokStatus, _ a: GrokStatus.Account, expand: (() -> Void)?) -> some View {
+        let account = s.managed(a)
+        return RelayColumns {
+            HStack(spacing: 8) {
+                Seal(a.label, style: account.native ? .inUse : .standby, size: 24).relayPart(.avatar)
+                VStack(alignment: .leading, spacing: 3) {
+                    AccountText(name: a.label).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    HStack(spacing: 6) {
+                        if a.participate { threshold(s, a) }
+                        Text(a.team).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                    }
+                }.relayPart(.identity)
+            }
+        } quota: { wide in
+            if !account.primaryWindows.isEmpty {
+                ClaudeMiniQuota(windows: account.primaryWindows, extras: [], notch: s.notch(a), skipped: false, wide: wide, plain: true, fillColumn: true)
+            } else {
+                Text(a.error ?? "等待查询额度").font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+            }
+        } actions: {
+            HStack(spacing: 6) {
+                switchButton(s, a)
+                accountMenu(s, a)
+                if let expand { FoldButton(open: false, label: a.label, action: expand) }
+            }
+        }
+    }
+
+    @ViewBuilder private func switchButton(_ s: GrokStatus, _ a: GrokStatus.Account) -> some View {
+        if s.active == a.id { Pill("在用", style: .brand) }
+        else if !a.eligible { Pill("需独立组", style: .attention) }
+        else {
+            Button(s.pending?.target == a.id ? "核对并换号" : "换上") { switchTo(a, s) }.buttonStyle(.pill(.secondary, height: 24))
+        }
+    }
+
+    private func expandedCard(_ s: GrokStatus, _ row: GrokQueueEntry, next: Bool) -> some View {
+        let a = row.account
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Seal(a.label, style: .standby, size: 26).relayPart(.avatar)
+                VStack(alignment: .leading, spacing: 2) {
+                    AccountText(name: a.label).fontWeight(.semibold).lineLimit(1)
+                    Text(a.team).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                }.relayPart(.identity)
+                Spacer()
+                accountMenu(s, a)
+                if !wide { FoldButton(open: true, label: a.label) { openRow = nil } }
+            }
+            if a.usable != nil {
+                QuotaFigures(account: s.managed(a), notch: s.notch(a), size: 32, providerCard: true)
+            } else { Text(a.error ?? "等待查询额度").foregroundStyle(Palette.ink3) }
+            Text(a.expires.map { "登录有效至 " + When.text($0) } ?? "由官方 CLI 维护登录")
+                .font(.system(size: 11)).foregroundStyle(Palette.ink3)
+            Spacer(minLength: 0)
+            HStack(spacing: 6) {
+                RankMark(place: row.place, next: next)
+                threshold(s, a)
+                Spacer(minLength: 0)
+                switchButton(s, a)
+            }
+        }
+        .padding(14).frame(maxHeight: wide ? .infinity : nil, alignment: .top)
+        .loopCard(radius: 19)
+    }
+
+    private func external(_ s: GrokStatus) -> some View {
+        let groups = Dictionary(grouping: s.remote.external) { $0.sourceId ?? $0.source }
+        return ForEach(groups.keys.sorted(), id: \.self) { id in
+            if let rows = groups[id], let first = rows.first {
+                let source = service.directories.codex?.external?.sources?.first { $0.id == id }
+                    ?? ExternalSource(id: id, label: first.source)
+                ExternalGroupFrame(source: source, waiting: rows.count, queued: 0) {
+                    VStack(spacing: 0) {
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                            externalRow(row)
+                                .overlay(alignment: .top) { if index > 0 { Rectangle().fill(Palette.divider).frame(height: 1) } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func externalRow(_ a: GrokStatus.External) -> some View {
+        HStack(spacing: 9) {
+            Seal(a.label, style: .external, size: 22)
+            AccountText(name: a.label).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            Pill(!a.granted ? "只看" : a.joined ? "已参与" : a.allowed ? "可在本机使用" : "只看")
+            Spacer()
+            if let n = a.remaining, let t = a.checked { Text("\(Int(n))% · \(When.text(t)) 读取").foregroundStyle(Palette.ink3) }
+            if a.granted {
+                Menu {
+                    if a.allowed {
+                        Button("在独立组使用…") { prompt = .init("使用 \(a.label)", "仅在独立目录启用登录助手，来源负责续期。", "确认", .init(action: "external-use", account: a.id)) }
+                        if !a.joined { Button("加入接力…") { prompt = .init("加入手动接力", "使用时才向来源领取短期登录。", "加入", .init(action: "external-join", account: a.id)) } }
+                        Button("改为只看…") { prompt = .init("改为只看", "停止新领取，既有授权在到期前可能仍有效。", "确认", .init(action: "external-allow", account: a.id, enabled: false)) }
+                    } else {
+                        Button("允许本机使用…") { prompt = .init("授权 \(a.label)", "使用范围仅限 Grok CLI，不会转存到个人云端。加入接力需另行确认。", "允许", .init(action: "external-allow", account: a.id, enabled: true)) }
+                    }
+                } label: { UseMenuLabel(title: "权限") }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            }
+        }
+        .font(.system(size: 12))
+        .padding(.horizontal, 14).frame(minHeight: 46)
     }
 
     private func history(_ s: GrokStatus) -> some View {
@@ -541,7 +618,9 @@ struct GrokOverview: View {
             AccountButton { AppNavigation.shared.show(.grok) } label: {
                 VStack(alignment: .leading, spacing: 12) {
                     title("grokbuild", status.current?.label ?? "选择登录")
-                    if let q = status.current?.usable { GrokMeter(reading: q) }
+                    if let current = status.current, current.usable != nil {
+                        QuotaFigures(account: status.managed(current), notch: status.notch(current), size: 36, providerCard: true)
+                    }
                     else { Text(status.current?.error ?? "等待查询额度").foregroundStyle(Palette.ink3) }
                     HStack {
                         Pill(status.groupName, style: .brand)
@@ -638,10 +717,11 @@ struct GrokCloudCard: View {
         } else if a.state == "ready" && status.remote.custody {
             Button("在独立组使用…") { prompt = .init("由 AuthBaton 提供登录", "为 ~/.grok-authbaton 配置登录助手。新终端使用授权账号，不影响默认组。", "启用", .init(action: "cloud-use", account: a.id)) }
             if a.creator {
-                Menu("管理续期") {
+                Menu {
                     Button(a.automatic ? "暂停自动续期" : "开启自动续期") { prompt = .init("更改续期设置", "已有授权仍会按上游时间到期。", "确认", .init(action: "automatic-cloud", account: a.id, enabled: !a.automatic)) }
                     Button("转回本机…") { prompt = .init("转回本机续期", "其他设备将不能再领取此账号的登录。", "转回", .init(action: "from-cloud", account: a.id)) }
-                }.fixedSize()
+                } label: { UseMenuLabel(title: "管理续期") }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             }
         } else if a.creator {
             if status.remote.custody && (a.state == "directory" || a.state == "uncertain") {
