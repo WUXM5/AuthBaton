@@ -7,7 +7,7 @@ SDK="$(xcrun --sdk macosx26.5 --show-sdk-path)"
 # The controller launches "auth-service" next to its own binary; here that is the stand-in.
 swiftc -sdk "$SDK" -swift-version 6 "$ROOT/scripts/quota-ui-tests/ServiceStub.swift" -o "$OUT/auth-service"
 swiftc -sdk "$SDK" -swift-version 6 -parse-as-library \
-  "$ROOT/macos/Sources/AuthManager/Models.swift" \
+  "$ROOT/macos/Sources/AuthManager/GrokModels.swift" "$ROOT/macos/Sources/AuthManager/Models.swift" \
   "$ROOT/macos/Sources/AuthManager/AntigravityModels.swift" \
   "$ROOT/macos/Sources/AuthManager/ClaudeDesktopModels.swift" \
   "$ROOT/macos/Sources/AuthManager/NetworkModels.swift" \

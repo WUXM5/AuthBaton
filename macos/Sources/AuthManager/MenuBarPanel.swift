@@ -134,18 +134,33 @@ struct MenuBarPanel: View {
         let providers = ["codex", "claude"].filter { provider in directory.accounts.contains { $0.provider == provider } }
         // Antigravity (v0.43) joins once it has accounts; three across draw smaller rings.
         let antigravity = directory.antigravity.flatMap { $0.accounts.isEmpty ? nil : $0 }
-        let count = providers.count + (antigravity == nil ? 0 : 1)
+        let grok = directory.grok.flatMap { $0.accounts.isEmpty ? nil : $0 }
+        let count = providers.count + (antigravity == nil ? 0 : 1) + (grok == nil ? 0 : 1)
         let shown = MenuBarShows.provider(shows, last: lastPage)
         if count == 0 {
             Text("还没有账号；打开 AuthBaton 添加。").font(.system(size: 11)).foregroundStyle(Palette.ink3).padding(7)
         } else {
-            HStack(spacing: count > 2 ? 7 : 9) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: count == 4 ? 2 : count), spacing: 7) {
                 ForEach(providers, id: \.self) { provider in
                     ringCard(provider, current: directory.current(provider), shown: count > 1 && provider == shown, size: count > 2 ? 50 : 65)
                 }
                 if let antigravity {
                     ringCard("antigravity", current: antigravity.currentAccount.map { antigravity.managed($0) },
                              shown: count > 1 && shown == "antigravity", size: count > 2 ? 50 : 65)
+                }
+                if let grok {
+                    AccountButton {
+                        AppNavigation.shared.show(.grok)
+                        openWindow()
+                    } label: {
+                        VStack(spacing: 5) {
+                            HStack(spacing: 5) { Icon(.grok, size: 12); Text("Grok").fontWeight(.semibold); Spacer() }
+                            Ring(values: grok.current?.usable.map { [$0.percent] } ?? [], size: count > 2 ? 50 : 65)
+                            Text(grok.current?.label ?? "没有在用的账号").lineLimit(1).fontWeight(.medium)
+                            Text(grok.current?.usable?.clock ?? grok.groupName).font(.system(size: 10)).foregroundStyle(Palette.ink3)
+                        }.font(.system(size: 11)).padding(9).frame(maxWidth: .infinity).loopCard(radius: 14)
+                            .overlay { if shown == "grokbuild" { RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.brand.opacity(0.55)) } }
+                    }.help(grok.groupName + " · " + grok.connection)
                 }
             }
             // The tallest compact card sets the row height. Width still comes from the panel.

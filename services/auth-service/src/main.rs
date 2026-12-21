@@ -20,6 +20,7 @@ mod desktop_host;
 mod desktop_link;
 mod desktop_quota;
 mod external;
+mod grok;
 mod habit;
 mod login;
 mod maintenance;
@@ -107,6 +108,7 @@ struct AccountParams {
     ssid: Option<String>,
     password: Option<String>,
     // accounts.antigravity: the action, a whole relay order (ids) or one account's rule.
+    grok: Option<grok::Request>,
     antigravity_action: Option<String>,
     ids: Option<Vec<String>>,
     rule: Option<antigravity::RuleInput>,
@@ -406,6 +408,7 @@ fn response(
                             confirm: params.confirm == Some(true),
                         })?
                     }
+                    "accounts.grok" => manager.grok(params.grok.ok_or("缺少 Grok 操作")?)?,
                     "accounts.antigravity" => manager.antigravity(antigravity::Command {
                         action: params
                             .antigravity_action
@@ -574,6 +577,7 @@ fn handle(
 }
 
 fn run() -> Result<(), &'static str> {
+    if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("grok-provider")) {return grok::provider()}
     let home = env::var_os("HOME").map(PathBuf::from).ok_or("缺少 HOME")?;
     let args: Vec<String> = env::args().skip(1).collect();
     let sources = sources(&home);

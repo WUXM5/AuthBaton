@@ -28,6 +28,7 @@ struct CloudPage: View {
             CloudConnectionView()
             if cloud?.paired == true, let cloud, !cloud.devices.isEmpty { DevicesCard(cloud: cloud) }
             // Another centre's accounts, read here with the access it lends (contract 3).
+            if let grok = service.directories.grok, cloud?.paired == true { GrokCloudCard(status: grok) }
             ExternalSourceCard()
         }
         .sheet(item: $sheet) { item in AccountSheetView(item: item, close: { sheet = nil }).environmentObject(service) }

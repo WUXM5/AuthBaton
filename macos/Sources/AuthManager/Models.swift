@@ -92,6 +92,7 @@ struct LoginParams: Encodable, Sendable {
     var antigravity_action: String? = nil
     var ids: [String]? = nil
     var rule: AntigravityAccount.Rule? = nil
+    var grok: GrokRequest? = nil
 }
 
 // What the views ask for, as the account operation and parameters the service takes. Written once here, where the
@@ -206,6 +207,7 @@ final class DirectoryState {
     let changes = PassthroughSubject<Void, Never>()
     private(set) var codex: AccountDirectory?
     private(set) var claudeDesktop: ClaudeDesktopStatus?
+    private(set) var grok: GrokStatus?
     private(set) var antigravity: AntigravityStatus?
     private(set) var network: NetworkStatus?
 
@@ -217,6 +219,7 @@ final class DirectoryState {
 
     var accounts: AccountDirectory? {
         var result = claude
+        result?.grok = grok
         result?.antigravity = antigravity
         return result
     }
@@ -230,11 +233,13 @@ final class DirectoryState {
         set {
             var base = newValue
             base?.claudeDesktop = nil
+            base?.grok = nil
             base?.antigravity = nil
             base?.network = nil
             var changed = false
             if base != codex { codex = base; changed = true }
             if newValue?.claudeDesktop != claudeDesktop { claudeDesktop = newValue?.claudeDesktop; changed = true }
+            if newValue?.grok != grok { grok = newValue?.grok; changed = true }
             if newValue?.antigravity != antigravity { antigravity = newValue?.antigravity; changed = true }
             if newValue?.network != network { network = newValue?.network; changed = true }
             if changed { changes.send() }
@@ -277,6 +282,7 @@ struct AccountDirectory: Decodable, Equatable, Sendable {
     // External account sources (a credential centre this Mac is paired with as an account viewer); empty when none.
     var external: ExternalStatus? = nil
     // Antigravity 桌面 (v0.43); nil while the service has not started it.
+    var grok: GrokStatus? = nil
     var antigravity: AntigravityStatus? = nil
 }
 

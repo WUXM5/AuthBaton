@@ -138,6 +138,7 @@ pub struct Accounts {
     claude_mod: crate::claude_mod::Runtime,
     claude_desktop: crate::claude_desktop::Runtime,
     claude_desktop_relay: crate::claude_desktop_relay::Runtime,
+    grok: crate::grok::Runtime,
     antigravity: crate::antigravity::Runtime,
     chrome_sync: crate::chrome_sync::Runtime,
     chrome_last_desktop_account: Option<String>,
@@ -187,6 +188,7 @@ impl Accounts {
         // with_platform and keep it off.
         manager.claude_desktop = crate::claude_desktop::Runtime::start(root);
         manager.claude_desktop_relay = crate::claude_desktop_relay::Runtime::start(root, home);
+        manager.grok = crate::grok::Runtime::start(root, home, manager.platform.clone());
         manager.antigravity =
             crate::antigravity::Runtime::start(root, home, manager.platform.clone());
         manager.chrome_sync =
@@ -341,6 +343,7 @@ impl Accounts {
             claude_mod: crate::claude_mod::Runtime::default(),
             claude_desktop: crate::claude_desktop::Runtime::off(),
             claude_desktop_relay: crate::claude_desktop_relay::Runtime::off(),
+            grok: Default::default(),
             antigravity: crate::antigravity::Runtime::off(),
             chrome_sync: crate::chrome_sync::Runtime::off(),
             chrome_last_desktop_account: None,
@@ -686,7 +689,13 @@ impl Accounts {
                     .snapshot(self.claude_desktop.chrome_sync_enabled(), desktop_id.as_ref()),
             );
         }
-        json!({"accounts":accounts,"clients":self.clients_snapshot(),"busy":self.job.is_some()||!self.check_queue.is_empty()||self.pending_login.is_some()||self.reset_job.is_some()||self.automation_busy(),"checks_blocked":self.ensure_check_admission().is_err(),"recovery_needed":self.db.switch.is_some(),"notice":if self.storage_fault.get(){Some("账号数据库保存失败；已暂停账号变更和自动维护")}else{self.notice.as_deref()},"maintenance_running":!self.storage_fault.get(),"desktop":self.desktop_snapshot(),"strategy":self.strategy_snapshot(),"claude_mod":self.claude_mod.snapshot(),"network":self.network.snapshot(),"claude_desktop":desktop_snapshot,"external":self.external_snapshot(),"antigravity":self.antigravity.snapshot(now())})
+        json!({"accounts":accounts,"clients":self.clients_snapshot(),"busy":self.job.is_some()||!self.check_queue.is_empty()||self.pending_login.is_some()||self.reset_job.is_some()||self.automation_busy(),"checks_blocked":self.ensure_check_admission().is_err(),"recovery_needed":self.db.switch.is_some(),"notice":if self.storage_fault.get(){Some("账号数据库保存失败；已暂停账号变更和自动维护")}else{self.notice.as_deref()},"maintenance_running":!self.storage_fault.get(),"desktop":self.desktop_snapshot(),"strategy":self.strategy_snapshot(),"claude_mod":self.claude_mod.snapshot(),"network":self.network.snapshot(),"claude_desktop":desktop_snapshot,"external":self.external_snapshot(),"antigravity":self.antigravity.snapshot(now()),"grok":self.grok.snapshot()})
+    }
+    pub fn grok(&mut self, request: crate::grok::Request) -> Result<()> {
+        if self.storage_fault.get() {
+            return Err("账号存储异常");
+        }
+        self.grok.command(request, &self.cloud.config, &self.external.config)
     }
     pub fn antigravity(&mut self, command: crate::antigravity::Command<'_>) -> Result<()> {
         self.maintenance_at.set(None);
@@ -1783,6 +1792,7 @@ impl Accounts {
                 .tick(time, || self.db.activity.habits(time));
         }
         self.tick_chrome_sync(desktop.as_ref());
+        self.grok.tick(&self.cloud.config, &self.external.config);
         self.tick_usage(time, desktop.as_ref());
         self.network.tick();
         for provider in self.netwatch.tick(now()) {
@@ -2055,6 +2065,7 @@ impl Accounts {
         self.chrome_sync.stop();
         self.claude_desktop_relay.stop();
         self.claude_desktop.stop();
+        self.grok.stop();
         self.antigravity.stop();
         self.network.stop();
         self.quota.stop(now());

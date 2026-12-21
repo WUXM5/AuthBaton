@@ -66,7 +66,8 @@ struct AccountsView: View {
                 } content: {
                     notices(directory)
                     if directory.accounts.isEmpty {
-                        emptyState
+                        if let g = directory.grok, !g.accounts.isEmpty { GrokOverview(status: g) }
+                        else { emptyState }
                     } else {
                         HStack(alignment: .top, spacing: 14) {
                             ForEach(["codex", "claude"], id: \.self) { provider in
@@ -74,6 +75,7 @@ struct AccountsView: View {
                             }
                         }
                         .fixedSize(horizontal: false, vertical: true)
+                        if let g = directory.grok, !g.accounts.isEmpty { GrokOverview(status: g) }
                         Bench(directory: directory) { sheet = $0 }
                     }
                 }
@@ -94,7 +96,12 @@ struct AccountsView: View {
 
     private func subtitle(_ directory: AccountDirectory) -> Text {
         let codex = directory.current("codex") != nil, claude = directory.current("claude") != nil
-        let lead = directory.accounts.isEmpty ? "还没有账号。"
+        let hasGrok = directory.grok?.accounts.isEmpty == false
+        let tools = [codex ? "Codex" : nil, claude ? "Claude Code" : nil,
+                     directory.antigravity?.currentAccount != nil ? "Antigravity" : nil,
+                     directory.grok?.current != nil ? "Grok" : nil].compactMap { $0 }
+        let lead = hasGrok ? (tools.isEmpty ? "还没有在用的账号。" : tools.joined(separator: "、") + " 有账号在用。")
+            : directory.accounts.isEmpty ? "还没有账号。"
             : codex && claude ? "Codex 和 Claude Code 都有账号在用。"
             : codex ? "Codex 有账号在用，Claude Code 还没有。"
             : claude ? "Claude Code 有账号在用，Codex 还没有。" : "还没有在用的账号。"

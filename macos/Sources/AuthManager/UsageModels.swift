@@ -11,6 +11,7 @@ struct UsageSummary: Decodable, Equatable, Sendable {
     // Input, output and both cache counts: what the model processed.
     let realTotalTokens: Int
     let cacheHitRate: Double
+    var incomplete: Int? = nil
     var cost: Double { Double(totalCost) ?? 0 }
 }
 
@@ -83,9 +84,12 @@ struct UsageLog: Decodable, Equatable, Sendable, Identifiable {
     let cacheCreationCostUsd: String
     let totalCostUsd: String
     let createdAt: Double
+    var calls: Int? = nil
+    var costMissing: Bool? = nil
+    var incomplete: Bool? = nil
     var id: String { requestId }
     var cost: Double { Double(totalCostUsd) ?? 0 }
-    var priced: Bool { cost > 0 || freshInputTokens + outputTokens + cacheReadTokens + cacheCreationTokens == 0 }
+    var priced: Bool { if let costMissing { return !costMissing }; return cost > 0 || freshInputTokens + outputTokens + cacheReadTokens + cacheCreationTokens == 0 }
 }
 
 struct UsageLogPage: Decodable, Equatable, Sendable {
@@ -155,13 +159,14 @@ struct UsageFailure: LocalizedError {
 // Tools in the order their columns stack, bottom up, and their legend reads: Codex next to Antigravity would be
 // too close in colour for some readers (dataviz check, 12-08), so Claude sits between them.
 enum UsageTool: String, CaseIterable, Sendable {
-    case codex, claude, agy
+    case codex, claude, agy, grokbuild
 
     var name: String {
         switch self {
         case .codex: "Codex"
         case .claude: "Claude"
         case .agy: "Antigravity"
+        case .grokbuild: "Grok"
         }
     }
     // The name the rest of the app uses for the tool (GlyphTile, Glyph.provider).
@@ -171,6 +176,7 @@ enum UsageTool: String, CaseIterable, Sendable {
         case .codex: Palette.codex
         case .claude: Palette.claude
         case .agy: Palette.antigravity
+        case .grokbuild: Palette.brand
         }
     }
     // cc-switch's placeholder for usage no account was found for.
@@ -179,6 +185,7 @@ enum UsageTool: String, CaseIterable, Sendable {
         case .codex: "_codex_session"
         case .claude: "_session"
         case .agy: "_agy_session"
+        case .grokbuild: "_grok_session"
         }
     }
 
@@ -186,6 +193,7 @@ enum UsageTool: String, CaseIterable, Sendable {
     static func of(model: String) -> UsageTool {
         let id = model.lowercased()
         if id.hasPrefix("claude") { return .claude }
+        if id.hasPrefix("grok") { return .grokbuild }
         if id.hasPrefix("gemini") { return .agy }
         return .codex
     }

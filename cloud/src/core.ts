@@ -1,6 +1,7 @@
 // Personal credential authority. No model traffic, request bodies or tokens are logged.
 // Antigravity accounts are only kept here: each Mac's Antigravity renews its own copy (Google does not rotate the refresh
 // token, so copies do not displace each other), and nothing here ever sends an Antigravity credential anywhere.
+import {grok,maintainGrok,type GrokRecord,type GrokIssuer} from './grok.ts';
 export type Provider = 'codex' | 'claude' | 'antigravity';
 export type Bundle = { provider: Provider; credential: any; identity: any };
 export type Identity = { owner: string; display: string; plan: string; expires_at: number; refresh_expires_at: number | null };
@@ -13,7 +14,7 @@ type Exported = { device: string; operation: string; version: number };
 type Role = 'lease';
 type Device = { id: string; label: string; secret_hash: string; revoked: boolean; last_seen: number; role?: Role };
 type Pair = { id: string; code: string; label: string; proof: string; expires: number; approved: boolean; source: string; role?: Role; device?: Device; token?: string };
-export type State = { schema: 1; accounts: Entry[]; devices: Device[]; pairs: Pair[] };
+export type State = { schema: 1; accounts: Entry[]; devices: Device[]; pairs: Pair[]; grok?: GrokRecord[] };
 export interface Store { load(): Promise<State | null>; save(state: State): Promise<void>; }
 export interface Issuer { verify(bundle: Bundle): Promise<void>; refresh(bundle: Bundle): Promise<Bundle>; }
 export class Fault extends Error { status: number; constructor(code: string, status = 409) { super(code); this.status = status; } }
@@ -62,6 +63,7 @@ function usedBy(s: State, a: Entry, now: number): any[] {
 }
 function safe(a: Entry): any { return { id: a.id, provider: a.bundle.provider, label: a.label, identity: a.identity.display, plan: a.identity.plan, expires_at: a.identity.expires_at, refresh_expires_at: a.identity.refresh_expires_at, version: a.version, state: a.state, automatic: a.automatic, last_refresh: a.last_refresh, error: a.error, retry_at: a.retry_at }; }
 export class Authority {
+  grokIssuer?: GrokIssuer;
   store: Store; issuer: Issuer; clock: () => number; tail: Promise<unknown> = Promise.resolve();
   constructor(store: Store, issuer: Issuer, clock = epoch) { this.store = store; this.issuer = issuer; this.clock = clock; }
   async run(action: string, body: any, bearer: string | null, admin = false, source = ''): Promise<any> {
@@ -100,6 +102,7 @@ export class Authority {
     if (action === 'admin.devices' && admin) return { devices: s.devices.map(d => ({ id: d.id, label: d.label, role: d.role ?? 'full', revoked: d.revoked, last_seen: d.last_seen })) };
     if (action === 'admin.revoke' && admin) { const d = s.devices.find(d => d.id === body.id); if (!d) throw new Fault('device_missing'); d.revoked = true; s.pairs = s.pairs.filter(p => p.device?.id !== d.id); await this.store.save(s); return { revoked: true }; }
     if (action === 'maintenance' && admin) {
+      await maintainGrok(s,this.store,this.grokIssuer,now);
       for (const a of s.accounts) {
         // An export not committed within an hour is abandoned, and the Worker renews the account again. The device may
         // already renew it itself, so its commit still deletes the account while the version it was given is current.
@@ -122,6 +125,7 @@ export class Authority {
     }
     const device = s.devices.find(d => !d.revoked && d.secret_hash === bearer);
     if (!device) throw new Fault('device_unauthorized', 401);
+    if (action.startsWith('grok.')) return grok(action,body,s,this.store,device,this.grokIssuer,now);
     if (device.role === 'lease') {
       // Importing, taking back, removing and changing accounts stay with the owner's own devices.
       if (action !== 'accounts' && action !== 'lease') throw new Fault('role_forbidden', 403);

@@ -33,6 +33,7 @@ struct SyncRequest {
     #[serde(default)]
     codex: Vec<CodexIdentity>,
     pace: Option<relay_pace::Tool>,
+    grok: Option<PathBuf>,
 }
 
 /// Filters every query takes; `account` is the AuthBaton account ID (or a placeholder such as
@@ -100,6 +101,13 @@ fn sync(db: &Database, db_path: &Path, request: SyncRequest) -> Result<Value, Ap
     }
     let result = usage::services::session_usage::sync_all_unlocked(db);
     authbaton::clear();
+    if let Some(root) = request.grok {
+        usage::grok::sync(db, &root, &[])?;
+        let isolated = root.with_file_name(".grok-authbaton");
+        if isolated.is_dir() && !isolated.is_symlink() {
+            usage::grok::sync(db, &isolated, &[])?;
+        }
+    }
     let folded = db.rollup_and_prune(RETAIN_DAYS)?;
     if folded > 0 {
         // Pruned detail rows leave free pages; give them back (cc-switch does this in its backup task).
@@ -122,6 +130,9 @@ fn query(db: &Database, request: Value) -> Result<Value, AppError> {
     let to_value = |value: Result<Value, serde_json::Error>| {
         value.map_err(|e| AppError::Message(format!("encode result: {e}")))
     };
+    if app == Some("grokbuild") && matches!(op.as_str(), "dashboard" | "summary" | "logs") {
+        return usage::grok::query(db, &request);
+    }
     match op.as_str() {
         // Everything the usage page shows for one filter, in one process start.
         "dashboard" => {
@@ -201,6 +212,11 @@ fn run() -> Result<Value, AppError> {
             sync(&db, &db_path, request)
         }
         "query" => query(&db, request),
+        "grok-sync" => {
+            let path = request.get("root").and_then(Value::as_str)
+                .ok_or_else(|| AppError::InvalidInput("missing Grok directory".into()))?;
+            Ok(json!({ "turns": usage::grok::sync(&db, Path::new(path), &[])? }))
+        }
         // `{"file": …}`: models.dev's api.json, which the service downloaded.
         "pricing-sync" => {
             let path = request

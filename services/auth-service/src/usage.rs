@@ -152,7 +152,12 @@ impl Runtime {
         if prices {
             self.prices_next = now + PRICES_EVERY;
         }
-        let input = json!({"timeline": root.join(TIMELINE), "codex": codex}).to_string();
+        let grok = if root.join("grok/usage.json").exists() || root.join("grok/state.json").exists() {
+            std::env::var_os("HOME").map(|path| PathBuf::from(path).join(".grok"))
+        } else {
+            None
+        };
+        let input = json!({"timeline": root.join(TIMELINE), "codex": codex, "grok": grok}).to_string();
         self.job = Some(std::thread::spawn(move || {
             let prices = if prices { update_prices(&binary, &root) } else { Value::Null };
             let started = crate::status::now();

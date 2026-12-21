@@ -17,6 +17,7 @@ pub mod config;
 pub mod database;
 pub mod error;
 pub mod live;
+pub mod grok;
 pub mod models_dev;
 pub mod proxy;
 pub mod services;

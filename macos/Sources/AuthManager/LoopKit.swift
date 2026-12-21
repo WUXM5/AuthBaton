@@ -154,7 +154,7 @@ enum Glyph: Sendable {
     // The queue in order of the week resets (⇅), and a switch back it waits to make (↺) (12-01, auto order).
     case sort, back
     // Antigravity: an arch with its crossbar (v0.43).
-    case antigravity
+    case antigravity, grok
     // 用量 (v0.45): three bars; a price tag for the price table; a question mark for usage no account was found for.
     case usage, tag, question
 
@@ -202,6 +202,7 @@ enum Glyph: Sendable {
         case .undo: ["M4.5 7.5h7.8a4 4 0 0 1 0 8H8.5", "M7.8 4.2 4.5 7.5l3.3 3.3"]
         case .sort: ["M7 16V4M4 7l3-3 3 3", "M13 4v12M10 13l3 3 3-3"]
         case .back: ["M3.5 10a6.5 6.5 0 1 0 2-4.7", "M5 2.5v3.6h3.6"]
+        case .grok: ["M17.8 2.3 7.5 12.6M14.1 3.6a7.4 7.4 0 0 0-10.6 9.9L2 18l4.6-1.5a7.4 7.4 0 0 0 9.9-10.6"]
         case .antigravity: ["M3.6 16.5 8.7 4.7a1.4 1.4 0 0 1 2.6 0l5.1 11.8", "M6.4 12h7.2"]
         case .usage: [rect(3.2, 10.2, 3.3, 6.3, 1.1), rect(8.35, 3.5, 3.3, 13, 1.1), rect(13.5, 7.2, 3.3, 9.3, 1.1)]
         case .tag: ["M3 10.2V4.6A1.6 1.6 0 0 1 4.6 3h5.6l6.8 6.8-7.2 7.2z", circle(7, 7, 1.1)]
@@ -223,12 +224,13 @@ enum Glyph: Sendable {
         switch self {
         case .codex: Palette.codex
         case .claude: Palette.claude
+        case .grok: Palette.ink
         case .antigravity: Palette.antigravity
         default: nil
         }
     }
 
-    static func provider(_ id: String) -> Glyph { id == "claude" ? .claude : id == "antigravity" ? .antigravity : .codex }
+    static func provider(_ id: String) -> Glyph { id == "grokbuild" || id == "xai" ? .grok : id == "claude" ? .claude : id == "antigravity" ? .antigravity : .codex }
 
     private func circle(_ cx: CGFloat, _ cy: CGFloat, _ r: CGFloat) -> String {
         "M\(cx - r) \(cy)a\(r) \(r) 0 1 0 \(2 * r) 0a\(r) \(r) 0 1 0 \(-2 * r) 0z"
@@ -359,6 +361,7 @@ struct GlyphTile: View {
         switch provider {
         case "codex": "Codex"
         case "claude": "Claude Code"
+        case "grokbuild", "xai": "Grok"
         case "antigravity": "Antigravity"
         default: "pi"
         }

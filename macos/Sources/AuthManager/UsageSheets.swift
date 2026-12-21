@@ -9,7 +9,7 @@ struct UsageDetailSheet: View {
 
     var body: some View {
         let tool = UsageTool(rawValue: log.appType) ?? .claude
-        SheetScaffold(title: "请求详情") {
+        SheetScaffold(title: tool == .grokbuild ? "轮次用量" : "请求详情") {
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 9) {
                 row("时间") { Text(Self.time(log.createdAt)) }
                 row("账号") {
@@ -19,6 +19,7 @@ struct UsageDetailSheet: View {
                     }
                 }
                 row("工具") { Text(tool == .claude ? "Claude Code" : tool.name) }
+                if let calls = log.calls { row("模型调用") { Text("\(calls) 次") } }
                 row("模型") { Text(log.model).textSelection(.enabled) }
             }
             .font(.system(size: 12.5))
@@ -31,7 +32,7 @@ struct UsageDetailSheet: View {
                 HStack {
                     Text("合计").fontWeight(.semibold).foregroundStyle(Palette.ink)
                     Spacer()
-                    Text(log.priced ? UsageFormat.requestCost(log.cost) : "未定价").fontWeight(.semibold)
+                    Text(log.priced ? UsageFormat.requestCost(log.cost) : tool == .grokbuild ? "未报告" : "未定价").fontWeight(.semibold)
                         .foregroundStyle(log.priced ? Palette.ink : Palette.attentionText)
                 }
                 .frame(height: 30)
@@ -40,7 +41,7 @@ struct UsageDetailSheet: View {
             .font(.system(size: 12)).foregroundStyle(Palette.ink2).monospacedDigit()
             .padding(.horizontal, 12).padding(.vertical, 4)
             .loopPanel()
-            Text(log.priced ? "按价格表折算；改价格只影响之后的记录。" : "这个模型还没有价格，补上后这条会重算。")
+            Text(tool == .grokbuild ? "使用 CLI 报告的费用。缓存包含在输入里，不重复相加。" : log.priced ? "按价格表折算；改价格只影响之后的记录。" : "这个模型还没有价格，补上后这条会重算。")
                 .font(.system(size: 11)).foregroundStyle(Palette.ink3)
         } actions: {
             Button("关闭") { dismiss() }.buttonStyle(.pill(.secondary, height: 27)).keyboardShortcut(.cancelAction)

@@ -9,7 +9,7 @@ struct UsageTrendCard: View {
     var body: some View {
         // One tool when the page is narrowed to a tool or to one account.
         let accountTool = store.account.flatMap { id in dashboard.accounts.first { $0.providerId == id } }.flatMap { UsageTool(rawValue: $0.appType) }
-        let tools = (store.tool ?? accountTool).map { [$0] } ?? UsageTool.allCases
+        let tools = (store.tool ?? accountTool).map { [$0] } ?? UsageTool.allCases.filter { $0 != .grokbuild }
         let series = Dictionary(uniqueKeysWithValues: tools.map { ($0, dashboard.trendsByApp[$0.rawValue] ?? []) })
         let columns = UsageColumn.build(series, metric: store.metric, range: store.range)
         VStack(alignment: .leading, spacing: 6) {
@@ -225,18 +225,22 @@ struct UsageTableCard: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                PillSegments(segments: UsageTab.allCases.map { .init(value: $0, title: $0.title) }, selection: store.tab) { store.tab = $0 }
+                PillSegments(segments: UsageTab.allCases.map { .init(value: $0, title: store.tool == .grokbuild && $0 == .logs ? "轮次明细" : $0.title) }, selection: store.tab) { store.tab = $0 }
                 Spacer()
-                Button { openPrices(nil) } label: {
-                    HStack(spacing: 6) {
-                        Icon(.tag, size: 13, color: Palette.ink2)
-                        Text("价格表")
+                if store.tool == .grokbuild {
+                    Text("按模型调用计数 · 未知账号保留为未归属").font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                } else {
+                    Button { openPrices(nil) } label: {
+                        HStack(spacing: 6) {
+                            Icon(.tag, size: 13, color: Palette.ink2)
+                            Text("价格表")
+                        }
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.ink)
+                        .padding(.horizontal, 6).frame(height: 26)
+                        .contentShape(Rectangle())
                     }
-                    .font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.ink)
-                    .padding(.horizontal, 6).frame(height: 26)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
             .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 6)
             switch store.tab {
@@ -266,7 +270,7 @@ struct UsageTableCard: View {
                 AccountButton { store.account = store.account == row.providerId ? nil : row.providerId } label: {
                     HStack(spacing: 14) {
                         UsageWho(tool: tool, name: usageAccountName(row.providerId, directory: directory),
-                                 sub: unknown ? "\(tool.name) · 开始记录账号之前" : tool.name, unknown: unknown)
+                                 sub: unknown ? (tool == .grokbuild ? "Grok · 缺少可核实的账号记录" : "\(tool.name) · 开始记录账号之前") : tool.name, unknown: unknown)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Text(UsageFormat.count(row.requestCount)).cell(64)
                         Text(UsageFormat.tokens(row.totalTokens).joined()).cell(76)
@@ -294,8 +298,8 @@ struct UsageTableCard: View {
             }
             .modifier(UsageHeader())
             ForEach(rows, id: \.model) { row in
-                let tool = UsageTool.of(model: row.model)
-                let unpriced = row.cost == 0 && row.totalTokens > 0
+                let tool: UsageTool = store.tool == .grokbuild ? .grokbuild : UsageTool.of(model: row.model)
+                let unpriced = store.tool != .grokbuild && row.cost == 0 && row.totalTokens > 0
                 HStack(spacing: 14) {
                     UsageWho(tool: tool, name: row.model, sub: tool.name, unknown: false)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -359,7 +363,7 @@ struct UsageTableCard: View {
                                 if log.priced {
                                     Text(UsageFormat.requestCost(log.cost)).fontWeight(.semibold).foregroundStyle(Palette.ink)
                                 } else {
-                                    Text("未定价").fontWeight(.semibold).foregroundStyle(Palette.attentionText)
+                                    Text(log.appType == "grokbuild" ? "未报告" : "未定价").fontWeight(.semibold).foregroundStyle(Palette.attentionText)
                                 }
                             }
                             .cell(68)

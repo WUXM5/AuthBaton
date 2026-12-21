@@ -450,7 +450,7 @@ final class ServiceController: ObservableObject {
             || chromeWaits
             || directory?.network?.switching == true
             // An Antigravity sign-in brings its page, a switch its result.
-            || directory?.antigravity?.operation?.running == true ? .milliseconds(500)
+            || directory?.grok?.busy == true || directory?.antigravity?.operation?.running == true ? .milliseconds(500)
             : directory?.network?.watching == true ? .seconds(1) : .seconds(2)
     }
 

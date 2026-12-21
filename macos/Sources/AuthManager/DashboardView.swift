@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum Page: Hashable {
-    case accounts, codex, claude, antigravity, usage, clients, cloud, network
+    case accounts, codex, claude, antigravity, grok, usage, clients, cloud, network
 }
 
 // Shared so the menu bar panel can open the window on a specific page or account.
@@ -111,6 +111,7 @@ struct DashboardView: View {
         case .codex: CodexPage()
         case .claude: ClaudeHomePage()
         case .antigravity: AntigravityPage()
+        case .grok: GrokPage()
         case .usage: UsagePage()
         case .clients: ClientsPage()
         case .cloud: CloudPage()
@@ -216,6 +217,12 @@ private struct Sidebar: View {
                     .accessibilityLabel(antigravity.agyRunning ? "Antigravity，agy 正在运行，暂时不能换号"
                                         : !antigravity.loginsToRedo.isEmpty ? "Antigravity，有账号要重新登录" : "Antigravity")
                 }
+                item(.grok, "Grok", glyph: .grok) {
+                    if let grok = directory?.grok {
+                        if let q = grok.current?.usable { trailingText("\(q.percent)%") }
+                        else if !grok.accounts.isEmpty { trailingText("—") }
+                    }
+                }
                 Color.clear.frame(height: 12)
                 // What this Mac's sessions used today, priced at API rates (v0.45).
                 item(.usage, "用量", glyph: .usage) {
@@ -314,6 +321,7 @@ struct ClientsPage: View {
             .help("只检查本地凭据和 Claude CLI 的登录状态，不请求模型")
             .disabled(service.isRefreshing)
         } content: {
+            if let grok = service.directories.grok, grok.installed { GrokClientCard(status: grok) }
             if let snapshot = service.snapshot {
                 VStack(spacing: 0) {
                     ForEach(Array(snapshot.providers.enumerated()), id: \.element.id) { index, provider in

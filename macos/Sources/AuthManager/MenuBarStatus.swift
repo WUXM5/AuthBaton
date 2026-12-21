@@ -5,7 +5,7 @@ import SwiftUI
 // Which tool the menu bar shows (11-25, Gemini 稿): by default the page last picked in the window, Codex or
 // Claude; the right-click menu can fix it to one.
 enum MenuBarShows: String {
-    case follow, codex, claude, antigravity
+    case follow, codex, claude, antigravity, grok
 
     static let key = "menubar.shows"
     // The tool page last open in the window.
@@ -16,7 +16,8 @@ enum MenuBarShows: String {
         case .codex: "codex"
         case .claude: "claude"
         case .antigravity: "antigravity"
-        case .follow: last == "claude" || last == "antigravity" ? last : "codex"
+        case .grok: "grokbuild"
+        case .follow: last == "claude" || last == "antigravity" || last == "grokbuild" ? last : "codex"
         }
     }
 
@@ -87,6 +88,7 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
                 case .codex: "codex"
                 case .claude: "claude"
                 case .antigravity: "antigravity"
+                case .grok: "grokbuild"
                 default: nil
                 }
                 if let tool { UserDefaults.standard.set(tool, forKey: MenuBarShows.lastKey) }
@@ -112,6 +114,7 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
         let lowest = directory.flatMap { directory in
             provider == "claude"
                 ? directory.claudeLowest(ClaudeUse.resolve(UserDefaults.standard.string(forKey: ClaudeUse.key) ?? "auto", directory))
+                : provider == "grokbuild" ? directory.grok?.current?.usable?.percent
                 : provider == "antigravity" ? directory.antigravity?.lowest
                 : directory.current("codex")?.lowestPrimary
         }
@@ -211,6 +214,7 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
         let setting = MenuBarShows(rawValue: UserDefaults.standard.string(forKey: MenuBarShows.key) ?? "") ?? .follow
         let tools: [(MenuBarShows, String)] = [(.follow, "跟随主窗口"), (.codex, "Codex"), (.claude, "Claude")]
             + (ServiceController.shared.directory?.antigravity?.accounts.isEmpty == false ? [(.antigravity, "Antigravity")] : [])
+            + (ServiceController.shared.directory?.grok?.accounts.isEmpty == false ? [(.grok, "Grok")] : [])
         for (shows, title) in tools {
             let entry = NSMenuItem(title: title, action: #selector(pick(_:)), keyEquivalent: "")
             entry.target = self

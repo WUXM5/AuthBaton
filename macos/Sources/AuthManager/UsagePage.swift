@@ -9,13 +9,21 @@ struct UsagePage: View {
     @State private var prices: UsagePriceRequest?
 
     var body: some View {
-        PageScaffold(title: "用量", subtitle: Text("本机会话记录 · 花费按 API 价折算"), glyph: .usage, spacing: 14) {
+        PageScaffold(title: "用量", subtitle: Text(store.tool == .grokbuild ? "本机会话记录 · 费用由 Grok CLI 报告" : "本机会话记录 · API 价折算，Grok 费用单列"), glyph: .usage, spacing: 14) {
             RefreshPill(checkedAt: store.dashboard?.lastSync.map { $0 / 1000 }, busy: store.syncing,
                         help: "每 10 分钟自动读一次本机的会话记录；点一下立即读") { store.requestSync() }
                 .disabled(store.backend == nil)
         } content: {
             UsageFilters(store: store, directory: service.directories.accounts)
             content
+        }
+        .onChange(of: store.tool) { _, tool in
+            if tool == .grokbuild {
+                Task {
+                    await service.grok(.init(action: "usage"))
+                    store.requestSync()
+                }
+            }
         }
         .onAppear { store.pageAppeared() }
         .onDisappear { store.pageDisappeared() }
@@ -25,7 +33,7 @@ struct UsagePage: View {
 
     @ViewBuilder private var content: some View {
         if let dashboard = store.dashboard, dashboard.lastSync != nil {
-            UsageHero(dashboard: dashboard, range: store.range, account: store.account.map { usageAccountName($0, directory: service.directories.accounts) })
+            UsageHero(dashboard: dashboard, range: store.range, grok: store.tool == .grokbuild, account: store.account.map { usageAccountName($0, directory: service.directories.accounts) })
             UsageTrendCard(store: store, dashboard: dashboard)
             UsageTableCard(store: store, dashboard: dashboard, directory: service.directories.accounts,
                            openDetail: { detail = $0 }, openPrices: { prices = UsagePriceRequest(focus: $0) })
@@ -49,6 +57,8 @@ struct UsagePriceRequest: Identifiable {
 
 // The name an account goes by on this page: its AuthBaton name, 未知账号 for usage no account was found for.
 func usageAccountName(_ id: String, directory: AccountDirectory?) -> String {
+    if id == "_grok_session" { return "未归属" }
+    if let row = directory?.grok?.accounts.first(where: { $0.id == id }) { return row.label }
     if UsageTool.isUnknown(id) { return "未知账号" }
     if let account = directory?.accounts.first(where: { $0.id == id }) { return account.displayName }
     if let account = directory?.antigravity?.accounts.first(where: { $0.id == id }) { return account.label }
@@ -91,6 +101,7 @@ private struct UsageFilters: View {
 private struct UsageHero: View {
     let dashboard: UsageDashboard
     let range: UsageRange
+    let grok: Bool
     let account: String?
 
     var body: some View {
@@ -126,10 +137,11 @@ private struct UsageHero: View {
     }
 
     private var costLabel: some View {
-        AccountText(account.map { "\($0) · 等价 API 花费" } ?? "等价 API 花费")
+        AccountText(grok ? "CLI 报告费用" : account.map { "\($0) · 等价 API 花费" } ?? "等价 API 花费")
     }
 
     private var note: String {
+        if grok, let n = dashboard.summary.incomplete, n > 0 { return "\(n) 条不完整 · 仅计已知费用" }
         if let previous = dashboard.previous { return "\(range.previousName) \(UsageFormat.cost(previous.cost))" }
         if range == .all, let first = dashboard.firstDate { return "从 \(first.replacingOccurrences(of: "-", with: "/")) 起" }
         return " "

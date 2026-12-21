@@ -1165,7 +1165,27 @@ enum Fixture {
 
     // `action` is the desktop's report on the latest switch attempt, as the service publishes it.
     @MainActor static func load(_ scenario: String, into state: ServiceController, action: [String: Any]? = nil) {
-        var data = directory(scenario)
+        var data = directory(scenario.hasPrefix("grok") ? "antigravity" : scenario)
+        if scenario.hasPrefix("grok") {
+            let time = Int(Date().timeIntervalSince1970)
+            func row(_ id: String, _ percent: Int, _ hours: Int) -> [String: Any] {
+                ["id": id, "label": id, "team": "Studio", "eligible": true, "participate": true,
+                 "quota": ["remaining": percent, "checked": time - 120, "period": "周", "end": time + hours * 3600,
+                           "prepaid": 1250, "used": 800, "cap": 3000] as [String: Any]]
+            }
+            let remote: [String: Any] = ["paired": true, "enabled": true, "custody": false, "transfer": false, "rows": [],
+                                        "sources": 1, "external": [["id": "sample", "label": "Rowan", "source": "benchmark-harness",
+                                        "allowed": false, "granted": false, "joined": false, "remaining": 76, "checked": time - 150]]]
+            var status: [String: Any] = [
+                "installed": true, "busy": false, "managed": false, "automatic": false, "smart": false, "edited": false,
+                "cli": "/usr/local/bin/grok", "dir": "~/.grok", "group": 0, "limit": 3, "leader": true, "windows": 2,
+                "checked": time - 120, "hold": 0, "version": "1.0.106", "active": "Atlas", "login": "atlas@example.com",
+                "team": "Studio", "records": [], "remote": remote, "accounts": [row("Atlas", 68, 80), row("Birch", 82, 104), row("Ceres", 37, 26)]
+            ]
+            if scenario == "grokfirst" { status.removeValue(forKey: "active"); status["accounts"] = [] }
+            if scenario == "grokwait" { status["pending"] = ["target": "Birch", "at": time, "auto": false] as [String: Any] }
+            data["grok"] = status
+        }
         if let action, var desktop = data["desktop"] as? [String: Any] {
             desktop["action"] = action
             data["desktop"] = desktop
@@ -5373,7 +5393,7 @@ struct PreviewUsageBackend: UsageBackend {
 
 @main struct Preview {
     static func page(_ name: String) -> Page {
-        ["accounts": .accounts, "codex": .codex, "claude": .claude, "antigravity": .antigravity, "usage": .usage,
+        ["accounts": .accounts, "codex": .codex, "claude": .claude, "antigravity": .antigravity, "grok": .grok, "usage": .usage,
          "clients": .clients, "cloud": .cloud, "network": .network][name]!
     }
     @MainActor static func main() {
@@ -5381,6 +5401,19 @@ struct PreviewUsageBackend: UsageBackend {
         let app = ActiveApp.shared
         UsageStore.shared.backend = PreviewUsageBackend()
         NSWindow.pretendKey()
+        if args.count == 3 && args[1] == "grok" {
+            app.setActivationPolicy(.accessory)
+            let out = URL(fileURLWithPath: args[2], isDirectory: true)
+            try! FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+            let state = ServiceController.shared
+            for (scenario, page) in [("grok", Page.grok), ("grokfirst", .grok), ("grokwait", .grok), ("grokclients", .clients), ("grokhome", .accounts)] {
+                Fixture.load(scenario, into: state)
+                AppNavigation.shared.show(page)
+                _ = render(DashboardView(), size: NSSize(width: 1120, height: 800), appearance: scenario == "grokwait" ? "dark" : "light", to: out.appendingPathComponent(scenario + ".png"))
+            }
+            _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: "light", to: out.appendingPathComponent("grokmenu.png"))
+            exit(0)
+        }
         if args.count >= 2 && args[1] == "interact" {
             exit(Int32(interact()))
         }

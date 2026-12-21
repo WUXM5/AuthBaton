@@ -10,6 +10,14 @@ Antigravity accounts are only kept here, never renewed. `/v1/sync.put` stores a 
 
 A device can pair with the role `lease` (`/v1/pair.begin` with `"role": "lease"`). The admin page shows the role before you approve it. Such a device can only list accounts and lease short-lived access: it cannot import, take back, remove or change an account, and it neither sees nor gets Antigravity accounts. Use it for a machine that only runs work with your accounts. `/v1/lease` accepts `min_validity_s` (3600 at most): when the access would not last that long, the account is renewed in that reply, so a device that hands the access on to work in progress has the new one before the old one stops working.
 
+## Grok directory and authorization
+
+Updated devices use a separate `grok.directory` protocol. The default Worker supports an opt-in masked directory and independent sign-in per device. Older clients and lease-only devices cannot access Grok credentials.
+
+Only an authorized deployment that has verified renewal across two devices should bind the private `GROK_ISSUER` service. Its two RPC methods must implement `GrokIssuer` in `src/grok.ts`, independently verify issuer, user and team, and renew only grants approved for CLI use. No issuer service or issuer secrets ship here. An ordinary third-party OAuth registration is insufficient.
+
+Resolve ambiguous transfers by operation ID. An unknown refresh outcome stops further rotation. Revocation prevents new leases. Already issued tokens may remain valid until expiry. For immediate revocation, use the official account service. Transfer custody back before removing the binding.
+
 ## Worker configuration
 
 | Name | Type | Description |

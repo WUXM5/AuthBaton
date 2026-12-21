@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A macOS menu-bar app that manages several Codex (ChatGPT), Claude Code and Antigravity desktop subscription accounts: sign-in, token renewal, quota and switching. You keep using the official clients; AuthBaton only handles the accounts and their credentials. When an account runs low, AuthBaton can use a reset or pass the baton to another account, so your work keeps going.
+A macOS menu-bar app that manages several Codex (ChatGPT), Claude Code, Antigravity desktop and Grok Build CLI subscription accounts: sign-in, token renewal, quota and switching. You keep using the official clients; AuthBaton only handles the accounts and their credentials. When an account runs low, AuthBaton can use a reset or pass the baton to another account, so your work keeps going.
 
 The interface is in Chinese.
 
@@ -35,6 +35,15 @@ The interface is in Chinese.
 
 > [!TIP]
 > Claude accounts in the same Team organization share the prompt cache. After a switch, the next request still reads the conversation's cache, so the new account does not write the whole context to the cache again. In our test (Claude Code 2.1.303, Haiku 5.5 and Opus 5.5, five switches back and forth in one conversation), the first request after every switch read the entire earlier prefix from the cache (99.9%). Accounts in different organizations were not tested.
+
+## Grok Build CLI
+
+Open Grok to inspect the local sign-in. Confirm the user and team before adding the account. A new login runs in an isolated directory. The official CLI renews native sign-ins. Checking a backup account does not change the current one.
+
+- Confirm the terminal startup setting to opt into Leader for future `grok` launches. Use `grok --no-leader` for one session. Restore only touches settings AuthBaton wrote that are still unchanged.
+- Windows sharing a leader also share a login. Queue a switch, then confirm once all requests, approvals, tools and background tasks have finished. The next request may carry prior conversation context. Use a separate group and a new session across teams. The CLI cannot prove group idleness, so unattended switches remain disabled. Verify the new identity in the original window.
+- The Grok usage filter reads local `usage.json` files. It counts model calls, groups by turn completion time, and keeps CLI-reported costs separate from API estimates. Records without reliable account evidence remain unattributed.
+- The [personal Worker](cloud/README.md) defaults to a masked directory and per-device login. Custody requires an approved issuer, a device grant and a dedicated directory. External sources start as view-only and require separate authorization for Grok. Existing pi permissions stay unchanged.
 
 ## Security boundaries
 

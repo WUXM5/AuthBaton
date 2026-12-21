@@ -1,0 +1,118 @@
+import Foundation
+
+struct GrokRequest: Encodable, Sendable {
+    let action: String
+    var account: String?
+    var enabled: Bool?
+    var confirm: Bool?
+    var number: Int?
+    var ids: [String]?
+    var expected: String?
+}
+
+struct GrokStatus: Decodable, Equatable, Sendable {
+    struct Reading: Decodable, Equatable, Sendable {
+        let remaining: Double
+        let checked: Double
+        let end: Double
+        let period: String
+        let prepaid: Int?
+        let used: Int?
+        let cap: Int?
+        var percent: Int { Int(ceil(min(100, max(0, remaining)))) }
+    }
+    struct Account: Decodable, Equatable, Sendable, Identifiable {
+        let id: String
+        let label: String
+        let team: String
+        let quota: Reading?
+        let expires: Double?
+        let error: String?
+        let participate: Bool
+        let eligible: Bool
+        let slack: Double?
+        var usable: Reading? {
+            guard let quota, error == nil, quota.end > Date().timeIntervalSince1970,
+                  Date().timeIntervalSince1970 - quota.checked < 600 else { return nil }
+            return quota
+        }
+    }
+    struct Review: Decodable, Equatable, Sendable {
+        let id, label: String
+        let team: String?
+    }
+    let review: Review?
+    struct Pending: Decodable, Equatable, Sendable {
+        let target: String
+        let at: Double
+        let auto: Bool
+    }
+    struct Record: Decodable, Equatable, Sendable {
+        let time: Double
+        let group: Int
+        let message: String
+        let ok: Bool
+    }
+    struct Device: Decodable, Equatable, Sendable, Identifiable {
+        let id, label: String
+        let pending, permitted: Bool
+        let last: Double?
+    }
+    struct CloudRow: Decodable, Equatable, Sendable, Identifiable {
+        let id, label, state: String
+        let creator, granted, requested, automatic: Bool
+        let devices: [Device]?
+        let expires, lastUsed: Double?
+        var status: String {
+            if state == "directory" { return "仅同步目录" }
+            if state == "uncertain" { return "需要重新授权" }
+            if state == "importing" || state == "exporting" { return "正在交接" }
+            if !granted { return requested ? "等待批准" : "仅同步目录" }
+            return automatic ? "云端续期" : "已暂停续期"
+        }
+    }
+    struct External: Decodable, Equatable, Sendable, Identifiable {
+        let id, label, source: String
+        let allowed, granted, joined: Bool
+        let checked, remaining, reset: Double?
+    }
+    struct Remote: Decodable, Equatable, Sendable {
+        let paired, enabled, custody, transfer: Bool
+        let rows: [CloudRow]
+        let external: [External]
+        let sources: Int
+        let binding: String?
+        let leaseStatus: String?
+    }
+    let installed, busy, edited, managed, smart, automatic: Bool
+    let accounts: [Account]
+    let cli, version, login, team, active, message, userCode: String?
+    let group, limit: Int
+    let hold, checked: Double
+    let dir: String
+    let windows: Int?
+    let leader: Bool?
+    let records: [Record]
+    let remote: Remote
+    let pending: Pending?
+    var groupName: String { group == 0 ? "默认组" : "独立组" }
+    var current: Account? { accounts.first { $0.id == active } }
+    var next: Account? {
+        if let pending { return accounts.first { $0.id == pending.target } }
+        let candidates = accounts.filter { $0.id != active && $0.eligible && $0.participate && ($0.usable?.remaining ?? -1) > Double(limit) }
+        if smart && hold < Date().timeIntervalSince1970 && candidates.allSatisfy({ $0.slack != nil }) {
+            return candidates.min { ($0.slack ?? .infinity) < ($1.slack ?? .infinity) }
+        }
+        return candidates.first
+    }
+    var connection: String {
+        if let windows { return "Leader 已连接 · \(windows) 个客户端" }
+        return leader == true ? "下次启动时检查连接" : "尚未连接 Leader"
+    }
+}
+
+extension ServiceController {
+    func grok(_ request: GrokRequest) async {
+        await accountOperation("accounts.grok", params: LoginParams(grok: request))
+    }
+}

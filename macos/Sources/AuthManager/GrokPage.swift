@@ -1,0 +1,655 @@
+import SwiftUI
+
+private func dollars(_ cents: Int) -> String { String(format: "$%.2f", Double(cents) / 100) }
+
+extension GrokStatus.Reading {
+    var due: When.Due? { When.due(Date(timeIntervalSince1970: end)) }
+    var clock: String { due?.clockText("回满") ?? "等待重新查询" }
+}
+
+private struct GrokPrompt: Identifiable {
+    let id = UUID()
+    let title: String
+    let detail: String
+    let button: String
+    let request: GrokRequest
+    init(_ title: String, _ detail: String, _ button: String, _ request: GrokRequest) {
+        self.title = title
+        self.detail = detail
+        self.button = button
+        self.request = request
+    }
+}
+private struct ConfirmGrok: View {
+    @EnvironmentObject private var service: ServiceController
+    @Environment(\.dismiss) private var dismiss
+    let prompt: GrokPrompt
+    var body: some View {
+        SheetScaffold(title: prompt.title, width: 430) {
+            Text(prompt.detail).font(.system(size: 13)).foregroundStyle(Palette.ink2)
+                .fixedSize(horizontal: false, vertical: true).lineSpacing(4)
+        } actions: {
+            Button("取消") { dismiss() }.buttonStyle(.pill(.secondary, height: 27)).keyboardShortcut(.cancelAction)
+            Button(prompt.button) {
+                var req = prompt.request
+                req.confirm = true
+                dismiss()
+                Task { await service.grok(req) }
+            }.buttonStyle(.pill(.primary, height: 27))
+        }
+    }
+}
+
+private struct GrokStartup: View {
+    @EnvironmentObject private var service: ServiceController
+    @Environment(\.dismiss) private var dismiss
+    let status: GrokStatus
+    @State private var enabled = true
+    var body: some View {
+        SheetScaffold(title: "终端启动方式", width: 448) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("直接启动时启用无感换号").font(.system(size: 13, weight: .semibold))
+                    Text("开启后直接输入 grok 即可。").foregroundStyle(Palette.ink3)
+                }
+                Spacer()
+                Toggle("Leader", isOn: $enabled).toggleStyle(.switch).controlSize(.small)
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                HStack { Text(status.dir + "/config.toml").lineLimit(1).truncationMode(.middle); Spacer(); Pill("预览") }
+                Divider()
+                Text("[cli]\nuse_leader = \(enabled ? "true" : "false")").font(.system(size: 12, design: .monospaced))
+            }.padding(13).loopPanel()
+            Text("只影响这台 Mac 以后新开的交互终端。同组窗口共享登录。单次跳过可用 grok --no-leader。")
+                .fixedSize(horizontal: false, vertical: true)
+            if status.managed {
+                Text("已检测到其他登录或自定义配置，原设置会保留。请先切到空白独立组。").foregroundStyle(Palette.attentionText)
+            } else {
+                Text("登录助手需在选择云端或外部账号时单独确认。").foregroundStyle(Palette.ink3)
+            }
+        } actions: {
+            if status.edited {
+                Button("恢复原设置") { apply(.init(action: "restore", confirm: true)) }.buttonStyle(.plain)
+                Spacer()
+            }
+            Button("取消") { dismiss() }.buttonStyle(.pill(.secondary, height: 27)).keyboardShortcut(.cancelAction)
+            Button("应用") { apply(.init(action: "leader", enabled: enabled, confirm: true)) }
+                .buttonStyle(.pill(.primary, height: 27)).disabled(status.managed)
+        }.font(.system(size: 12))
+    }
+    private func apply(_ req: GrokRequest) { dismiss(); Task { await service.grok(req) } }
+}
+
+private struct GrokMeter: View {
+    let reading: GrokStatus.Reading
+    var compact = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 3 : 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text("\(reading.percent)").font(.system(size: compact ? 12 : 37, weight: .bold)).kerning(compact ? 0 : -1)
+                Text("%").font(.system(size: compact ? 11 : 16, weight: .semibold))
+                if compact { Spacer() }
+                Text(reading.period + (compact ? "额度" : "额度剩余")).font(.system(size: 11)).foregroundStyle(Palette.ink3)
+            }
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Palette.soft)
+                    Capsule().fill(Palette.brand).frame(width: proxy.size.width * reading.remaining / 100)
+                }
+            }.frame(height: compact ? 4 : 14)
+            HStack {
+                Text(reading.clock)
+                if !compact, let n = reading.due?.soonMinutes { Text("\(n) 分钟后").foregroundStyle(Palette.ink3) }
+            }.font(.system(size: compact ? 10.5 : 12)).foregroundStyle(Palette.ink2)
+        }.monospacedDigit()
+    }
+}
+
+struct GrokPage: View {
+    @EnvironmentObject private var service: ServiceController
+    @State private var prompt: GrokPrompt?
+    @State private var startup = false
+    @State private var records = false
+    @State private var wide = false
+    @State private var showFees = false
+    @State private var adding = false
+    @State private var leadAfterImport = false
+
+    var body: some View {
+        Group {
+            if let s = service.directories.grok {
+                PageScaffold(title: "Grok", subtitle: Text(subtitle(s)), provider: "grokbuild", spacing: 13) {
+                    RefreshPill(checkedAt: s.checked > 0 ? s.checked : nil, busy: s.busy) { run(.init(action: "refresh")) }
+                    settings(s)
+                    add(s)
+                } content: {
+                    messages(s)
+                    if s.group == 1 && s.remote.binding != nil {
+                        Text(s.remote.leaseStatus ?? "等待独立组领取登录").foregroundStyle(Palette.ink2)
+                    } else if s.accounts.isEmpty { discovery(s) }
+                    else {
+                        if let current = s.current { stage(s, current) }
+                        else { discovery(s) }
+                        relay(s)
+                        queue(s)
+                    }
+                    if s.remote.paired || s.remote.binding != nil { GrokCloudCard(status: s) }
+                    if s.remote.sources > 0 { external(s) }
+                }
+                .sheet(isPresented: $startup) { GrokStartup(status: s) }
+                .sheet(isPresented: $records) { history(s) }
+                .onAppear { if s.checked == 0 && !s.busy { run(.init(action: "inspect")) } }
+                .onChange(of: s.busy) { _, busy in
+                    if !busy && leadAfterImport {
+                        leadAfterImport = false
+                        if s.current != nil && s.leader != true { startup = true }
+                    }
+                }
+            } else {
+                PageScaffold(title: "Grok") { Text("等待连接账号服务…") }
+            }
+        }
+        .sheet(item: $prompt) { ConfirmGrok(prompt: $0) }
+    }
+
+    private func run(_ request: GrokRequest) { Task { await service.grok(request) } }
+    private func subtitle(_ s: GrokStatus) -> String {
+        if let row = s.current { return "\(s.accounts.count) 个账号 · \(s.groupName)登录 \(row.label) · Grok CLI" }
+        return "\(s.groupName) · \(s.installed ? "Grok CLI " + (s.version ?? "") : "未安装 Grok CLI")"
+    }
+    private func messages(_ s: GrokStatus) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if s.busy {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("正在检查登录或额度…")
+                    if let code = s.userCode { Text("设备码 \(code)").textSelection(.enabled) }
+                    Spacer()
+                    Button("停止等待") { run(.init(action: "stop")) }.buttonStyle(.plain)
+                }
+            } else if let message = service.accountError ?? s.message {
+                Text(message).foregroundStyle(Palette.deep).textSelection(.enabled)
+            }
+            if let review = s.review {
+                HStack {
+                    Text("确认新登录").fontWeight(.medium)
+                    AccountText(name: review.label)
+                    Text(review.team ?? "个人")
+                    Spacer()
+                    Button("放弃") { run(.init(action: "discard")) }.buttonStyle(.pill(.secondary, height: 24))
+                    Button("保存到本机") { run(.init(action: "accept", account: review.id, confirm: true)) }
+                        .buttonStyle(.pill(.primary, height: 24))
+                }.padding(12).loopCard().disabled(s.busy)
+            }
+            if s.group == 1 {
+                Text("使用独立配置目录启动").fontWeight(.medium)
+                Text("GROK_HOME=\"$HOME/.grok-authbaton\" grok --leader --leader-socket \"$HOME/.grok-authbaton/leader.sock\"")
+                    .font(.system(size: 11, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            if s.leader != true && s.current != nil && !s.managed {
+                HStack {
+                    Text("以后直接输入 grok 即可启用 Leader。")
+                    Spacer()
+                    Button("设置启动方式") { startup = true }.buttonStyle(.pill(.secondary, height: 23))
+                }.padding(10).background(Palette.wash, in: RoundedRectangle(cornerRadius: 10))
+            }
+        }.font(.system(size: 12))
+    }
+    private func add(_ s: GrokStatus) -> some View {
+        Button { adding = true } label: {
+            HStack(spacing: 5) {
+                Icon(.plus, size: 12, color: .white, weight: 2)
+                Text("添加账号")
+            }
+        }
+        .buttonStyle(.pill(.primary, height: 27)).disabled(s.busy)
+        .popover(isPresented: $adding, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 12) {
+                Button("检查本机登录") { adding = false; run(.init(action: "inspect")) }
+                Button("浏览器登录…") { adding = false; login(false) }
+                Button("设备码登录…") { adding = false; login(true) }
+                Button("从个人云端选择…") { adding = false; AppNavigation.shared.show(.cloud) }
+            }.buttonStyle(.plain).padding(16)
+        }
+    }
+    private func login(_ device: Bool, account: String? = nil) {
+        prompt = .init(device ? "设备码登录" : "在浏览器登录 Grok",
+                       "只在临时目录启动官方 Grok CLI。授权后请核对用户和团队，确认后才保存在本机。当前窗口不受影响。\(device ? "请按官方页面提示输入设备码。" : "")",
+                       "继续", .init(action: device ? "device" : "browser", account: account))
+    }
+    private func settings(_ s: GrokStatus) -> some View {
+        Menu("换号与设置") {
+            Button("终端启动方式…") { startup = true }
+            Button("检查连接") { run(.init(action: "inspect")) }
+            Menu("窗口组") {
+                Button("默认组") { run(.init(action: "group", number: 0)) }
+                Button("独立组") { run(.init(action: "group", number: 1)) }
+            }
+            Menu("额度见底线 · \(s.limit)%") {
+                ForEach([0, 1, 2, 3, 5, 10], id: \.self) { n in
+                    Button("\(n)%") { run(.init(action: "limit", number: n)) }
+                }
+            }
+            Button("个人云端与设备权限") { AppNavigation.shared.show(.cloud) }
+            Button("客户端与服务") { AppNavigation.shared.show(.clients) }
+            Button("执行记录") { records = true }
+        }.fixedSize().disabled(s.busy)
+    }
+    private func discovery(_ s: GrokStatus) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                GlyphTile(provider: "grokbuild", size: 36)
+                VStack(alignment: .leading) {
+                    Text(s.login == nil ? "添加 Grok 账号" : "发现已登录的 Grok 账号").font(.system(size: 17, weight: .semibold))
+                    Text(s.dir).foregroundStyle(Palette.ink3).textSelection(.enabled)
+                }
+                Spacer()
+                Pill(s.managed ? "其他登录方式" : "尚未接管")
+            }
+            if let login = s.login {
+                HStack {
+                    Seal(login, style: .inUse, size: 24)
+                    AccountText(name: login)
+                    Text(s.team ?? "").foregroundStyle(Palette.ink3)
+                }.padding(12).frame(maxWidth: .infinity, alignment: .leading).loopPanel()
+            }
+            Text(s.managed ? "已有登录助手、自定义认证或密钥设置。请保留原配置，改用独立组。" :
+                 "加入后可查看套餐额度、管理登录与接力。新账号先保存在这台 Mac，不会自动上传云端。")
+                .foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                if s.login != nil && !s.managed {
+                    Button("加入 AuthBaton") {
+                        leadAfterImport = true
+                        run(.init(action: "adopt", confirm: true))
+                    }.buttonStyle(.pill(.primary, height: 27))
+                } else if s.installed {
+                    Button("浏览器登录") { login(false) }.buttonStyle(.pill(.primary, height: 27))
+                    Button("设备码登录") { login(true) }.buttonStyle(.pill(.secondary, height: 27))
+                } else {
+                    Text("请先安装官方 Grok Build CLI，再点「检查连接」。")
+                }
+                Button("检查连接") { run(.init(action: "inspect")) }.buttonStyle(.pill(.secondary, height: 27))
+            }.disabled(s.busy)
+        }.padding(20).loopCard()
+    }
+    private func stage(_ s: GrokStatus, _ a: GrokStatus.Account) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("在用 · \(s.groupName)").font(.system(size: 13, weight: .semibold))
+            VStack(spacing: 0) {
+                HStack(spacing: 9) {
+                    Icon(.terminal, size: 15, color: Palette.deep)
+                    Text("Grok CLI").fontWeight(.semibold).foregroundStyle(Palette.deep)
+                    Divider().frame(height: 20)
+                    Seal(a.label, style: .inUse, size: 21)
+                    AccountText(name: a.label).fontWeight(.semibold)
+                    Text(a.team).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                    Spacer()
+                    Button { run(.init(action: "inspect")) } label: { Pill(s.connection, style: .brand) }.buttonStyle(.plain)
+                    accountMenu(s, a)
+                }.padding(.horizontal, 15).frame(height: 45).background(Palette.wash.opacity(0.65))
+                HStack(spacing: 23) {
+                    if let q = a.usable { GrokMeter(reading: q).frame(maxWidth: .infinity) }
+                    else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("套餐额度暂不可读").fontWeight(.semibold)
+                            Text(a.error ?? "等待重新查询").foregroundStyle(Palette.ink3)
+                            if let q = a.quota { Text("上次查询 \(When.text(q.checked)) · \(q.percent)%").foregroundStyle(Palette.ink3) }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if let q = a.usable, q.prepaid != nil || q.used != nil {
+                        Divider()
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack {
+                                Text("额外消费").fontWeight(.medium)
+                                Spacer()
+                                Button("费用说明  ⓘ") { showFees.toggle() }.buttonStyle(.plain).foregroundStyle(Palette.deep)
+                                    .popover(isPresented: $showFees) {
+                                        Text("套餐额度与额外消费分开计算。是否继续付费由 xAI 设置决定。AuthBaton 不会购买额度或改变扣费开关。")
+                                            .frame(width: 256).padding(16)
+                                    }
+                            }
+                            HStack(spacing: 24) {
+                                if let cents = q.prepaid { amount("预付余额", dollars(cents)) }
+                                if let spent = q.used { amount(q.cap == nil ? "本月已用" : "本月已用 / 上限", dollars(spent) + (q.cap.map { " / " + dollars($0) } ?? "")) }
+                            }
+                        }.frame(maxWidth: .infinity)
+                    }
+                }.padding(.horizontal, 19).padding(.vertical, 14).fixedSize(horizontal: false, vertical: true)
+                Divider()
+                HStack {
+                    Pill("官方 CLI 续期", style: .brand)
+                    Pill("≤ \(s.limit)%")
+                    Spacer()
+                    if let q = a.quota { Text("最近核对 \(When.text(q.checked))").foregroundStyle(Palette.ink3) }
+                    Button("查询额度") { run(.init(action: "check", account: a.id)) }.buttonStyle(.plain).foregroundStyle(Palette.deep)
+                }.font(.system(size: 11.5)).frame(height: 42).padding(.horizontal, 15)
+            }.loopCard()
+        }
+    }
+    private func amount(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 11.5)).foregroundStyle(Palette.ink3)
+            Text(value).font(.system(size: 20, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.65).monospacedDigit()
+        }
+    }
+    private func switchTo(_ a: GrokStatus.Account, _ s: GrokStatus) {
+        let waiting = s.pending?.target == a.id
+        let queue = s.windows != nil && !waiting
+        let title = queue ? "本轮结束后换到 \(a.label)？" : "换到 \(a.label)？"
+        let desc = queue ? "当前请求继续使用原账号。先排队，等同组任务结束后再确认。" :
+            (s.windows == nil ? "把登录写入所选组，普通终端下次启动时生效。" :
+                "请确认所有窗口、工具、审批和后台任务均已结束。当前版本无法自动确认整组空闲。")
+        prompt = .init(title, "\(s.groupName) · \(s.connection)\n\(desc)\n同组窗口会共享登录，后续请求可能带上之前的会话内容。", queue ? "安排换号" : waiting ? "整组已空闲，确认换号" : "确认换号", .init(action: queue ? "queue" : "switch", account: a.id, expected: s.active))
+    }
+    @ViewBuilder private func relay(_ s: GrokStatus) -> some View {
+        if let a = s.next {
+            HStack(spacing: 10) {
+                Icon(s.pending != nil ? .clock : .relay, size: 16, color: Palette.deep)
+                if s.pending != nil {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("等待换到 \(a.label)").fontWeight(.semibold)
+                        Text("请确认同组窗口都已空闲。").font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                    }
+                    Spacer()
+                    Button("取消换号") { run(.init(action: "cancel")) }.buttonStyle(.pill(.secondary, height: 24))
+                } else {
+                    Text("下一个接力账号").fontWeight(.semibold)
+                    Seal(a.label, style: .inUse, size: 16)
+                    AccountText(name: a.label).fontWeight(.medium)
+                    if let q = a.usable { Text("\(q.percent)%　\(q.clock)").monospacedDigit() }
+                    Spacer()
+                    Text(s.automatic ? "到线后提醒" : "手动换号").font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                }
+                Button(s.pending != nil ? "核对并换号" : s.windows != nil ? "本轮结束后换上" : "下次启动使用") { switchTo(a, s) }
+                    .buttonStyle(.pill(.secondary, height: 25))
+            }.foregroundStyle(Palette.deep).padding(.horizontal, 15).frame(minHeight: 60)
+                .background(Palette.wash, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.brandLine)).disabled(s.busy)
+        }
+    }
+    private func accountMenu(_ s: GrokStatus, _ a: GrokStatus.Account) -> some View {
+        Menu {
+            Button("查询此账号额度") { run(.init(action: "check", account: a.id)) }
+            Button(a.participate ? "不参与接力" : "加入接力") { run(.init(action: "participate", account: a.id, enabled: !a.participate)) }
+            if s.active != a.id { Button("重新登录") { login(false, account: a.id) } }
+            if s.remote.paired {
+                Button("同步到个人云端…") {
+                    prompt = .init("同步 Grok 目录", "只同步脱敏标签和账号标识。登录和续期仍留在本机。", "同步", .init(action: "publish", account: a.id))
+                }.disabled(!s.remote.enabled)
+            }
+            Button("从本机移除…") {
+                prompt = .init("移除 \(a.label)？", "仅删除本机管理记录，不退出官方客户端，不删除会话或云端授权。", "移除", .init(action: "remove", account: a.id))
+            }.disabled(s.active == a.id)
+        } label: { Icon(.info, size: 14, color: Palette.ink3) }
+            .menuStyle(.borderlessButton).fixedSize().disabled(s.busy)
+    }
+
+
+    private func queue(_ s: GrokStatus) -> some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 9) {
+                Icon(.relay, size: 14, color: Palette.deep)
+                Text("自动接力队列").fontWeight(.semibold)
+                Text("\(s.accounts.filter(\.participate).count) 个参与").foregroundStyle(Palette.ink3)
+                Menu(s.smart ? "按富余时间" : "手动顺序") {
+                    Button("手动顺序") { run(.init(action: "smart", enabled: false)) }
+                    Button("按富余时间") { run(.init(action: "smart", enabled: true)) }
+                }.fixedSize()
+                Spacer()
+                Toggle("到线排队", isOn: Binding(get: { s.automatic }, set: { on in
+                    if on {
+                        prompt = .init("开启到线排队？", "只比较已验证的独立额度池。无法确认收费方式、账号归属或任务状态时不自动换号。", "开启", .init(action: "automatic", enabled: true))
+                    } else { run(.init(action: "automatic", enabled: false, confirm: true)) }
+                })).toggleStyle(.switch).controlSize(.mini)
+                Button("执行记录") { records = true }.buttonStyle(.pill(.secondary, height: 24))
+                PillSegments(segments: [.init(value: false, title: "紧凑"), .init(value: true, title: "展开")], selection: wide) { wide = $0 }
+            }.font(.system(size: 12)).padding(.bottom, 2)
+            if s.smart && s.accounts.contains(where: { $0.participate && $0.slack == nil }) {
+                Text("消耗样本不足时保留手动顺序。").font(.system(size: 11)).foregroundStyle(Palette.ink3)
+            }
+            ForEach([true, false], id: \.self) { participates in
+                let rows = s.accounts.filter { $0.participate == participates }
+                if !participates && !rows.isEmpty {
+                    Text("不参与接力").fontWeight(.semibold).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 7)
+                }
+                ForEach(Array(rows.enumerated()), id: \.element.id) { i, a in
+                    accountRow(s, a, i).draggable(a.id)
+                        .dropDestination(for: String.self) { items, _ in
+                            var ids = s.accounts.map(\.id)
+                            guard let source = items.first, let from = ids.firstIndex(of: source),
+                                  let to = ids.firstIndex(of: a.id), from != to else { return false }
+                            ids.insert(ids.remove(at: from), at: to)
+                            run(.init(action: "order", ids: ids))
+                            return true
+                        }
+                }
+            }
+        }.disabled(s.busy)
+    }
+
+    private func accountRow(_ s: GrokStatus, _ a: GrokStatus.Account, _ i: Int) -> some View {
+        let active = a.id == s.active
+        let next = a.id == s.next?.id
+        return HStack(spacing: 10) {
+            Image(systemName: "circle.grid.2x2.fill").font(.system(size: 10)).foregroundStyle(Palette.ink3)
+            if a.participate { Pill("第 \(i + 1) 位", style: next ? .brand : .neutral, small: true) }
+            Seal(a.label, style: .inUse, size: wide ? 24 : 16)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    AccountText(name: a.label).fontWeight(.semibold).lineLimit(1)
+                    if active { Pill("在用", style: .brand) }
+                    if s.pending?.target == a.id { Pill("等待换号", style: .brand) }
+                    Text(a.team).foregroundStyle(Palette.ink3).lineLimit(1)
+                }
+                if wide {
+                    Text(a.expires.map { "登录有效至 " + When.text($0) } ?? "由官方 CLI 维护登录").foregroundStyle(Palette.ink3)
+                }
+            }
+            Spacer(minLength: 4)
+            if active && !wide { Text("↑ 在上方").foregroundStyle(Palette.ink3) }
+            else {
+                if let q = a.usable { GrokMeter(reading: q, compact: !wide).frame(maxWidth: 250) }
+                else { Button(a.error ?? "查询额度") { run(.init(action: "check", account: a.id)) }.lineLimit(1).buttonStyle(.plain) }
+                if !active {
+                    if a.eligible {
+                        Button("换上") { switchTo(a, s) }.buttonStyle(.pill(.secondary, height: 23))
+                    } else { Pill("需独立组", style: .attention) }
+                }
+            }
+            accountMenu(s, a)
+        }
+        .font(.system(size: 12)).padding(.horizontal, 11).padding(.vertical, active && !wide ? 6 : 9)
+        .background(active ? Color.clear : Palette.card, in: RoundedRectangle(cornerRadius: 11))
+        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(next ? Palette.brand : Palette.edge,
+                 style: StrokeStyle(lineWidth: next ? 1.2 : 0.7, dash: active ? [4, 3] : [])))
+    }
+
+    private func external(_ s: GrokStatus) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("外部来源").fontWeight(.semibold)
+            if s.remote.external.isEmpty { Text("已连接的来源暂未提供 Grok 账号。").foregroundStyle(Palette.ink3) }
+            ForEach(s.remote.external) { a in
+                HStack {
+                    Icon(.link, size: 14)
+                    Text(a.label).fontWeight(.medium)
+                    Text(a.source).foregroundStyle(Palette.ink3)
+                    Pill(!a.granted ? "只看" : a.joined ? "已参与" : a.allowed ? "可在本机使用" : "只看")
+                    Spacer()
+                    if let n = a.remaining, let t = a.checked { Text("\(Int(n))% · \(When.text(t)) 读取") }
+                    if a.granted {
+                        Menu("权限") {
+                            if a.allowed {
+                                Button("在独立组使用…") { prompt = .init("使用 \(a.label)", "仅在独立目录启用登录助手，来源负责续期。", "确认", .init(action: "external-use", account: a.id)) }
+                                if !a.joined { Button("加入接力…") { prompt = .init("加入手动接力", "使用时才向来源领取短期登录。", "加入", .init(action: "external-join", account: a.id)) } }
+                                Button("改为只看…") { prompt = .init("改为只看", "停止新领取，既有授权在到期前可能仍有效。", "确认", .init(action: "external-allow", account: a.id, enabled: false)) }
+                            } else {
+                                Button("允许本机使用…") { prompt = .init("授权 \(a.label)", "使用范围仅限 Grok CLI，不会转存到个人云端。加入接力需另行确认。", "允许", .init(action: "external-allow", account: a.id, enabled: true)) }
+                            }
+                        }.fixedSize()
+                    }
+                }
+            }
+        }.padding(15).loopCard()
+    }
+
+    private func history(_ s: GrokStatus) -> some View {
+        SheetScaffold(title: "执行记录", lead: "仅保存在本机，按本机时区显示。", width: 510) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if s.records.isEmpty { Text("暂无执行记录") }
+                    ForEach(Array(s.records.enumerated()), id: \.offset) { _, r in
+                        HStack {
+                            Icon(r.ok ? .check : .alert, size: 13)
+                            Text(Date(timeIntervalSince1970: r.time).formatted(date: .numeric, time: .standard)).monospacedDigit()
+                            Pill(r.group == 0 ? "默认组" : "独立组")
+                            Text(r.message)
+                            Spacer()
+                        }.font(.system(size: 12))
+                    }
+                }
+            }.frame(height: 290)
+        } actions: { Button("完成") { records = false }.buttonStyle(.pill(.primary)) }
+    }
+}
+
+struct GrokOverview: View {
+    @EnvironmentObject private var service: ServiceController
+    let status: GrokStatus
+
+    private func title(_ provider: String, _ label: String) -> some View {
+        HStack {
+            GlyphTile(provider: provider)
+            Text(GlyphTile.name(provider)).font(.system(size: 13, weight: .semibold))
+            Spacer()
+            Seal(label, style: .inUse, size: 16)
+            AccountText(name: label).font(.system(size: 12, weight: .medium)).lineLimit(1)
+            Icon(.chevronRight, size: 11)
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            if let ag = service.directories.antigravity, let a = ag.currentAccount {
+                AccountButton { AppNavigation.shared.show(.antigravity) } label: {
+                    VStack(alignment: .leading, spacing: 14) {
+                        title("antigravity", a.label)
+                        QuotaFigures(account: ag.managed(a), size: 38) { EmptyView() }
+                    }
+                    .padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).loopCard()
+                }
+            }
+            AccountButton { AppNavigation.shared.show(.grok) } label: {
+                VStack(alignment: .leading, spacing: 12) {
+                    title("grokbuild", status.current?.label ?? "选择登录")
+                    if let q = status.current?.usable { GrokMeter(reading: q) }
+                    else { Text(status.current?.error ?? "等待查询额度").foregroundStyle(Palette.ink3) }
+                    HStack {
+                        Pill(status.groupName, style: .brand)
+                        Text(status.connection).foregroundStyle(Palette.ink3).lineLimit(1)
+                    }.font(.system(size: 11))
+                }
+                .padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).loopCard()
+            }
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct GrokClientCard: View {
+    @EnvironmentObject private var service: ServiceController
+    let status: GrokStatus
+    @State private var startup = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack {
+                GlyphTile(provider: "grokbuild")
+                Text("Grok CLI").fontWeight(.semibold)
+                if let version = status.version { Pill(version) }
+                Text(status.cli ?? "未安装").lineLimit(1).truncationMode(.middle).foregroundStyle(Palette.ink3).textSelection(.enabled)
+                Spacer()
+                Pill(status.connection, style: .brand)
+            }
+            HStack {
+                Text(status.groupName)
+                Text(status.leader == true ? "默认 Leader" : "沿用 CLI 设置")
+                Text(status.remote.binding != nil ? "独立组 · AuthBaton 助手" : "由 Grok 提供登录")
+                if status.checked > 0 { Text("核对于 \(When.text(status.checked))") }
+                Spacer()
+                Button("检查连接") { Task { await service.grok(.init(action: "inspect")) } }
+                Button("终端启动方式") { startup = true }
+            }.font(.system(size: 11.5)).buttonStyle(.pill(.secondary, height: 24))
+        }.padding(15).loopCard().sheet(isPresented: $startup) { GrokStartup(status: status) }
+    }
+}
+
+struct GrokCloudCard: View {
+    @EnvironmentObject private var service: ServiceController
+    let status: GrokStatus
+    @State private var prompt: GrokPrompt?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                GlyphTile(provider: "grokbuild")
+                Text("Grok · 个人云端").fontWeight(.semibold)
+                if status.remote.enabled { Pill(status.remote.custody ? "支持托管" : "目录同步", style: .brand) }
+                Spacer()
+                Button("同步目录") { Task { await service.grok(.init(action: "cloud-sync")) } }
+            }
+            Text(status.remote.custody ? "按设备授权，独立目录只领取短期登录。" : "目录只同步脱敏信息。当前需在每台 Mac 上分别登录。")
+                .font(.system(size: 11.5)).foregroundStyle(Palette.ink3)
+            if let message = status.message, AppNavigation.shared.page == .cloud {
+                Text(message).font(.system(size: 11.5)).foregroundStyle(Palette.deep)
+            }
+            if status.remote.transfer {
+                Button("中止未提交的交接…") { prompt = .init("中止交接", "先向云端核对。已提交的交接不会撤回。", "中止", .init(action: "abort-transfer")) }
+                Button("核对上次交接") { Task { await service.grok(.init(action: "resume-transfer", confirm: true)) } }
+            }
+            if status.remote.binding != nil {
+                Text(status.remote.leaseStatus ?? "已启用登录助手，在独立组启动 Grok 后检查登录。").font(.system(size: 11.5)).foregroundStyle(Palette.deep)
+                Button("解除独立组登录助手…") { prompt = .init("停止领取", "已签发的短期登录在到期前可能仍有效。", "解除", .init(action: "unbind")) }
+            }
+            ForEach(status.remote.rows) { a in
+                Divider()
+                HStack {
+                    AccountText(name: a.label)
+                    Pill(a.status)
+                    if let last = a.lastUsed { Text("上次领取 \(When.text(last))").foregroundStyle(Palette.ink3) }
+                    Spacer()
+                    controls(a)
+                }
+                ForEach(a.devices?.filter { $0.pending || $0.permitted } ?? []) { device in
+                    HStack {
+                        Icon(.mac, size: 13)
+                        Text(device.label)
+                        if let used = device.last { Text(When.text(used)) }
+                        Spacer()
+                        Button(device.pending ? "允许此设备…" : "撤销权限…") {
+                            prompt = .init(device.label, "只影响此设备对 \(a.label) 的新领取。既有短期授权在到期前可能仍有效。",
+                                           device.pending ? "允许" : "撤销", .init(action: device.pending ? "grant" : "revoke", account: a.id, expected: device.id))
+                        }
+                    }.padding(.leading, 22).font(.system(size: 11))
+                }
+            }
+        }.buttonStyle(.pill(.secondary, height: 24)).padding(15).loopCard().disabled(status.busy)
+            .sheet(item: $prompt) { ConfirmGrok(prompt: $0) }
+    }
+    @ViewBuilder private func controls(_ a: GrokStatus.CloudRow) -> some View {
+        if !a.granted {
+            Button("请求使用权限") { prompt = .init("申请使用权限", "批准后仍需单独选择账号，现有窗口保持原登录。", "请求", .init(action: "request", account: a.id)) }.disabled(a.requested)
+        } else if a.state == "ready" && status.remote.custody {
+            Button("在独立组使用…") { prompt = .init("由 AuthBaton 提供登录", "为 ~/.grok-authbaton 配置登录助手。新终端使用授权账号，不影响默认组。", "启用", .init(action: "cloud-use", account: a.id)) }
+            if a.creator {
+                Menu("管理续期") {
+                    Button(a.automatic ? "暂停自动续期" : "开启自动续期") { prompt = .init("更改续期设置", "已有授权仍会按上游时间到期。", "确认", .init(action: "automatic-cloud", account: a.id, enabled: !a.automatic)) }
+                    Button("转回本机…") { prompt = .init("转回本机续期", "其他设备将不能再领取此账号的登录。", "转回", .init(action: "from-cloud", account: a.id)) }
+                }.fixedSize()
+            }
+        } else if a.creator {
+            if status.remote.custody && (a.state == "directory" || a.state == "uncertain") {
+                Button("转到云端…") { prompt = .init("将续期交给个人云端", "仅用于已获准托管的账号。请先关闭仍在使用此登录的终端。确认后长期登录由个人云端保管。", "确认交接", .init(action: "to-cloud", account: a.id)) }
+            }
+            if a.state == "directory" {
+                Button("移出目录…") { prompt = .init("移出云端目录", "保留各台设备上的本机登录。", "移除", .init(action: "cloud-remove", account: a.id)) }
+            }
+        }
+    }
+}
