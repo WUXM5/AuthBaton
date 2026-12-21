@@ -168,16 +168,30 @@ pub fn codex_status(path: &Path, checked_at: u64) -> ProviderStatus {
 
 pub fn pi_status(path: &Path, checked_at: u64) -> ProviderStatus {
     let mut status = base("pi", "pi · OpenAI Codex", path);
-    if path
-        .parent()
-        .is_some_and(|root| root.join("extensions/authmanager-codex/index.ts").is_file())
-    {
+    let installed = |name: &str| {
+        path.parent().is_some_and(|root| {
+            root.join("extensions")
+                .join(name)
+                .join("index.ts")
+                .is_file()
+        })
+    };
+    let updated = installed("authbaton");
+    if updated || installed("authmanager-codex") {
         status.state = "configured";
         status.auth_kind = "AuthBaton 本机服务".into();
-        status.summary = "已安装统一账号插件；可在 pi 中选择 AuthManager Codex provider".into();
+        if updated {
+            status.name = "pi · Codex 与 Grok";
+        }
+        status.summary = if updated {
+            "已安装 AuthBaton 插件，可选择 Codex 或 Grok 账号"
+        } else {
+            "已安装旧版 Codex 插件，可升级至 AuthBaton"
+        }
+        .into();
         status
             .details
-            .push("共享账号管理中的 Codex 账号；默认跟随全局当前账号，任务中固定身份".into());
+            .push("可跟随当前账号或指定账号，任务中固定身份".into());
         status
             .details
             .push("pi 按需取得 Access；认证检查与续期仍由 AuthBaton 协调".into());
@@ -189,9 +203,7 @@ pub fn pi_status(path: &Path, checked_at: u64) -> ProviderStatus {
     };
     let Some(credential) = auth.get("openai-codex") else {
         status.summary = "尚未配置 openai-codex provider".into();
-        status
-            .details
-            .push("本页不检查其他 provider 的凭据".into());
+        status.details.push("本页不检查其他 provider 的凭据".into());
         return status;
     };
     status.auth_kind = "ChatGPT OAuth".into();

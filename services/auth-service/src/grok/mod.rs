@@ -1,6 +1,7 @@
 //! Grok Build. The official CLI owns native expiry/refresh. Account secrets
 //! stay in the existing Vault. UI snapshots are always constructed afresh.
 mod local;
+mod pi;
 mod remote;
 #[cfg(test)]
 mod tests;
@@ -965,6 +966,7 @@ type Work = JoinHandle<(Engine, Result<&'static str>, bool)>;
 pub struct Runtime {
     engine: Option<Engine>,
     job: Option<Work>,
+    pi_fetch: Option<pi::Fetch>,
     message: Option<String>,
     cancel: Arc<AtomicBool>,
     code: Arc<Mutex<Option<String>>>,
@@ -1094,6 +1096,9 @@ impl Runtime {
         Ok(())
     }
     pub fn tick(&mut self, cloud: &crate::cloud::Config, ext: &crate::external::Config) {
+        if self.pi_fetch.as_ref().is_some_and(pi::Fetch::expired) {
+            self.pi_fetch = None;
+        }
         if self.job.as_ref().is_some_and(JoinHandle::is_finished) {
             match self.job.take().unwrap().join() {
                 Ok((engine, result, quiet)) => {

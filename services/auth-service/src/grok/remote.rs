@@ -54,6 +54,9 @@ pub(super) struct Move {
     cloud: String,
     local: String,
     export: bool,
+    // Only a confirmed transfer may detach the native entry of a single-account Mac.
+    #[serde(default)]
+    native_group: Option<usize>,
 }
 #[derive(Default, Clone)]
 pub(super) struct Links {
@@ -102,6 +105,31 @@ fn source_owner(e: &Value) -> Result<String> {
     let t = clean(&e["identity"]["team_id"]).unwrap_or_default();
     Ok(hash(format!("{u}\0{t}").as_bytes()))
 }
+impl State {
+    pub(super) fn pi_targets(&self, cfg: &cloud::Config, selected: usize) -> Vec<pi::Target> {
+        if !cfg.paired || !self.enabled || !self.custody || self.endpoint != cfg.endpoint {
+            return vec![];
+        }
+        self.rows
+            .iter()
+            .filter(|r| r.granted && r.state == "ready")
+            .map(|r| pi::Target {
+                label: r.label.clone(),
+                owner: r.owner.clone(),
+                automatic: r.automatic,
+                current: selected == 1
+                    && self.selection.as_ref().is_some_and(|b| {
+                        !b.external
+                            && b.id == r.id
+                            && b.owner == r.owner
+                            && b.endpoint == cfg.endpoint
+                    }),
+                source: pi::Source::Cloud(r.id.clone(), r.version),
+            })
+            .collect()
+    }
+}
+
 impl Engine {
     pub(super) fn has_binding(&self) -> bool {
         self.state.remote.selection.is_some()
@@ -285,7 +313,7 @@ impl Engine {
                 json!({"label":label,"owner":row.owner.owner()}),
             )?;
         } else if r.action == "abort-transfer" {
-            let m = st.transfer.as_ref().ok_or("没有待核对的交接")?;
+            let m = st.transfer.clone().ok_or("没有待核对的交接")?;
             let body = json!({"id":m.cloud,"operation":m.op});
             let status = l.api(&self.platform, "grok.status", body.clone())?;
             if status["last"]["id"] == m.op
@@ -305,6 +333,16 @@ impl Engine {
                     },
                     body,
                 )?;
+            }
+            if !m.export && m.native_group.is_some() {
+                if !matches!(
+                    status["state"].as_str(),
+                    Some("directory" | "importing" | "uncertain")
+                ) {
+                    return Err("云端已接手续期，请先核对交接");
+                }
+                let login = self.vault(self.state.row(&m.local)?)?;
+                self.restore_native(m.native_group, &login, &m.local)?;
             }
             if m.export {
                 self.platform
@@ -347,6 +385,8 @@ impl Engine {
                         external: false,
                         endpoint: st.endpoint.clone(),
                     })?;
+                    self.state.selected = 1;
+                    self.seen = Observation::default();
                     return Ok("已为独立目录设置云端登录，启动后核对");
                 }
                 "to-cloud" | "from-cloud" => {
@@ -354,7 +394,11 @@ impl Engine {
                         return Err("未开放托管，或有交接待核对");
                     }
                     let export = r.action == "from-cloud";
+                    let mut native_group = None;
                     let local = if export {
+                        if st.selection.as_ref().is_some_and(|b| b.id == id) {
+                            return Err("请先解除独立组登录助手，再转回本机");
+                        }
                         a.owner[..32].into()
                     } else {
                         let local = self
@@ -363,12 +407,17 @@ impl Engine {
                             .iter()
                             .find(|x| x.owner.owner() == a.owner)
                             .ok_or("请先在本机添加对应账号")?;
-                        if self.state.groups.iter().any(|g| {
-                            g.active.as_ref() == Some(&local.id)
-                                || g.journal.is_some()
-                                || g.pending.is_some()
-                        }) {
-                            return Err("请先换到其他账号并关闭原窗口");
+                        if self
+                            .state
+                            .groups
+                            .iter()
+                            .any(|g| g.journal.is_some() || g.pending.is_some())
+                        {
+                            return Err("请先核对或取消排队中的换号");
+                        }
+                        native_group = self.native_source(local)?;
+                        if native_group.is_some() && r.enabled != Some(true) {
+                            return Err("请先确认将本机登录交给个人云端");
                         }
                         local.id.clone()
                     };
@@ -377,6 +426,7 @@ impl Engine {
                         cloud: id.into(),
                         local,
                         export,
+                        native_group,
                     });
                     self.save()?;
                     self.transfer(l)?;
@@ -413,14 +463,17 @@ impl Engine {
                 let grant = &result["grant"];
                 metadata["entry"]["key"] = grant["access"].clone();
                 metadata["entry"]["refresh_token"] = grant["renewal"].clone();
-                metadata["entry"]["expires_at"] = json!(
-                    chrono::DateTime::from_timestamp(
-                        grant["expires"].as_i64().ok_or("交接缺少期限")?,
-                        0
-                    )
-                    .ok_or("交接期限无效")?
-                    .to_rfc3339()
-                );
+                let expires = grant["expires"].as_u64().ok_or("交接缺少期限")?;
+                if date(&metadata["entry"]["expires_at"]) != Some(expires) {
+                    metadata["entry"]["expires_at"] = json!(
+                        chrono::DateTime::from_timestamp(
+                            i64::try_from(expires).map_err(|_| "交接期限无效")?,
+                            0
+                        )
+                        .ok_or("交接期限无效")?
+                        .to_rfc3339()
+                    );
+                }
                 let login = local::parse(
                     &json!({(metadata["scope"].as_str().ok_or("缺少登录范围")?):metadata["entry"]}),
                 )?
@@ -432,7 +485,11 @@ impl Engine {
                 call("grok.export.commit")?;
             }
             let login = local::parse(&self.platform.vault_read(&stage)?)?.ok_or("缺少暂存登录")?;
-            self.remember(&login, login.identity()?)?;
+            let group = self.platform.vault_read(&key)?["native_group"]
+                .as_u64()
+                .map(|n| n as usize);
+            let local_id = self.remember(&login, login.identity()?)?;
+            self.restore_native(group, &login, &local_id)?;
             self.state.remote.transfer = None;
             self.save()?;
             self.platform.vault_delete(&stage)?;
@@ -450,28 +507,130 @@ impl Engine {
                     if !renewal.is_string() || row.expires.is_none() {
                         return Err("此登录不支持转交续期");
                     }
-                    self.platform
-                        .vault_write(&key, &json!({"scope":login.scope,"entry":meta}))?;
+                    self.platform.vault_write(
+                        &key,
+                        &json!({"scope":login.scope,"entry":meta,"native_group":m.native_group}),
+                    )?;
                     l.api(&self.platform,"grok.import",json!({"id":m.cloud,"operation":m.op,"grant":{"access":access,"renewal":renewal,"owner":row.owner.owner(),"expires":row.expires}}))?;
                 } else if status["state"] != "importing" || status["operation"] != m.op {
                     return Err("云端交接状态已改变");
                 }
+                // Staging alone cannot issue leases. Remove the last native
+                // refresh authority under both CLI locks before the commit.
+                let _locks = self.detach_native(&row, m.native_group)?;
                 call("grok.import.commit")?;
             }
             self.platform.vault_delete(&row.key())?;
+            for group in &mut self.state.groups {
+                if group.active.as_ref() == Some(&m.local) {
+                    group.active = None;
+                }
+            }
             self.state.rows.retain(|r| r.id != m.local);
             self.state.remote.transfer = None;
             self.save()?;
         }
         Ok(())
     }
+    fn native_dir(&self, group: usize) -> Result<PathBuf> {
+        Ok(self.home.join(match group {
+            0 => ".grok",
+            1 => ".grok-authbaton",
+            _ => return Err("无效的 Grok 窗口组"),
+        }))
+    }
+
+    fn idle(dir: &Path) -> Result<()> {
+        #[cfg(not(test))]
+        if platform::matching_pids(|p| p.ends_with(b"/grok")).is_none_or(|v| !v.is_empty()) {
+            return Err("请先退出 Grok CLI，再交接续期");
+        }
+        if dir.join("leader.sock").exists() || local::managed(&local::config(dir)?.1) {
+            return Err("窗口组仍在运行或使用其他登录助手");
+        }
+        Ok(())
+    }
+
+    fn native_source(&self, row: &Row) -> Result<Option<usize>> {
+        let mut source = None;
+        for group in 0..2 {
+            let dir = self.native_dir(group)?;
+            if !dir.exists() {
+                continue;
+            }
+            local::check_dir(&dir)?;
+            if let Some(login) = local::read(&dir)? {
+                if login.native().is_err() || login.identity()? != row.owner {
+                    continue;
+                }
+                if login.fingerprint() != row.fingerprint || source.is_some() {
+                    return Err("本机登录已变化或另一组也在用，请先核对");
+                }
+                Self::idle(&dir)?;
+                source = Some(group);
+            }
+        }
+        Ok(source)
+    }
+
+    fn detach_native(&self, row: &Row, source: Option<usize>) -> Result<Vec<fs::File>> {
+        let mut locks = Vec::new();
+        for group in 0..2 {
+            let dir = self.native_dir(group)?;
+            if !dir.exists() {
+                continue;
+            }
+            local::check_dir(&dir)?;
+            locks.push(local::lock(&dir, "auth.json.lock")?);
+            locks.push(local::lock(&dir, "auth.json.commit.lock")?);
+        }
+        let current = self.native_source(row)?;
+        if let Some(group) = source {
+            let dir = self.native_dir(group)?;
+            Self::idle(&dir)?;
+            let file = dir.join("auth.json");
+            let raw = local::file(&file)?;
+            if current == Some(group) {
+                let login = self.vault(row)?;
+                if local::read(&dir)?.is_none_or(|l| l.map() != login.map()) {
+                    return Err("本机刚更新了登录，请中止并重新交接");
+                }
+                local::replace(&file, raw.as_deref(), b"{}\n", true)?;
+            } else if current.is_some() || raw.as_deref() != Some(b"{}\n") {
+                return Err("窗口组已更改，请中止并核对");
+            }
+        } else if current.is_some() {
+            return Err("本机开始使用此账号，请中止交接");
+        }
+        Ok(locks)
+    }
+
+    fn restore_native(&mut self, source: Option<usize>, login: &Login, id: &str) -> Result<()> {
+        let Some(group) = source else { return Ok(()) };
+        let dir = self.native_dir(group)?;
+        let file = dir.join("auth.json");
+        // Another login chosen since import always wins. Keep the returned
+        // account in the Vault without overwriting that selection.
+        if !dir.exists() || local::file(&file)?.as_deref() != Some(b"{}\n") {
+            return Ok(());
+        }
+        local::check_dir(&dir)?;
+        let _first = local::lock(&dir, "auth.json.lock")?;
+        let _second = local::lock(&dir, "auth.json.commit.lock")?;
+        Self::idle(&dir)?;
+        let raw = serde_json::to_vec(&login.map()).map_err(|_| "无法恢复本机登录")?;
+        local::replace(&file, Some(b"{}\n"), &raw, true)?;
+        self.state.groups[group].active = Some(id.to_owned());
+        Ok(())
+    }
+
     fn bind(&mut self, b: Binding) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         let dir = self.home.join(".grok-authbaton");
         platform::private_dir(&dir)?;
         local::check_dir(&dir)?;
         if self.state.remote.selection.is_some()
-            || dir.join("auth.json").exists()
+            || local::read(&dir)?.is_some()
             || dir.join("leader.sock").exists()
         {
             return Err("请先退出独立组并解除原登录");
@@ -526,12 +685,16 @@ impl Engine {
         result
     }
     fn unbind(&mut self) -> Result<()> {
-        self.state.remote.selection = None;
-        self.seen.lease_status = None;
-        self.save()?;
         let dir = self.home.join(".grok-authbaton");
+        if !dir.exists() {
+            self.state.remote.selection = None;
+            self.seen.lease_status = None;
+            return self.save();
+        }
         local::check_dir(&dir)?;
         let _lock = local::lock(&dir, ".authbaton-config.lock")?;
+        let _primary = local::lock(&dir, "auth.json.lock")?;
+        let _commit = local::lock(&dir, "auth.json.commit.lock")?;
         let (raw, mut doc) = local::config(&dir)?;
         if doc
             .get("auth")
@@ -539,6 +702,21 @@ impl Engine {
             .and_then(|x| x.as_str())
             == Some(helper_cmd(&self.root.join("grok-provider"))?.as_str())
         {
+            // Grok caches the leased bearer even after the command is removed.
+            // Retire only our own cached entry, never an independent sign-in.
+            let path = dir.join("auth.json");
+            let cached = local::file(&path)?;
+            if let Some(binding) = &self.state.remote.selection
+                && let Some(stamp) = platform::read_json(&self.root.join("grok-lease.json"))?
+                && stamp["id"] == binding.id
+                && stamp["owner"] == binding.owner
+                && let Some(login) = local::read(&dir)?
+                && login.entry["auth_mode"] == "external"
+                && !login.entry["refresh_token"].is_string()
+                && stamp["fingerprint"] == login.fingerprint()
+            {
+                local::replace(&path, cached.as_deref(), b"{}\n", true)?;
+            }
             if let Some(t) = doc["auth"].as_table_like_mut() {
                 t.remove("auth_provider_command");
             }
@@ -549,7 +727,9 @@ impl Engine {
                 false,
             )?;
         }
-        Ok(())
+        self.state.remote.selection = None;
+        self.seen.lease_status = None;
+        self.save()
     }
 }
 fn helper_cmd(path: &Path) -> Result<String> {

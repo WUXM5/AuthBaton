@@ -65,6 +65,7 @@ struct GrokStatus: Decodable, Equatable, Sendable {
         let expires, lastUsed: Double?
         var status: String {
             if state == "directory" { return "仅同步目录" }
+            if state == "verifying" || state == "rotating" { return "正在核对续期" }
             if state == "uncertain" { return "需要重新授权" }
             if state == "importing" || state == "exporting" { return "正在交接" }
             if !granted { return requested ? "等待批准" : "仅同步目录" }

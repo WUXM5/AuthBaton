@@ -438,7 +438,14 @@ fn handoff_handles_lost_commit_reply_without_releasing_a_second_renewal() {
     l.entry["expires_at"] = json!("2030-01-02T00:00:00Z");
     let identity = l.identity().unwrap();
     let owner = identity.owner();
-    e.remember(&l, identity).unwrap();
+    let row = e.remember(&l, identity).unwrap();
+    let dir = e.dir();
+    platform::private_dir(&dir).unwrap();
+    let file = dir.join("auth.json");
+    platform::write_json(&file, &l.map()).unwrap();
+    e.state.group_mut().active = Some(row);
+    e.save().unwrap();
+    let native = file.clone();
     let cfg = cloud::Config {
         paired: true,
         endpoint: "https://owned.example.invalid".into(),
@@ -472,6 +479,7 @@ fn handoff_handles_lost_commit_reply_without_releasing_a_second_renewal() {
             Ok(json!({}))
         }
         "grok.import.commit" => {
+            assert_eq!(fs::read(&native).unwrap(), b"{}\n");
             phase = "ready";
             last = json!({"id":v["operation"],"result":op});
             Err("测试答复丢失")
@@ -489,16 +497,60 @@ fn handoff_handles_lost_commit_reply_without_releasing_a_second_renewal() {
     }));
     e.remote(&req("cloud-sync"), &links).unwrap();
     assert!(e.remote(&req("to-cloud"), &links).is_err());
+    assert!(e.state.remote.transfer.is_none());
+    let mut transfer = req("to-cloud");
+    transfer.enabled = Some(true);
+    fs::write(dir.join("leader.sock"), b"active").unwrap();
+    assert!(e.remote(&transfer, &links).is_err());
+    assert!(e.state.remote.transfer.is_none());
+    assert_eq!(
+        local::read(&dir).unwrap().unwrap().fingerprint(),
+        l.fingerprint()
+    );
+    fs::remove_file(dir.join("leader.sock")).unwrap();
+    assert!(e.remote(&transfer, &links).is_err());
     let mut e = t.engine();
     assert!(e.state.remote.transfer.is_some());
     assert!(e.remote(&req("abort-transfer"), &links).is_err());
     e.remote(&req("resume-transfer"), &links).unwrap();
     assert!(e.state.rows.is_empty());
+    assert!(e.state.group().active.is_none());
+    assert!(local::read(&dir).unwrap().is_none());
+    // A fresh CLI caches a short bearer. Rebinding the same independent
+    // group must work, without deleting a later native login.
+    e.remote(&req("cloud-use"), &links).unwrap();
+    assert_eq!(e.state.selected, 1);
+    let isolated = e.dir();
+    let mut cached = login("a", "t");
+    cached.entry["auth_mode"] = json!("external");
+    cached.entry["refresh_token"] = Value::Null;
+    let stamp = json!({"id":"owned","owner":l.identity().unwrap().owner(),"fingerprint":cached.fingerprint()});
+    platform::write_json(&e.root.join("grok-lease.json"), &stamp).unwrap();
+    platform::write_json(&isolated.join("auth.json"), &cached.map()).unwrap();
+    e.remote(&req("unbind"), &links).unwrap();
+    assert!(local::read(&isolated).unwrap().is_none());
+    e.remote(&req("cloud-use"), &links).unwrap();
+    let other = login("different", "t");
+    platform::write_json(&isolated.join("auth.json"), &other.map()).unwrap();
+    e.remote(&req("unbind"), &links).unwrap();
+    assert_eq!(
+        local::read(&isolated).unwrap().unwrap().fingerprint(),
+        other.fingerprint()
+    );
+    e.state.selected = 0;
     assert!(e.remote(&req("from-cloud"), &links).is_err());
     let mut e = t.engine();
     assert!(e.state.remote.transfer.is_some());
     e.remote(&req("resume-transfer"), &links).unwrap();
     assert_eq!(e.state.rows.len(), 1);
+    assert_eq!(
+        e.state.group().active.as_deref(),
+        Some(e.state.rows[0].id.as_str())
+    );
+    assert_eq!(
+        local::read(&dir).unwrap().unwrap().fingerprint(),
+        l.fingerprint()
+    );
     assert_eq!(
         e.vault(&e.state.rows[0]).unwrap().fingerprint(),
         l.fingerprint()
@@ -518,4 +570,48 @@ fn device_prompt_is_short_lived_and_never_forwards_the_private_query() {
         Some("ABCD-9876")
     );
     assert!(local::device_hint(b"not-a-user-code").is_none());
+}
+
+#[test]
+fn pi_sees_only_the_scoped_access_of_the_requested_owner() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    let t = Fixture::new();
+    let mut r = Runtime {
+        engine: Some(t.engine()),
+        ..Default::default()
+    };
+    let e = r.engine.as_mut().unwrap();
+    let mut login = login("a", "t");
+    let until = now() + 3600;
+    let claims = json!({"iss":local::ISSUER,"scope":"grok-cli:access api:access","exp":until});
+    login.entry["key"] = json!(format!(
+        "fixture.{}.fixture",
+        URL_SAFE_NO_PAD.encode(claims.to_string())
+    ));
+    login.entry["expires_at"] = json!(
+        chrono::DateTime::from_timestamp(until as i64, 0)
+            .unwrap()
+            .to_rfc3339()
+    );
+    let row = e.remember(&login, login.identity().unwrap()).unwrap();
+    let dir = e.dir();
+    platform::private_dir(&dir).unwrap();
+    platform::write_json(&dir.join("auth.json"), &login.map()).unwrap();
+    e.state.group_mut().active = Some(row);
+    let cfg = Default::default();
+    let view = r.pi_directory(&cfg);
+    assert!(!view.to_string().contains("fixture."));
+    let id = view["accounts"][0]["id"].as_str().unwrap();
+    assert_eq!(view["accounts"][0]["current"], true);
+    assert!(r.pi_access("other", &cfg).is_err());
+    let reply = r.pi_access(id, &cfg).unwrap();
+    assert_eq!(reply["access_token"], login.entry["key"]);
+    assert_eq!(reply["expires_at"], until);
+    assert!(!reply.to_string().contains("synthetic-only"));
+    assert!(!r.snapshot().to_string().contains("fixture."));
+    platform::write_json(&dir.join("auth.json"), &json!({})).unwrap();
+    assert!(r.pi_access(id, &cfg).is_err());
+    r.fault = true;
+    assert_eq!(r.pi_directory(&cfg)["recovery_needed"], true);
+    assert!(r.pi_access(id, &cfg).is_err());
 }

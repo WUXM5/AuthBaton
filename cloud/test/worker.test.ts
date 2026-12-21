@@ -16,8 +16,8 @@ test('the connecting address reaches the Authority, so pairing is limited and sh
   class DurableObject { ctx: any; env: any; constructor(ctx: any, env: any) { this.ctx = ctx; this.env = env; } }
   class Authority { async run(...args: unknown[]): Promise<any> { calls.push(args); return { id: 'synthetic' }; } }
   const forbidden = (): never => { throw new Error('Unexpected non-synthetic boundary'); };
-  const { Vault, worker } = new Function('DurableObject', 'Authority', 'Fault', 'hash', 'OfficialIssuer', 'owner', 'adminHTML',
-    `${compiled}\nreturn {Vault, worker};`)(DurableObject, Authority, Fault, hash, class {}, forbidden, '');
+  const { Vault, worker } = new Function('DurableObject', 'Authority', 'Fault', 'hash', 'OfficialIssuer', 'XaiIssuer', 'owner', 'adminHTML',
+    `${compiled}\nreturn {Vault, worker};`)(DurableObject, Authority, Fault, hash, class {}, class {}, forbidden, '');
   const vault = new Vault({ storage: { getAlarm: async () => 1, setAlarm: forbidden } }, {});
   const env = { VAULT_KEY: 'synthetic', ACCESS_TEAM: 'synthetic', ACCESS_AUD: 'synthetic', OWNER_EMAIL: 'synthetic@example.invalid',
     VAULT: { idFromName: (name: string) => name, get: () => vault } };

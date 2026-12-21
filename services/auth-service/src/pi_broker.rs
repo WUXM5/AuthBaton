@@ -36,6 +36,11 @@ pub(crate) fn response(input: &[u8], accounts: &mut Accounts) -> Value {
     let result = match request.method.as_str() {
         "accounts" if request.account_id.is_none() => Ok(accounts.pi_accounts()),
         "access" => accounts.pi_access(request.account_id.as_deref()),
+        "grok.access" => request
+            .account_id
+            .as_deref()
+            .ok_or("请指定 Grok 账号")
+            .and_then(|id| accounts.pi_grok_access(id)),
         _ => Err("不支持的 pi 认证操作"),
     };
     match result {

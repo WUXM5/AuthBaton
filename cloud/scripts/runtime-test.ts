@@ -14,16 +14,32 @@ const partial = `${b64({ alg:'RS256', kid:'synthetic-key' })}.${b64({ iss:'https
 const signature = Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key.privateKey, Buffer.from(partial))).toString('base64url');
 const jwt = `${partial}.${signature}`;
 const credential = { provider:'claude', credential:{ accessToken:'SYNTHETIC-private-access-runtime', refreshToken:'SYNTHETIC-private-refresh-runtime', scopes:['user:inference','user:profile'], expiresAt:Date.now()+3600000, subscriptionType:'pro' }, identity:{ accountUuid:'synthetic-user', organizationUuid:'synthetic-org', emailAddress:'test@example.invalid' } };
-let upstreamCalls = 0;
+const client = 'b1a00492-073a-47ea-816f-4c329264a828';
+const uid = 'synthetic-user';
+const grokOwner = Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(
+  JSON.stringify({user:uid,team:null,principal:null,kind:null,org:null})))).toString('hex');
+const expiry = Math.floor(Date.now()/1000)+900;
+const access = (exp:number) => 'fixture.' + b64({iss:'https://auth.x.ai',aud:client,client_id:client,
+  scope:'grok-cli:access api:access',sub:uid,exp})+'.fixture';
+let upstreamCalls = 0, grokRotations = 0;
 const worker = {
   name:'authmanager-test',
   scriptPath: resolve('dist/cloud/worker.js'), modules:true, compatibilityDate:'2026-09-18',
   durableObjects:{ VAULT:{ className:'Vault', useSQLite:true } },
   bindings:{ VAULT_KEY:Buffer.alloc(32,7).toString('base64'), ACCESS_TEAM:'synthetic', ACCESS_AUD:'synthetic-aud', OWNER_EMAIL:'test@example.invalid' },
-  outboundService:(r:Request) => {
+  outboundService:async (r:Request) => {
     upstreamCalls++;
     if(r.url==='https://synthetic.cloudflareaccess.com/cdn-cgi/access/certs') return MockResponse.json({keys:[jwk]});
     if(r.url==='https://api.anthropic.com/api/oauth/profile') return MockResponse.json({account:{uuid:'synthetic-user'},organization:{uuid:'synthetic-org'}});
+    if(r.url==='https://cli-chat-proxy.grok.com/v1/user') {
+      assert.equal(r.headers.get('Authorization'),'Bearer '+access(grokRotations?expiry+3600:expiry));
+      return MockResponse.json({userId:uid});
+    }
+    if(r.url==='https://auth.x.ai/oauth2/token') {
+      assert.equal(new URLSearchParams(await r.text()).get('refresh_token'),'initial-fixture');
+      grokRotations++;
+      return MockResponse.json({access_token:access(expiry+3600),refresh_token:'rotated-fixture'});
+    }
     throw new Error('Unexpected outbound URL; real network is forbidden');
   }
 };
@@ -52,12 +68,30 @@ try {
   const list=await (await call('/v1/accounts',{},paired.device_token)).text();
   assert.equal(list.includes(credential.credential.accessToken),false);
   assert.equal(JSON.parse(list).accounts[0].used_by[0].device_id,paired.device_id);
+  // Exercise the actual Workers fetch implementation, not Node's fetch.
+  const grok = async (action:string,body:unknown) => {
+    const r=await call('/v1/grok.'+action,body,paired.device_token);
+    assert.equal(r.status,200,action);
+    return r.json() as Promise<any>;
+  };
+  assert.equal((await grok('directory',{})).custody,true);
+  const {id}=await grok('publish',{owner:grokOwner,label:'Fixture'});
+  const operation={id,operation:'handoff-fixture'};
+  await grok('import',{...operation,grant:{owner:grokOwner,access:access(expiry),expires:expiry,renewal:'initial-fixture'}});
+  await grok('import.commit',operation);
+  const first=await grok('lease',{id,owner:grokOwner,consumer:'grokbuild'});
+  const pi=await grok('lease',{id,owner:grokOwner,consumer:'pi',rejected_version:first.version});
+  assert.equal(pi.access,access(expiry+3600));
+  assert.equal(pi.renewal,undefined);
+  assert.equal(grokRotations,1);
   await mf.dispose();
   let persistedFiles=0;
-  async function scan(path:string):Promise<void> { for(const e of await readdir(path,{withFileTypes:true})){const p=join(path,e.name);if(e.isDirectory())await scan(p);else {persistedFiles++;const value=await readFile(p);assert.equal(value.includes(credential.credential.refreshToken),false);assert.equal(value.includes(paired.device_token),false);}} }
+  async function scan(path:string):Promise<void> { for(const e of await readdir(path,{withFileTypes:true})){const p=join(path,e.name);if(e.isDirectory())await scan(p);else {persistedFiles++;const value=await readFile(p);assert.equal(value.includes(credential.credential.refreshToken),false);assert.equal(value.includes(paired.device_token),false);assert.equal(value.includes("rotated-fixture"),false);}} }
   await scan(directory);
   assert.ok(persistedFiles>0,'Persistence test must examine actual files');
   mf=new Miniflare(options);
+  assert.equal((await grok('lease',{id,owner:grokOwner,consumer:'pi'})).access,pi.access);
+  assert.equal(grokRotations,1);
   const restarted=await call('/v1/accounts',{},paired.device_token);
   assert.equal(restarted.status,200,await restarted.clone().text());
   assert.equal((await restarted.json()).accounts[0].id,imported.id);
@@ -67,5 +101,6 @@ try {
   assert.deepEqual((await (await call('/v1/accounts',{},paired.device_token)).json()).accounts,[]);
   assert.equal((await call('/admin/api/admin.revoke',{id:paired.device_id},undefined,true)).status,200);
   assert.equal((await call('/v1/lease',{id:imported.id},paired.device_token)).status,401);
-  console.log(JSON.stringify({runtime:'workerd',pairing:true,sourceHandoff:true,encryptedStorage:true,restart:true,export:true,revocation:true,realNetworkRequests:0,syntheticUpstreamCalls:upstreamCalls}));
+  assert.equal((await call('/v1/grok.lease',{id,owner:grokOwner,consumer:'pi'},paired.device_token)).status,401);
+  console.log(JSON.stringify({runtime:'workerd',grokRotations,pairing:true,sourceHandoff:true,encryptedStorage:true,restart:true,export:true,revocation:true,realNetworkRequests:0,syntheticUpstreamCalls:upstreamCalls}));
 } finally { await mf.dispose(); await rm(directory,{recursive:true,force:true}); }

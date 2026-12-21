@@ -5,8 +5,8 @@ import { execFileSync } from "node:child_process";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BrokerClient, RunBinding } from "./authmanager-codex/client.ts";
-import { accountSession } from "./authmanager-codex/session.ts";
+import { BrokerClient, RunBinding } from "./authbaton/client.ts";
+import { accountSession } from "./authbaton/session.ts";
 
 const root = await mkdtemp(join(tmpdir(), "authmanager-pi-test-"));
 await chmod(root, 0o700);
@@ -82,7 +82,7 @@ test("stops waiting after cancellation and preserves explicit maintenance errors
 	const f = await fixture(() => ({ result: { state: "waiting", account_id: "a", retry_after_ms: 750 } }));
 	try { await assert.rejects(f.client.access("a", AbortSignal.timeout(30))); }
 	finally { await f.close(); }
-	const e = await fixture(() => ({ error: "需要在 AuthManager 重新登录" }));
+	const e = await fixture(() => ({ error: "需要在 AuthBaton 重新登录" }));
 	try { await assert.rejects(e.client.access("a"), /重新登录/); } finally { await e.close(); }
 });
 test("missing default or switch recovery cannot fall back to another account", async () => {
@@ -102,7 +102,7 @@ test("real pi auth resolution works without stored OAuth and never registers a r
 		"@earendil-works/pi-tui": `${piRoot}/node_modules/@earendil-works/pi-tui/dist/index.js`,
 		typebox: `${piRoot}/node_modules/typebox/build/index.mjs`,
 	} });
-	const { registerAuthManager } = await jiti.import(new URL("./authmanager-codex/index.ts", import.meta.url).href) as any;
+	const { registerAuthBaton } = await jiti.import(new URL("./authbaton/index.ts", import.meta.url).href) as any;
 	const { createModels } = await import(`${piRoot}/node_modules/@earendil-works/pi-ai/dist/models.js`);
 	const models = createModels();
 	const events = new Map(); let accessCalls = 0;
@@ -111,14 +111,32 @@ test("real pi auth resolution works without stored OAuth and never registers a r
 		accessCalls++; return { result: token("a") };
 	});
 	try {
-		await registerAuthManager({ registerProvider: (p: any) => models.setProvider(p), unregisterProvider: (id: string) => models.deleteProvider(id), on: (name: string, callback: any) => events.set(name, callback), registerCommand: () => {}, registerTool: () => {} }, f.client);
-		assert.equal(models.getProvider("authmanager-codex").auth.oauth, undefined);
-		assert.ok((await models.getAvailable("authmanager-codex")).length > 0);
+		await registerAuthBaton({ registerProvider: (p: any) => models.setProvider(p), unregisterProvider: (id: string) => models.deleteProvider(id), on: (name: string, callback: any) => events.set(name, callback), registerCommand: () => {}, registerTool: () => {} }, f.client);
+		assert.equal(models.getProvider("authbaton-codex").auth.oauth, undefined);
+		assert.ok((await models.getAvailable("authbaton-codex")).length > 0);
 		assert.equal(accessCalls, 0, "model discovery must not fetch credentials or renew");
 		events.get("before_agent_start")();
-		assert.equal((await models.getAuth("authmanager-codex")).auth.apiKey, "SYNTHETIC-a");
-		assert.equal((await models.getAuth("authmanager-codex-a")).auth.apiKey, "SYNTHETIC-a");
+		assert.equal((await models.getAuth("authbaton-codex")).auth.apiKey, "SYNTHETIC-a");
+		assert.equal((await models.getAuth("authbaton-codex-a")).auth.apiKey, "SYNTHETIC-a");
 		assert.equal(accessCalls, 2);
 		events.get("agent_settled")();
+	} finally { await f.close(); }
+});
+
+test("Grok uses the scoped broker method and refuses a reply containing refresh material", async () => {
+	let leak = false;
+	const f = await fixture((r) => {
+		if (r.method === "accounts") return { result: { accounts: [], recovery_needed: false,
+			grok: { accounts: [account("grok-u", true)], recovery_needed: false } } };
+		assert.equal(r.method, "grok.access");
+		assert.equal(r.account_id, "grok-u");
+		return { result: { state: "ready", label: "Grok", account_id: "grok-u", access_token: "TEST",
+			expires_at: Math.floor(Date.now() / 1000) + 600, ...(leak ? { renewal: "never" } : {}) } };
+	});
+	try {
+		const session = new RunBinding(f.client, true);
+		assert.equal((await session.access()).access_token, "TEST");
+		leak = true;
+		await assert.rejects(session.access(), /无效/);
 	} finally { await f.close(); }
 });

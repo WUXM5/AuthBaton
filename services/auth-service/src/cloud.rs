@@ -568,6 +568,12 @@ fn safe_error(code: &str) -> &'static str {
         }
         "issuer_rate_limited" | "retry_later" => "官方接口限流，稍后重试",
         "maintenance_disabled" => "此云端账号已关闭自动维护",
+        "grok_forbidden" => "此设备或登录未获授权，请核对 Grok 账号权限",
+        "grok_reauthorize" | "grok_expired" => "Grok 需要重新登录，请从原设备重新授权",
+        "grok_identity" | "grok_invalid_expiry" => "无法核对 Grok 登录身份、权限或到期时间",
+        "grok_renewal_paused" => "Grok 自动续期已暂停，请先在原设备开启",
+        "grok_retry_later" | "grok_upstream_unavailable" => "Grok 正在核对登录，请稍后重试",
+        "grok_directory_only" => "当前个人云端仅支持 Grok 目录，请先升级 Worker",
         "identity_mismatch" => "账号身份不一致，已停止操作",
         "account_missing" => ACCOUNT_MISSING,
         "account_not_ready" => "云端账号还没就绪，暂不能转回本机",

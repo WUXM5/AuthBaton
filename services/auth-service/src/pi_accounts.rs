@@ -8,7 +8,14 @@ impl Accounts {
         let accounts: Vec<Value> = self.db.accounts.iter().filter(|a| a.provider == "codex" && a.metadata.is_some() && a.pending_profile.is_none() && !self.external_apart(&a.id) && self.cloud.config.bindings.get(&a.id).is_none_or(|b| b.cloud())).map(|a| {
             json!({"id":a.id,"label":a.label,"current":a.native,"state":self.pi_state(a),"automatic":a.automatic})
         }).collect();
-        json!({"accounts":accounts,"recovery_needed":self.db.switch.is_some()})
+        json!({"accounts":accounts,"recovery_needed":self.db.switch.is_some(),
+               "grok":self.grok.pi_directory(&self.cloud.config)})
+    }
+    pub fn pi_grok_access(&mut self, id: &str) -> Result<Value> {
+        if self.storage_fault.get() {
+            return Err("账号存储异常，暂时不能领取 Grok 登录");
+        }
+        self.grok.pi_access(id, &self.cloud.config)
     }
     /// A cloud row the cloud cannot renew right now reads to pi as one that needs a new login; so
     /// does an external row its source does not lend now.

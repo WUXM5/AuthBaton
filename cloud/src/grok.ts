@@ -1,6 +1,6 @@
-// Separate protocol. Never expose this namespace through accounts, sync.get,
-// lease or the pi role. A plain deployment can sync a directory without any
-// credential. Custody requires a separately provisioned, approved CLI issuer.
+// Explicit, per-device Grok access. The generic lease endpoint and lease-only
+// devices have no implicit access to a Grok authorization.
+import { supportsPi } from './grok-issuer.ts';
 import { Fault, text, type State, type Store } from './core.ts';
 type Device = State['devices'][number];
 export type Grant = { owner:string; access:string; expires:number; renewal:string };
@@ -11,7 +11,7 @@ export interface GrokIssuer {
 export type GrokRecord = {
   id:string; owner:string; label:string; creator:string; allowed:string[]; requests:string[];
   used:Record<string,number>; version:number; automatic:boolean;
-  status:'directory'|'importing'|'ready'|'rotating'|'uncertain'|'exporting';
+  status:'directory'|'importing'|'ready'|'rotating'|'verifying'|'uncertain'|'exporting';
   grant?:Grant; operation?:string; last?:{id:string; result:string}; renewed?:number
 };
 const matches = (s:unknown) => {
@@ -25,23 +25,40 @@ const checked = async(g:Grant,owner:string,now:number,issuer:GrokIssuer):Promise
   if(await issuer.verify(credential)!==owner)throw new Fault('grok_identity');
   return credential;
 };
-// Called inside Authority's per-vault serial queue. Persist intent before I/O.
-// A lost response must never cause a second use of a rotating refresh grant.
+// Keep the rotated grant inside the encrypted Vault until the profile can
+// be checked. A temporary profile outage must not replay the previous grant.
+async function finishRotation(a:GrokRecord,s:State,db:Store,issuer:GrokIssuer,now:number) {
+  if(a.status!=='verifying'||!a.grant)throw new Fault('invalid_state');
+  try {
+    a.grant=await checked(a.grant,a.owner,now,issuer);
+  } catch(e) {
+    if(e instanceof Fault && e.message==='grok_upstream_unavailable')throw e;
+    a.status='uncertain';await db.save(s);throw new Fault('grok_reauthorize');
+  }
+  a.version++; a.status='ready'; a.renewed=now;
+  await db.save(s);
+}
+
+// Persist intent before the one network operation that may rotate the token.
 async function rotate(a:GrokRecord,s:State,db:Store,issuer:GrokIssuer,now:number) {
   if(a.status!=='ready'||!a.grant||!a.automatic)throw new Fault('grok_renewal_paused');
   a.status='rotating';await db.save(s);
   try {
-    const fresh=await checked(await issuer.renew(a.grant),a.owner,now,issuer);
-    a.grant=fresh; a.version++; a.status='ready'; a.renewed=now;
-    await db.save(s);
+    a.grant=await issuer.renew(a.grant);
   }catch{
     a.status='uncertain';await db.save(s);
     throw new Fault('grok_reauthorize');
   }
+  a.status='verifying';await db.save(s);
+  await finishRotation(a,s,db,issuer,now);
 }
 export async function maintainGrok(s:State,db:Store,issuer:GrokIssuer|undefined,now:number) {
   for(const a of s.grok??[]){
     if(a.status==='rotating'){a.status='uncertain';await db.save(s);continue}
+    if(issuer&&a.status==='verifying'){
+      try{await finishRotation(a,s,db,issuer,now)}catch{/* retry only the read */}
+      continue;
+    }
     if(issuer&&a.status==='ready'&&a.automatic&&a.grant&&a.grant.expires<=now+600){
       try{await rotate(a,s,db,issuer,now)}catch{/* one account never blocks other providers */}
     }
@@ -89,13 +106,16 @@ export async function grok(action:string,body:any,s:State,db:Store,d:Device,issu
   }
   if(!issuer)throw new Fault('grok_directory_only');
   if(action==='grok.lease'){
-    if(body.consumer!=='grokbuild'||body.owner!==a.owner||a.status!=='ready'||!a.grant)return deny();
+    if(!['grokbuild','pi'].includes(body.consumer)||body.owner!==a.owner)return deny();
+    if(a.status==='verifying')await finishRotation(a,s,db,issuer,now);
+    if(a.status!=='ready'||!a.grant)return deny();
     if(body.rejected_version!=null&&(!Number.isSafeInteger(body.rejected_version)||body.rejected_version<1||body.rejected_version>a.version))throw new Fault('invalid_version');
     if(a.grant.expires<=now+300||body.rejected_version===a.version){
       if(a.renewed!=null&&a.renewed>now-60)throw new Fault('grok_retry_later',429);
       await rotate(a,s,db,issuer,now);
     }
     if(a.grant.expires<=now+60)throw new Fault('grok_expired');
+    if(body.consumer==='pi'&&!supportsPi(a.grant.access))return deny();
     a.used[d.id]=now;await db.save(s);
     return {id:a.id,owner:a.owner,version:a.version,access:a.grant.access,expires:a.grant.expires};
   }

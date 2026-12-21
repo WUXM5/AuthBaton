@@ -12,11 +12,13 @@ A device can pair with the role `lease` (`/v1/pair.begin` with `"role": "lease"`
 
 ## Grok directory and authorization
 
-Updated devices use a separate `grok.directory` protocol. The default Worker supports an opt-in masked directory and independent sign-in per device. Older clients and lease-only devices cannot access Grok credentials.
+The personal Worker now handles xAI verification and renewal in its existing encrypted Vault. Deploy the updated code with the same Vault, key, Access settings and hostname. Existing device pairings stay valid.
 
-Only an authorized deployment that has verified renewal across two devices should bind the private `GROK_ISSUER` service. Its two RPC methods must implement `GrokIssuer` in `src/grok.ts`, independently verify issuer, user and team, and renew only grants approved for CLI use. No issuer service or issuer secrets ship here. An ordinary third-party OAuth registration is insufficient.
-
-Resolve ambiguous transfers by operation ID. An unknown refresh outcome stops further rotation. Revocation prevents new leases. Already issued tokens may remain valid until expiry. For immediate revocation, use the official account service. Transfer custody back before removing the binding.
+1. Sync the directory on the source Mac and publish the account from its menu. This shares a masked label and identity digest only.
+2. Quit Grok CLI and confirm transfer to the personal cloud. An active single account can transfer after the native login is checked and detached. The Worker then owns refresh.
+3. On another paired Mac, sync the directory and request permission. After the source device approves, choose the independent group and use the launch command shown in the app. Pi can also refresh the account list with `/authbaton`. Unapproved and lease-only devices have no Grok access.
+4. The Worker renews eligible grants before expiry. Grok and Pi receive access only. Pi requires `api:access`. An ambiguous refresh stops rotation. If profile verification fails temporarily after rotation, only the identity check is retried.
+5. Revocation stops new leases. Existing tokens can remain valid until expiry. To return custody, disconnect the helper and export from the source device. AuthBaton restores an empty original login slot without replacing a later sign-in. Reconcile interrupted operations before retrying.
 
 ## Worker configuration
 

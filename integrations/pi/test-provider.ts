@@ -4,7 +4,7 @@ import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BrokerClient, type Access, type Account, type Directory } from "./authmanager-codex/client.ts";
+import { BrokerClient, type Access, type Account, type Directory } from "./authbaton/client.ts";
 
 // Exercise the installed pi runtime with isolated metadata and an in-memory
 // credential store. No installed extension/config, real socket, or model is used.
@@ -13,7 +13,7 @@ const aiRoot = `${piRoot}/node_modules/@earendil-works/pi-ai/dist`;
 const root = await mkdtemp(join(tmpdir(), "authmanager-pi-provider-test-"));
 after(async () => { await rm(root, { recursive: true, force: true }); });
 for (const file of ["index.ts", "client.ts", "session.ts", "names.ts", "web-run.ts"]) {
-	await cp(new URL(`./authmanager-codex/${file}`, import.meta.url), join(root, file));
+	await cp(new URL(`./authbaton/${file}`, import.meta.url), join(root, file));
 }
 await writeFile(join(root, "bindings.json"), "{}\n");
 const { createJiti } = await import(`${piRoot}/node_modules/jiti/lib/jiti.mjs`);
@@ -23,7 +23,7 @@ const jiti = createJiti(import.meta.url, { fsCache: false, alias: {
 	"@earendil-works/pi-tui": `${piRoot}/node_modules/@earendil-works/pi-tui/dist/index.js`,
 	typebox: `${piRoot}/node_modules/typebox/build/index.mjs`,
 } });
-const { registerAuthManager } = await jiti.import(join(root, "index.ts")) as any;
+const { registerAuthBaton } = await jiti.import(join(root, "index.ts")) as any;
 const { ProviderNames } = await jiti.import(join(root, "names.ts")) as any;
 const { ModelRuntime } = await import(`${piRoot}/dist/core/model-runtime.js`);
 const { ModelConfig } = await import(`${piRoot}/dist/core/model-config.js`);
@@ -32,7 +32,7 @@ const { InMemoryCodingAgentModelsStore } = await import(`${piRoot}/dist/core/mod
 const { InMemoryCredentialStore } = await import(`${aiRoot}/auth/credential-store.js`);
 const { refreshModelCatalogs } = await import(`${piRoot}/dist/modes/interactive/model-catalog-refresh.js`);
 
-const DEFAULT = "authmanager-codex";
+const DEFAULT = "authbaton-codex";
 const A = "00000000-0000-4000-8000-000000000001";
 const B = "00000000-0000-4000-8000-000000000002";
 const C = "00000000-0000-4000-8000-000000000003";
@@ -54,14 +54,14 @@ class SyntheticBroker extends BrokerClient {
 		if (this.latencyMs) await new Promise((resolve) => setTimeout(resolve, this.latencyMs));
 		if (this.offline || this.failNextDirectory) {
 			this.failNextDirectory = false;
-			throw new Error("无法连接 AuthManager（合成服务离线）");
+			throw new Error("无法连接 AuthBaton（合成服务离线）");
 		}
 		return structuredClone(this.directory);
 	}
 	async access(id: string, signal?: AbortSignal): Promise<Access> {
 		signal?.throwIfAborted();
 		this.accessCalls.push(id);
-		if (this.offline) throw new Error("无法连接 AuthManager（合成服务离线）");
+		if (this.offline) throw new Error("无法连接 AuthBaton（合成服务离线）");
 		const selected = this.directory.accounts.find((entry) => entry.id === id);
 		assert.ok(selected, "the extension must request an existing, explicit account");
 		return { state: "ready", account_id: id, label: selected.label,
@@ -92,7 +92,7 @@ async function fixture(client = new SyntheticBroker(), namesDirectory = join(roo
 		assert.equal(result.errors.size, 0);
 		assert.equal(runtime.getError(), undefined);
 	};
-	await registerAuthManager({
+	await registerAuthBaton({
 		registerProvider: (provider: any): void => runtime.registerNativeProvider(provider),
 		unregisterProvider: (id: string): void => runtime.unregisterProvider(id),
 		on: (event: string, handler: Handler): void => { events.set(event, [...(events.get(event) ?? []), handler]); },
@@ -108,7 +108,7 @@ async function fixture(client = new SyntheticBroker(), namesDirectory = join(roo
 		modelCount: runtime.getModels(DEFAULT).length,
 		available: (id: string): number => runtime.getAvailableSnapshot().filter((model: any) => model.provider === id).length,
 		emit: async (event: string, payload = {}, extra = {}): Promise<void> => { for (const handler of events.get(event)!) await handler(payload, { ...context, ...extra }); },
-		update: async (): Promise<void> => { await commands.get("authmanager")!.handler("", context); await refresh(); },
+		update: async (): Promise<void> => { await commands.get("authbaton")!.handler("", context); await refresh(); },
 	};
 }
 
@@ -117,7 +117,7 @@ test("default remains listed through failed directory probes without resolving c
 	assert.ok(f.modelCount > 0);
 	assert.equal(f.available(DEFAULT), f.modelCount);
 	const before = f.client.directoryCalls;
-	assert.equal((await f.runtime.checkAuth(DEFAULT)).source, "AuthManager（请求时连接）");
+	assert.equal((await f.runtime.checkAuth(DEFAULT)).source, "AuthBaton（请求时连接）");
 	assert.equal(f.client.directoryCalls, before, "default availability must not probe the broker");
 	f.client.failNextDirectory = true;
 	await f.refresh();
@@ -136,7 +136,7 @@ test("overlapping availability checks share one broker directory request", async
 	const names = [...readable.values()];
 	const before = f.client.directoryCalls;
 	const checks = await Promise.all(Array.from({ length: 24 }, (_, i) => f.runtime.checkAuth(names[i % names.length])));
-	assert.ok(checks.every((result: any) => result?.source === "AuthManager"));
+	assert.ok(checks.every((result: any) => result?.source === "AuthBaton"));
 	assert.equal(f.client.directoryCalls - before, 1);
 	f.client.offline = true;
 	await f.refresh();
@@ -146,7 +146,7 @@ test("overlapping availability checks share one broker directory request", async
 test("default resolution rejects offline, missing current and recovery without taking another account", async () => {
 	const f = await fixture();
 	f.client.offline = true;
-	await assert.rejects(f.runtime.getAuth(DEFAULT), /无法连接 AuthManager/);
+	await assert.rejects(f.runtime.getAuth(DEFAULT), /无法连接 AuthBaton/);
 	f.client.offline = false;
 	f.client.select();
 	await assert.rejects(f.runtime.getAuth(DEFAULT), /选择唯一/);
@@ -191,7 +191,7 @@ test("offline startup reconnects through the command and session event while pre
 	const f = await fixture(client);
 	assert.equal(f.runtime.getAvailableSnapshot().length, f.modelCount);
 	assert.equal(f.available(DEFAULT), f.modelCount);
-	await assert.rejects(f.runtime.getAuth(DEFAULT), /无法连接 AuthManager/);
+	await assert.rejects(f.runtime.getAuth(DEFAULT), /无法连接 AuthBaton/);
 	client.offline = false;
 	client.select(B);
 	await f.update();
@@ -232,7 +232,7 @@ test("default account stays pinned during a run and follows the user's switch on
 	assert.deepEqual(f.client.accessCalls, [A, A, A, B, C]);
 });
 
-test("web_run is active only while an AuthManager model is selected", async () => {
+test("web_run is active only while an AuthBaton model is selected", async () => {
 	const f = await fixture();
 	assert.equal(f.tools.get("web_run").defaultActive, false);
 	await f.emit("session_start", {}, { model: { provider: DEFAULT } });
@@ -270,8 +270,8 @@ test("web_run posts the commands to Codex's standalone search with the model's o
 		],
 	});
 	await f.tools.get("web_run").execute("call-2", params, undefined, undefined, ctx(DEFAULT));
-	assert.deepEqual(f.client.accessCalls, [B, A], "the default provider searches with AuthManager's current account");
-	await assert.rejects(f.tools.get("web_run").execute("call-3", params, undefined, undefined, ctx("openai-codex")), /only works with AuthManager/);
+	assert.deepEqual(f.client.accessCalls, [B, A], "the default provider searches with AuthBaton's current account");
+	await assert.rejects(f.tools.get("web_run").execute("call-3", params, undefined, undefined, ctx("openai-codex")), /only works with AuthBaton/);
 	reply = () => new Response("rate limited", { status: 429 });
 	await assert.rejects(f.tools.get("web_run").execute("call-4", params, undefined, undefined, ctx(DEFAULT)), /HTTP 429 rate limited/);
 	assert.equal(requests.length, 3);
@@ -292,4 +292,47 @@ test("web_run draws its commands and a short result like pi's own tools", async 
 	const weather = { content: [{ type: "text", text: "\ue200cite\ue202turn0forecast0\ue201 Weather for Shanghai:\nCurrent Conditions: Cloudy" }], details: { results: [] } };
 	assert.equal(draw(tool.renderResult(weather, { expanded: false, isPartial: false }, theme, { isError: false })), "Weather for Shanghai:");
 	assert.equal(draw(tool.renderResult(weather, { expanded: true, isPartial: false }, theme, { isError: false })), "Weather for Shanghai:\nCurrent Conditions: Cloudy");
+});
+
+test("Grok uses Pi's xAI models, pins one account per run and never enables Codex tools", async () => {
+	const client = new SyntheticBroker();
+	const first = "grok-" + "a".repeat(64), second = "grok-" + "b".repeat(64);
+	const group = { accounts: [account(first, "Atlas", true), account(second, "Birch")], recovery_needed: false };
+	client.directory.grok = group;
+	const seen: string[] = [];
+	const codex = client.access.bind(client);
+	client.access = async (id, signal, method = "access") => {
+		if (method !== "grok.access") return codex(id, signal);
+		assert.ok(group.accounts.some(a => a.id === id));
+		seen.push(id);
+		return { state: "ready", account_id: id, label: "Test", access_token: `TEST-${id}-${seen.length}`, expires_at: 2000000000 };
+	};
+	const f = await fixture(client);
+	const d = "authbaton-grok";
+	assert.ok(f.runtime.getModels(d).length > 0);
+	assert.ok(f.runtime.getModels(d).every((m: any) => m.baseUrl === "https://api.x.ai/v1"));
+	assert.equal(f.available(d), f.runtime.getModels(d).length);
+	assert.equal(f.available(d + "-atlas"), f.available(d));
+	assert.deepEqual(seen, [], "listing and checking does not lease access");
+	await f.emit("model_select", { model: { provider: DEFAULT } });
+	assert.ok(f.active().includes("web_run"));
+	await f.emit("model_select", { model: { provider: d } });
+	assert.deepEqual(f.active(), ["read"]);
+	await f.emit("before_agent_start");
+	assert.equal((await f.runtime.getAuth(d)).auth.apiKey, `TEST-${first}-1`);
+	group.accounts[0].current = false;
+	group.accounts[1].current = true;
+	assert.equal((await f.runtime.getAuth(d)).auth.apiKey, `TEST-${first}-2`);
+	await f.emit("agent_settled");
+	assert.equal((await f.runtime.getAuth(d)).auth.apiKey, `TEST-${second}-3`);
+	group.recovery_needed = true;
+	await assert.rejects(f.runtime.getAuth(d), /恢复/);
+	assert.deepEqual(client.accessCalls, []);
+});
+test("old Codex provider ids remain hidden and bound to their original accounts", async () => {
+	const f = await fixture();
+	for (const id of ["authmanager-codex", "authmanager-codex-nova", `authmanager-codex-${A}`]) {
+		assert.equal(f.available(id), 0);
+		assert.equal((await f.runtime.getAuth(f.runtime.getModels(id)[0])).auth.apiKey, `SYNTHETIC-${A}-1`);
+	}
 });

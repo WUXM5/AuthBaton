@@ -192,7 +192,7 @@ function recentInput(entries: SessionEntry[]): unknown[] {
 }
 
 /**
- * Registers `web_run`, active only while the model is one of `provides` (the AuthManager providers); `token` gives
+ * Registers `web_run`, active only while the model is one of `provides` (the AuthBaton providers); `token` gives
  * the access token of that provider's account.
  */
 export function registerWebRun(pi: ExtensionAPI, baseUrl: string, provides: (provider: string) => boolean, token: (provider: string, signal?: AbortSignal) => Promise<string>): void {
@@ -204,7 +204,7 @@ export function registerWebRun(pi: ExtensionAPI, baseUrl: string, provides: (pro
 		defaultActive: false,
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const model = ctx.model;
-			if (!model || !provides(model.provider)) throw new Error(`${NAME} only works with AuthManager's Codex models`);
+			if (!model || !provides(model.provider)) throw new Error(`${NAME} only works with AuthBaton's Codex models`);
 			const access = await token(model.provider, signal);
 			const claims = JSON.parse(Buffer.from(access.split(".")[1], "base64url").toString("utf8"));
 			const response = await fetch(`${baseUrl}/codex/alpha/search`, {

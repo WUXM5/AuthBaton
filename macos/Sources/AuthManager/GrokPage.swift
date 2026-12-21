@@ -673,7 +673,7 @@ struct GrokCloudCard: View {
                 Spacer()
                 Button("同步目录") { Task { await service.grok(.init(action: "cloud-sync")) } }
             }
-            Text(status.remote.custody ? "按设备授权，独立目录只领取短期登录。" : "目录只同步脱敏信息。当前需在每台 Mac 上分别登录。")
+            Text(status.remote.custody ? "个人云端统一续期。授权设备上的 Grok 独立组和 Pi 只领取短期登录。" : "目录只同步脱敏信息。当前需在每台 Mac 上分别登录。")
                 .font(.system(size: 11.5)).foregroundStyle(Palette.ink3)
             if let message = status.message, AppNavigation.shared.page == .cloud {
                 Text(message).font(.system(size: 11.5)).foregroundStyle(Palette.deep)
@@ -702,7 +702,7 @@ struct GrokCloudCard: View {
                         if let used = device.last { Text(When.text(used)) }
                         Spacer()
                         Button(device.pending ? "允许此设备…" : "撤销权限…") {
-                            prompt = .init(device.label, "只影响此设备对 \(a.label) 的新领取。既有短期授权在到期前可能仍有效。",
+                            prompt = .init(device.label, "影响此设备上 Grok CLI 和 Pi 对 \(a.label) 的新领取。既有短期授权在到期前可能仍有效。",
                                            device.pending ? "允许" : "撤销", .init(action: device.pending ? "grant" : "revoke", account: a.id, expected: device.id))
                         }
                     }.padding(.leading, 22).font(.system(size: 11))
@@ -715,17 +715,24 @@ struct GrokCloudCard: View {
         if !a.granted {
             Button("请求使用权限") { prompt = .init("申请使用权限", "批准后仍需单独选择账号，现有窗口保持原登录。", "请求", .init(action: "request", account: a.id)) }.disabled(a.requested)
         } else if a.state == "ready" && status.remote.custody {
-            Button("在独立组使用…") { prompt = .init("由 AuthBaton 提供登录", "为 ~/.grok-authbaton 配置登录助手。新终端使用授权账号，不影响默认组。", "启用", .init(action: "cloud-use", account: a.id)) }
+            if status.remote.binding == a.id {
+                Pill("独立组在用", style: .brand)
+            } else {
+                Button("在独立组使用…") {
+                    prompt = .init("由 AuthBaton 提供登录", "为 ~/.grok-authbaton 配置登录助手并选中独立组。Pi 可跟随此账号，默认组原有登录不受影响。",
+                                   "启用", .init(action: "cloud-use", account: a.id))
+                }.disabled(status.remote.binding != nil)
+            }
             if a.creator {
                 Menu {
                     Button(a.automatic ? "暂停自动续期" : "开启自动续期") { prompt = .init("更改续期设置", "已有授权仍会按上游时间到期。", "确认", .init(action: "automatic-cloud", account: a.id, enabled: !a.automatic)) }
-                    Button("转回本机…") { prompt = .init("转回本机续期", "其他设备将不能再领取此账号的登录。", "转回", .init(action: "from-cloud", account: a.id)) }
+                    Button("转回本机…") { prompt = .init("转回本机续期", "其他设备将不能再领取此账号。若原窗口组仍为空，将同时恢复该组的本机登录。", "转回", .init(action: "from-cloud", account: a.id)) }.disabled(status.remote.binding == a.id)
                 } label: { UseMenuLabel(title: "管理续期") }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             }
         } else if a.creator {
             if status.remote.custody && (a.state == "directory" || a.state == "uncertain") {
-                Button("转到云端…") { prompt = .init("将续期交给个人云端", "仅用于已获准托管的账号。请先关闭仍在使用此登录的终端。确认后长期登录由个人云端保管。", "确认交接", .init(action: "to-cloud", account: a.id)) }
+                Button("转到云端…") { prompt = .init("将续期交给个人云端", "请先退出 Grok CLI。若当前正在用此账号，交接时会移除原窗口组的本机登录。以后由个人云端续期，授权设备可用独立组或 Pi 领取短期登录。", "确认交接", .init(action: "to-cloud", account: a.id, enabled: true)) }
             }
             if a.state == "directory" {
                 Button("移出目录…") { prompt = .init("移出云端目录", "保留各台设备上的本机登录。", "移除", .init(action: "cloud-remove", account: a.id)) }

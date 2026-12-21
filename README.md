@@ -43,7 +43,7 @@ Open Grok to inspect the local sign-in. Confirm the user and team before adding 
 - Confirm the terminal startup setting to opt into Leader for future `grok` launches. Use `grok --no-leader` for one session. Restore only touches settings AuthBaton wrote that are still unchanged.
 - Windows sharing a leader also share a login. Queue a switch, then confirm once all requests, approvals, tools and background tasks have finished. The next request may carry prior conversation context. Use a separate group and a new session across teams. The CLI cannot prove group idleness, so unattended switches remain disabled. Verify the new identity in the original window.
 - The Grok usage filter reads local `usage.json` files. It counts model calls, groups by turn completion time, and keeps CLI-reported costs separate from API estimates. Records without reliable account evidence remain unattributed.
-- The [personal Worker](cloud/README.md) defaults to a masked directory and per-device login. Custody requires an approved issuer, a device grant and a dedicated directory. External sources start as view-only and require separate authorization for Grok. Existing pi permissions stay unchanged.
+- After directory sync, transfer renewal to your [personal Worker](cloud/README.md). Other paired, approved Macs can use the subscription in an isolated Grok group or in Pi. External sources have separate permissions.
 
 ## Security boundaries
 
@@ -160,7 +160,7 @@ Tests that need a real environment are skipped by default:
 
 ## Integrations
 
-- **pi**: `node --experimental-strip-types integrations/pi/install.ts` previews the changes; add `--install` to install the extension. Then run `/authmanager` in pi to refresh the account list, and choose the AuthManager Codex provider in `/model`.
+- **Pi**. Run `node integrations/pi/install.ts` to preview and add `--install` to install or upgrade. Restart Pi and run `/authbaton`. Select `authbaton-codex` or `authbaton-grok` in `/model` to follow the current account, or choose a named account. Old Codex provider IDs still resolve. Upgrades preserve existing bindings and Pi credentials. Add `--migrate-legacy-oauth` only when migrating legacy standalone Codex logins.
 - **Claude Code**: `bash integrations/claude-code/install.sh` copies the plugin into the app's data directory and prints that directory. In `~/.claude/settings.json`, set `CLAUDE_CODE_PLUGIN_DIRS` under `env` to that directory.
 - **Personal cloud**: see [`cloud/README.md`](cloud/README.md).
 
@@ -172,6 +172,6 @@ The Claude desktop session sync and account switching in `services/claude-deskto
 
 The usage statistics in `services/usage/` (reading Claude Code, Codex and Antigravity session logs, pricing and the usage queries) are derived from [cc-switch](https://github.com/farion1231/cc-switch) 4.0.50 by Jason Young, released under the MIT License; its notice is in [`services/usage/LICENSE-cc-switch.txt`](services/usage/LICENSE-cc-switch.txt), and [`services/usage/UPSTREAM.md`](services/usage/UPSTREAM.md) lists what changed.
 
-The description and command schema of the `web_run` tool in `integrations/pi/authmanager-codex/web-run.ts` are adapted from [OpenAI Codex](https://github.com/openai/codex) rust-v0.163.0, Copyright 2025 OpenAI, licensed under the [Apache License 2.0](http://www.apache.org/licenses/LICENSE-2.0); the file's header says what changed.
+The description and command schema of the `web_run` tool in `integrations/pi/authbaton/web-run.ts` are adapted from [OpenAI Codex](https://github.com/openai/codex) rust-v0.163.0, Copyright 2025 OpenAI, licensed under the [Apache License 2.0](http://www.apache.org/licenses/LICENSE-2.0); the file's header says what changed.
 
 Updates use [Sparkle](https://github.com/sparkle-project/Sparkle) 2.10.1, released under the MIT License together with the licenses of the code it includes; its notice ships in the app as `Contents/Resources/LICENSE-Sparkle.txt`.

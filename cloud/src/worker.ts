@@ -1,9 +1,10 @@
 import { DurableObject } from 'cloudflare:workers';
 import { Authority, Fault, hash, type State, type Store } from './core.ts';
 import { OfficialIssuer } from './issuer.ts';
+import { XaiIssuer } from './grok-issuer.ts';
 import { owner } from './access.ts';
 import { adminHTML } from './admin.ts';
-interface Env { GROK_ISSUER?: import('./grok.ts').GrokIssuer; VAULT: any; VAULT_KEY: string; ACCESS_TEAM: string; ACCESS_AUD: string; OWNER_EMAIL: string; }
+interface Env { VAULT: any; VAULT_KEY: string; ACCESS_TEAM: string; ACCESS_AUD: string; OWNER_EMAIL: string; }
 const headers = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' };
 const json = (value: any, status = 200) => new Response(JSON.stringify(value), { status, headers });
 const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
@@ -18,8 +19,7 @@ export class Vault extends DurableObject<Env> {
       save: async (state: State) => { const nonce = crypto.getRandomValues(new Uint8Array(12)); const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: new TextEncoder().encode('authmanager/personal/v1') }, await key(), new TextEncoder().encode(JSON.stringify(state))); await ctx.storage.put('vault-v1', { key_version: 1, nonce: b64(nonce), data: b64(new Uint8Array(data)) }); }
     };
     this.authority = new Authority(store, new OfficialIssuer());
-    // Only an explicitly provisioned private issuer binding can enable custody.
-    this.authority.grokIssuer = env.GROK_ISSUER;
+    this.authority.grokIssuer = new XaiIssuer();
   }
   async fetch(request: Request): Promise<Response> {
     try { const { action, body, bearer, admin, source } = await request.json() as any; const result = await this.authority.run(action, body, bearer, admin, source); await this.schedule(); return json(result); }

@@ -41,7 +41,7 @@ macOS 菜单栏应用，集中管理多个 Codex（ChatGPT）、Claude Code、An
 - 在「换号与设置 → 终端启动方式」里确认后，新开终端直接运行 `grok` 即可使用 Leader。单次跳过用 `grok --no-leader`。恢复原设置只撤销 AuthBaton 写过且此后没有变动的启动项。
 - 同组终端共享登录。先排队，确认工具、审批和后台任务都已结束后再换号。后续请求可能包含原会话内容。其他团队用独立组，新建会话。当前 CLI 不能证明整组空闲，因此不会在后台自动提交跨账号切换。登录文件更新后仍须在原窗口确认。
 - 「用量 → Grok」按本机 `usage.json` 的模型调用次数、轮次结束时间和已报告费用统计。缓存不重复计入输入。没有可靠身份的记录显示为「未归属」。这部分费用与等价 API 估算分开，不代表账单。
-- 个人云端按账号同步脱敏目录，普通部署需在各设备分别登录。续期托管另需获准的官方签发服务、设备授权及独立目录，详见 [个人云端](cloud/README.zh-CN.md)。外部来源默认只看，须由来源单独允许 Grok 使用。现有 pi 权限不会扩大。
+- 在[个人云端](cloud/README.zh-CN.md)中，先同步目录，再将续期交给个人 Worker。其他 Mac 配对并获准后，Grok 独立组和 Pi 可以直接领取短期登录。外部来源单独授权。
 
 ## 安全边界
 
@@ -155,7 +155,7 @@ bash scripts/accounts-preview/render.sh interact        # 编译生产界面接�
 
 ## 集成
 
-- **pi**：`node --experimental-strip-types integrations/pi/install.ts` 先预览改动，加 `--install` 才安装扩展。之后在 pi 里用 `/authmanager` 刷新账号列表，在 `/model` 里选择 AuthManager 的 Codex provider。
+- **Pi** 运行 `node integrations/pi/install.ts` 预览，加 `--install` 安装或升级。重开 Pi 后用 `/authbaton` 更新账号，在 `/model` 中选择 `authbaton-codex` 或 `authbaton-grok` 跟随当前账号，也可按账号名固定。旧 Codex 模型名继续兼容。默认升级保留已有账号绑定和 Pi 登录。只有显式添加 `--migrate-legacy-oauth` 才迁移旧版独立 Codex 登录。
 - **Claude Code**：`bash integrations/claude-code/install.sh` 会把插件复制到 App 的数据目录并打印该目录；在 `~/.claude/settings.json` 的 `env` 里把 `CLAUDE_CODE_PLUGIN_DIRS` 设为这个目录。
 - **个人云端**：见 [`cloud/README.zh-CN.md`](cloud/README.zh-CN.md)。
 
@@ -167,6 +167,6 @@ AuthBaton 按 [MIT License](LICENSE.md) 发布。
 
 `services/usage/` 里的用量统计（读 Claude Code、Codex、Antigravity 的会话记录、计价和汇总查询）派生自 Jason Young 的 [cc-switch](https://github.com/farion1231/cc-switch) 4.0.50，按 MIT License 发布，许可声明见 [`services/usage/LICENSE-cc-switch.txt`](services/usage/LICENSE-cc-switch.txt)，改了哪些写在 [`services/usage/UPSTREAM.md`](services/usage/UPSTREAM.md)。
 
-`integrations/pi/authmanager-codex/web-run.ts` 里 `web_run` 工具的说明和参数结构改编自 [OpenAI Codex](https://github.com/openai/codex) rust-v0.163.0（Copyright 2025 OpenAI），按 [Apache License 2.0](http://www.apache.org/licenses/LICENSE-2.0) 发布；改了哪些写在文件头。
+`integrations/pi/authbaton/web-run.ts` 里 `web_run` 工具的说明和参数结构改编自 [OpenAI Codex](https://github.com/openai/codex) rust-v0.163.0（Copyright 2025 OpenAI），按 [Apache License 2.0](http://www.apache.org/licenses/LICENSE-2.0) 发布；改了哪些写在文件头。
 
 更新功能用的是 [Sparkle](https://github.com/sparkle-project/Sparkle) 2.10.1，按 MIT License 发布（另含它所带代码的许可），许可声明随 App 放在 `Contents/Resources/LICENSE-Sparkle.txt`。

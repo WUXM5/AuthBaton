@@ -47,7 +47,7 @@ test('two devices and 20 concurrent renewals use one grant; old rejection is sta
 test('revoke, stale permissions, owner and consumer mismatch, no implicit grant',async()=>{
   const {run,id,ready,lease}=await setup();await ready();
   await assert.rejects(lease('other'),/forbidden/);
-  await assert.rejects(run('lease',{id,consumer:'pi',owner}),/forbidden/);
+  await assert.rejects(run('lease',{id,consumer:'unknown',owner}),/forbidden/);
   await assert.rejects(run('lease',{id,consumer:'grokbuild',owner:'bad'}),/forbidden/);
   await assert.rejects(run('export.begin',{id,operation:'b'},'beta'),/forbidden/);
   await run('revoke',{id,device:'beta'});

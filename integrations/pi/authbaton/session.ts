@@ -12,5 +12,5 @@ export function accountSession<T extends { sessionId?: string; apiKey?: string }
 		if (typeof user !== "string" || !user || typeof workspace !== "string" || !workspace) throw new Error();
 		const identity = createHash("sha256").update(`${user}\0${workspace}`).digest("hex").slice(0, 24);
 		return { ...options, sessionId: `${options.sessionId}-am-${identity}` };
-	} catch { throw new Error("AuthManager 返回的 Codex 身份无效"); }
+	} catch { throw new Error("AuthBaton 返回的 Codex 身份无效"); }
 }
