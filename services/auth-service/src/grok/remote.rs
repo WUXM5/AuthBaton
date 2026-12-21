@@ -1,6 +1,7 @@
 //! Separate, opt-in Grok directory. Never let a row enter the generic Claude
 //! code path. An unupgraded Worker and ordinary pi devices have no capabilities.
 use super::*;
+mod quota;
 use crate::{cloud, external};
 use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt};
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -11,6 +12,7 @@ pub(super) struct State {
     custody: bool,
     checked: u64,
     rows: Vec<Summary>,
+    pub(super) deck: Vec<Row>,
     allowed: BTreeSet<String>,
     joined: BTreeSet<String>,
     selection: Option<Binding>,
@@ -83,7 +85,7 @@ impl Links {
                 .collect(),
         }
     }
-    fn api(&self, p: &Platform, op: &str, v: Value) -> Result<Value> {
+    pub(super) fn api(&self, p: &Platform, op: &str, v: Value) -> Result<Value> {
         let cfg = self.cfg.as_ref().ok_or("请先在个人云端配对")?;
         cloud::api(p, cfg, op, v)
     }
@@ -190,10 +192,10 @@ impl Engine {
             }
         }
         json!({"paired":l.cfg.is_some(),"enabled":linked&&r.enabled,"custody":linked&&r.custody,
-            "rows":if linked{r.rows.clone()}else{vec![]},"checked":r.checked,"external":external,"sources":l.sources.len(),
+            "rows":if linked{r.visible_rows()}else{vec![]},"checked":r.checked,"external":external,"sources":l.sources.len(),
             "binding":r.selection.as_ref().map(|b|&b.id),"lease_status":self.seen.lease_status,"transfer":r.transfer.is_some()})
     }
-    fn directory(&mut self, l: &Links) -> Result<()> {
+    pub(super) fn directory(&mut self, l: &Links) -> Result<()> {
         let cfg = l.cfg.as_ref().ok_or("请先配对个人云端")?;
         let value = l
             .api(&self.platform, "grok.directory", json!({}))
@@ -203,9 +205,14 @@ impl Engine {
         }
         let entries: Vec<Summary> = serde_json::from_value(value["accounts"].clone())
             .map_err(|_| "云端 Grok 目录不完整")?;
+        let mut ids = BTreeSet::new();
+        let mut owners = BTreeSet::new();
         if entries.len() > 100
             || entries.iter().any(|e| {
-                e.owner.len() != 64
+                !ids.insert(&e.id)
+                    || !owners.insert(&e.owner)
+                    || e.version == 0
+                    || e.owner.len() != 64
                     || !e.owner.bytes().all(|b| b.is_ascii_hexdigit())
                     || e.label.len() > 320
                     || e.id.is_empty()
@@ -219,11 +226,22 @@ impl Engine {
         if r.transfer.is_some() && r.endpoint != cfg.endpoint {
             return Err("请先在原认证中心完成交接");
         }
+        if r.endpoint != cfg.endpoint {
+            r.deck.clear();
+        } else if entries.iter().any(|entry| {
+            r.rows.iter().any(|old| {
+                old.id == entry.id && (old.owner != entry.owner || old.version > entry.version)
+            })
+        }) {
+            return Err("云端 Grok 目录的身份或版本不符");
+        }
         r.rows = entries;
         r.custody = value["custody"] == true;
         r.endpoint = cfg.endpoint.clone();
         r.enabled = true;
         r.checked = now();
+        r.reconcile();
+        self.prune_cloud_pending();
         self.save()
     }
     pub(super) fn sync_if_due(&mut self, l: &Links) -> Result<()> {
@@ -241,7 +259,7 @@ impl Engine {
         let st = &self.state.remote;
         if r.action == "cloud-sync" {
             self.directory(l)?;
-            return Ok("已同步 Grok 目录，不会自动领取登录");
+            return Ok("已同步 Grok 目录");
         }
         r.confirmed()?;
         match r.action.as_str() {
@@ -278,8 +296,10 @@ impl Engine {
                 }
                 if r.action == "external-join" {
                     if self.state.rows.iter().any(|x| {
-                        Some(x.owner.user.as_str()) == e["identity"]["user_id"].as_str()
-                            && x.owner.team.as_deref() == e["identity"]["team_id"].as_str()
+                        x.identity().is_some_and(|owner| {
+                            Some(owner.user.as_str()) == e["identity"]["user_id"].as_str()
+                                && owner.team.as_deref() == e["identity"]["team_id"].as_str()
+                        })
                     }) {
                         return Err("这份额度已由自有账号使用");
                     }
@@ -310,7 +330,7 @@ impl Engine {
             l.api(
                 &self.platform,
                 "grok.publish",
-                json!({"label":label,"owner":row.owner.owner()}),
+                json!({"label":label,"owner":row.native()?.0.owner()}),
             )?;
         } else if r.action == "abort-transfer" {
             let m = st.transfer.clone().ok_or("没有待核对的交接")?;
@@ -387,7 +407,10 @@ impl Engine {
                     })?;
                     self.state.selected = 1;
                     self.seen = Observation::default();
-                    return Ok("已为独立目录设置云端登录，启动后核对");
+                    self.state.group_mut().pending = None;
+                    self.state.group_mut().active = None;
+                    let _ = self.check_cloud(id, l);
+                    return Ok("已绑定云端账号，可在独立组使用");
                 }
                 "to-cloud" | "from-cloud" => {
                     if !st.custody || !a.creator || st.transfer.is_some() {
@@ -405,7 +428,7 @@ impl Engine {
                             .state
                             .rows
                             .iter()
-                            .find(|x| x.owner.owner() == a.owner)
+                            .find(|x| x.identity().is_some_and(|o| o.owner() == a.owner))
                             .ok_or("请先在本机添加对应账号")?;
                         if self
                             .state
@@ -511,7 +534,7 @@ impl Engine {
                         &key,
                         &json!({"scope":login.scope,"entry":meta,"native_group":m.native_group}),
                     )?;
-                    l.api(&self.platform,"grok.import",json!({"id":m.cloud,"operation":m.op,"grant":{"access":access,"renewal":renewal,"owner":row.owner.owner(),"expires":row.expires}}))?;
+                    l.api(&self.platform,"grok.import",json!({"id":m.cloud,"operation":m.op,"grant":{"access":access,"renewal":renewal,"owner":row.native()?.0.owner(),"expires":row.expires}}))?;
                 } else if status["state"] != "importing" || status["operation"] != m.op {
                     return Err("云端交接状态已改变");
                 }
@@ -560,10 +583,10 @@ impl Engine {
             }
             local::check_dir(&dir)?;
             if let Some(login) = local::read(&dir)? {
-                if login.native().is_err() || login.identity()? != row.owner {
+                if login.native().is_err() || &login.identity()? != row.native()?.0 {
                     continue;
                 }
-                if login.fingerprint() != row.fingerprint || source.is_some() {
+                if login.fingerprint() != row.native()?.1 || source.is_some() {
                     return Err("本机登录已变化或另一组也在用，请先核对");
                 }
                 Self::idle(&dir)?;
@@ -573,7 +596,7 @@ impl Engine {
         Ok(source)
     }
 
-    fn detach_native(&self, row: &Row, source: Option<usize>) -> Result<Vec<fs::File>> {
+    fn detach_native(&self, row: &Row, source: Option<usize>) -> Result<Vec<local::LoginLock>> {
         let mut locks = Vec::new();
         for group in 0..2 {
             let dir = self.native_dir(group)?;
@@ -684,7 +707,39 @@ impl Engine {
         }
         result
     }
+    fn owns_helper(&self, doc: &toml_edit::DocumentMut) -> Result<bool> {
+        let cmd = helper_cmd(&self.root.join("grok-provider"))?;
+        Ok(doc
+            .get("auth")
+            .and_then(|x| x.get("auth_provider_command"))
+            .and_then(|x| x.as_str())
+            == Some(cmd.as_str()))
+    }
+
+    // Only discard the short bearer that our helper issued for this binding.
+    // While unbinding, leave a subsequent independent login untouched.
+    fn clear_leased_cache(&self, dir: &Path, binding: &Binding, switching: bool) -> Result<()> {
+        let path = dir.join("auth.json");
+        let cached = local::file(&path)?;
+        let Some(login) = local::read(dir)? else {
+            return Ok(());
+        };
+        if let Some(stamp) = platform::read_json(&self.root.join("grok-lease.json"))?
+            && stamp["id"] == binding.id
+            && stamp["owner"] == binding.owner
+            && login.entry["auth_mode"] == "external"
+            && !login.entry["refresh_token"].is_string()
+            && stamp["fingerprint"] == login.fingerprint()
+        {
+            local::replace(&path, cached.as_deref(), b"{}\n", true)?;
+        } else if switching {
+            return Err("独立组登录已变化，请先核对");
+        }
+        Ok(())
+    }
+
     fn unbind(&mut self) -> Result<()> {
+        self.state.groups[1].pending = None;
         let dir = self.home.join(".grok-authbaton");
         if !dir.exists() {
             self.state.remote.selection = None;
@@ -696,26 +751,9 @@ impl Engine {
         let _primary = local::lock(&dir, "auth.json.lock")?;
         let _commit = local::lock(&dir, "auth.json.commit.lock")?;
         let (raw, mut doc) = local::config(&dir)?;
-        if doc
-            .get("auth")
-            .and_then(|x| x.get("auth_provider_command"))
-            .and_then(|x| x.as_str())
-            == Some(helper_cmd(&self.root.join("grok-provider"))?.as_str())
-        {
-            // Grok caches the leased bearer even after the command is removed.
-            // Retire only our own cached entry, never an independent sign-in.
-            let path = dir.join("auth.json");
-            let cached = local::file(&path)?;
-            if let Some(binding) = &self.state.remote.selection
-                && let Some(stamp) = platform::read_json(&self.root.join("grok-lease.json"))?
-                && stamp["id"] == binding.id
-                && stamp["owner"] == binding.owner
-                && let Some(login) = local::read(&dir)?
-                && login.entry["auth_mode"] == "external"
-                && !login.entry["refresh_token"].is_string()
-                && stamp["fingerprint"] == login.fingerprint()
-            {
-                local::replace(&path, cached.as_deref(), b"{}\n", true)?;
+        if self.owns_helper(&doc)? {
+            if let Some(binding) = &self.state.remote.selection {
+                self.clear_leased_cache(&dir, binding, false)?;
             }
             if let Some(t) = doc["auth"].as_table_like_mut() {
                 t.remove("auth_provider_command");
@@ -748,6 +786,23 @@ fn binding(root: &Path) -> Result<Binding> {
     }
     Ok(b)
 }
+fn grant_access<'a>(grant: &'a Value, b: &Binding) -> Result<&'a str> {
+    let bad = "Grok 授权的身份、期限或版本不符";
+    // External sources already resolve their own account references.
+    if (!b.external && (grant["id"] != b.id || grant["owner"] != b.owner))
+        || grant["version"].as_u64().unwrap_or_default() < b.version
+        || grant["expires"].as_u64().unwrap_or_default() <= now() + 60
+        || grant.get("renewal").is_some()
+        || grant.get("refresh_token").is_some()
+    {
+        return Err(bad);
+    }
+    grant["access"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_graphic()))
+        .ok_or(bad)
+}
+
 pub fn provider() -> Result<()> {
     use std::os::unix::fs::FileTypeExt;
     let bad = "仅支持已配置的官方 Grok 登录助手";
@@ -818,32 +873,14 @@ pub fn provider() -> Result<()> {
         if !cfg.paired || cfg.endpoint != b.endpoint {
             return Err(bad);
         }
-        let grant = cloud::api(
+        cloud::api(
             &p,
             &cfg,
             "grok.lease",
             json!({"id":b.id,"owner":b.owner,"consumer":"grokbuild","rejected_version":rejected}),
-        )?;
-        if grant["id"] != b.id || grant["owner"] != b.owner {
-            return Err(bad);
-        }
-        grant
+        )?
     };
-    let remaining = grant["expires"]
-        .as_u64()
-        .unwrap_or_default()
-        .saturating_sub(now());
-    let access = grant["access"]
-        .as_str()
-        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic()))
-        .ok_or(bad)?;
-    if remaining < 60
-        || grant["version"].as_u64().unwrap_or_default() < b.version
-        || grant.get("renewal").is_some()
-        || grant.get("refresh_token").is_some()
-    {
-        return Err(bad);
-    }
+    let access = grant_access(&grant, &b)?;
     if rejected.is_some_and(|n| grant["version"].as_u64().unwrap_or_default() <= n) {
         return Err(bad);
     }

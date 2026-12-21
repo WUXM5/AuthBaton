@@ -43,6 +43,9 @@ struct CloudBadge: View {
 
     // Two lines: who renews it and on how many Macs it can be used; what switching to it asks of AuthBaton.
     static func help(_ account: ManagedAccount, _ directory: AccountDirectory?) -> String {
+        if account.provider == "grokbuild" {
+            return account.cloud?.state == "paused" ? "个人云端已暂停自动续期" : "个人云端续期，独立组和 Pi 只领取短期登录"
+        }
         if let trouble = account.cloudTrouble { return "云端续期出错\n" + trouble }
         let macs = directory?.cloud?.devices.count ?? 0
         if account.cloudSynced {

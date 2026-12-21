@@ -38,7 +38,30 @@ pub fn file(path: &Path) -> Result<Option<Vec<u8>>> {
     }
     Ok(Some(b))
 }
-pub fn lock(dir: &Path, name: &str) -> Result<File> {
+// A concurrent process launch can briefly hold another descriptor for this
+// file. End the critical section here, without waiting for its last close.
+#[must_use]
+pub(super) struct LoginLock(File);
+impl Drop for LoginLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+#[test]
+fn release_the_login_lock_even_with_an_inherited_descriptor() {
+    let dir = std::env::temp_dir();
+    let name = platform::random_id().unwrap();
+    let guard = lock(&dir, &name).unwrap();
+    let inherited = guard.0.try_clone().unwrap();
+    assert!(lock(&dir, &name).is_err());
+    drop(guard);
+    let next = lock(&dir, &name).unwrap();
+    drop(inherited);
+    assert!(lock(&dir, &name).is_err());
+    drop(next);
+    fs::remove_file(dir.join(name)).unwrap();
+}
+pub(super) fn lock(dir: &Path, name: &str) -> Result<LoginLock> {
     let p = dir.join(name);
     let f = OpenOptions::new()
         .read(true)
@@ -58,7 +81,7 @@ pub fn lock(dir: &Path, name: &str) -> Result<File> {
     }) {
         return Err(CHANGED);
     }
-    Ok(f)
+    Ok(LoginLock(f))
 }
 pub fn check_dir(path: &Path) -> Result<()> {
     if !fs::symlink_metadata(path)
@@ -252,7 +275,21 @@ impl Login {
     }
 }
 #[cfg(test)]
+thread_local! {
+    pub(super) static RESPONSES: std::cell::RefCell<std::collections::HashMap<(String,bool),Value>> = Default::default();
+}
+#[cfg(test)]
 fn get(login: &Login, billing: bool) -> Result<Value> {
+    if let Some(response) = RESPONSES.with(|map| {
+        map.borrow()
+            .get(&(login.entry["key"].as_str()?.to_string(), billing))
+            .cloned()
+    }) {
+        if billing {
+            assert!(login.identity().is_ok());
+        }
+        return Ok(response);
+    }
     if billing {
         return Err("测试未提供在线额度");
     }
@@ -311,6 +348,31 @@ fn get(login: &Login, billing: bool) -> Result<Value> {
         _ => Err("Grok 服务暂不可用"),
     }
 }
+// Billing needs the verified user ID. This value never goes to auth.json,
+// the CLI provider stamp, the credential vault or the UI socket.
+pub(super) fn leased_quota(
+    access: &str,
+    expected: &str,
+) -> Result<(Identity, Option<String>, Option<String>, Quota)> {
+    let mut login = Login {
+        scope: String::new(),
+        entry: json!({"key":access}),
+    };
+    let user = get(&login, false)?;
+    let identity = Identity::from(&user, true)?;
+    if identity.owner() != expected {
+        return Err("云端 Grok 用户或团队不匹配");
+    }
+    login.entry["user_id"] = json!(identity.user);
+    let quota = Quota::from(&get(&login, true)?, now())?;
+    Ok((
+        identity,
+        clean(&user["email"]),
+        clean(&user["teamName"]),
+        quota,
+    ))
+}
+
 pub fn leased_identity(access: &str) -> Result<Identity> {
     let login = Login {
         scope: String::new(),

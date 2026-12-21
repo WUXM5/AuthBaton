@@ -615,3 +615,313 @@ fn pi_sees_only_the_scoped_access_of_the_requested_owner() {
     assert_eq!(r.pi_directory(&cfg)["recovery_needed"], true);
     assert!(r.pi_access(id, &cfg).is_err());
 }
+
+fn quota_action(
+    engine: &mut Engine,
+    links: &remote::Links,
+    action: &str,
+    id: Option<&str>,
+) -> Result<&'static str> {
+    engine.run(
+        Request {
+            action: action.into(),
+            account: id.map(String::from),
+            confirm: Some(true),
+            expected: engine.state.active_id().map(String::from),
+            ..Default::default()
+        },
+        &AtomicBool::new(false),
+        &Mutex::new(None),
+        links,
+    )
+}
+
+fn seed_cloud(
+    engine: &mut Engine,
+    links: &remote::Links,
+    ids: &[&str],
+) -> std::rc::Rc<std::cell::RefCell<Value>> {
+    let t = now();
+    let date = |t: u64| {
+        chrono::DateTime::from_timestamp(t as i64, 0)
+            .unwrap()
+            .to_rfc3339()
+    };
+    let entries:Vec<_>=ids.iter().map(|id|{
+        let team=if *id=="outside" {"other"} else {"studio"};
+        let key=format!("private-lease-{id}");
+        let pool=if *id=="shared" {"active"} else {id};
+        let amount=if *id=="active"{97}else{25};
+        let profile=json!({"userId":id,"teamId":team,"email":format!("{id}@example.com"),"teamName":"Studio"});
+        local::RESPONSES.with(|map|{
+            map.borrow_mut().insert((key.clone(),false),profile.clone());
+            map.borrow_mut().insert((key,true),json!({"config":{"creditUsagePercent":amount,
+                "billingRoute":"included","entitlementPoolId":pool,
+                "currentPeriod":{"type":"WEEKLY","start":date(t-3600),"end":date(t+601200)},
+                "prepaidBalance":{"val":"1250"},"onDemandUsed":{"val":0},"onDemandCap":{"val":3000}}}));
+        });
+        json!({"id":id,"owner":Identity::from(&profile,true).unwrap().owner(),"state":"ready","label":"a*** · Studio",
+              "version":2,"automatic":true,"creator":true,"granted":true,"requested":false,"expires":t+3600})
+    }).collect();
+    let server = std::rc::Rc::new(std::cell::RefCell::new(
+        json!({"protocol":1,"custody":true,"accounts":entries,"calls":[]}),
+    ));
+    let shared = server.clone();
+    crate::cloud::test_transport(Box::new(move |_, op, _, body| {
+        let mut srv = shared.borrow_mut();
+        match op {
+            "grok.directory" => Ok(srv.clone()),
+            "grok.lease" => {
+                assert_eq!(body["consumer"], "grokbuild");
+                assert!(body.get("rejected_version").is_none());
+                let id = body["id"].as_str().unwrap();
+                let row = srv["accounts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|v| v["id"] == body["id"])
+                    .unwrap()
+                    .clone();
+                assert_eq!(row["granted"], true);
+                assert_eq!(row["owner"], body["owner"]);
+                srv["calls"].as_array_mut().unwrap().push(json!(id));
+                let mut reply = json!({"id":id,"owner":row["owner"],"expires":row["expires"],"version":row["version"],"access":format!("private-lease-{id}")});
+                if let Some(delta) = srv.get("malformed").and_then(Value::as_object) {
+                    reply.as_object_mut().unwrap().extend(delta.clone())
+                }
+                Ok(reply)
+            }
+            _ => panic!("quota queries cannot modify permissions or rotate a grant"),
+        }
+    }));
+    quota_action(engine, links, "cloud-sync", None).unwrap();
+    server
+}
+
+fn quota_config(e: &Engine) -> crate::cloud::Config {
+    let cfg = crate::cloud::Config {
+        paired: true,
+        endpoint: "https://owned.example.invalid".into(),
+        ..Default::default()
+    };
+    e.platform
+        .vault_write(
+            "cloud-device-v1",
+            &json!({"token":"synthetic-private","endpoint":cfg.endpoint}),
+        )
+        .unwrap();
+    cfg
+}
+
+#[test]
+fn cloud_quota_uses_shared_relay_without_native_or_cli_login() {
+    let t = Fixture::new();
+    let mut e = t.engine();
+    let cfg = quota_config(&e);
+    let links = remote::Links::new(&cfg, &Default::default());
+    let native = login("native", "studio");
+    let nid = e.remember(&native, native.identity().unwrap()).unwrap();
+    e.state.group_mut().active = Some(nid.clone());
+    let server = seed_cloud(&mut e, &links, &["active", "shared", "outside", "other"]);
+    assert_eq!(server.borrow()["calls"], json!([]));
+    quota_action(&mut e, &links, "cloud-use", Some("active")).unwrap();
+    assert_eq!(e.state.active_id(), Some("active"));
+    assert_eq!(server.borrow()["calls"], json!(["active"]));
+    let before = e.snapshot(false, None, None, &links);
+    assert_eq!(before["accounts"][0]["quota"]["remaining"], 3.);
+    assert_eq!(before["accounts"][0]["quota"]["prepaid"], 1250);
+    assert_eq!(before["accounts"][0]["quota"]["used"], 0);
+    assert_eq!(before["accounts"][0]["cloud_renewal"], true);
+    assert_eq!(before["accounts"][0]["label"], "active@example.com");
+    assert_eq!(before["accounts"].as_array().unwrap().len(), 4);
+    assert!(!e.dir().join("auth.json").exists());
+    quota_action(&mut e, &links, "refresh", None).unwrap();
+    assert_eq!(e.state.active_id(), Some("active"));
+    assert_eq!(e.state.groups[0].active, Some(nid.clone()));
+    assert!(!e.dir().join("auth.json").exists());
+    assert!(!e.root.join("grok-lease.json").exists());
+    e.state.group_mut().automatic = true;
+    assert_eq!(e.state.candidate(now()).unwrap().id, "other");
+    assert!(quota_action(&mut e, &links, "switch", Some("outside")).is_err());
+    quota_action(&mut e, &links, "poll", None).unwrap();
+    assert_eq!(e.state.group().pending.as_ref().unwrap().target, "other");
+    assert_eq!(e.state.active_id(), Some("active"));
+    let snapshot = e.snapshot(false, None, None, &links);
+    assert_eq!(snapshot["active"], "active");
+    assert_eq!(snapshot["pending"]["from"], "active");
+    assert_eq!(snapshot["accounts"][2]["eligible"], false);
+    assert_eq!(snapshot["remote"]["rows"][3]["quota"]["remaining"], 75.);
+    let encoded = fs::read_to_string(e.root.join("state.json")).unwrap();
+    assert!(
+        !encoded.contains("private-lease-") && !snapshot.to_string().contains("private-lease-")
+    );
+    let mut e = t.engine();
+    assert_eq!(e.state.active_id(), Some("active"));
+    assert_eq!(
+        e.state.relay_rows()[0].quota.as_ref().unwrap().remaining,
+        3.
+    );
+    quota_action(&mut e, &links, "switch", Some("other")).unwrap();
+    assert_eq!(e.state.active_id(), Some("other"));
+    assert!(e.state.group().pending.is_none());
+    assert!(!e.dir().join("auth.json").exists());
+    assert_eq!(
+        e.vault(e.state.row(&nid).unwrap()).unwrap().fingerprint(),
+        native.fingerprint()
+    );
+    assert!(e.state.group().hold > now());
+    let runtime = Runtime {
+        engine: Some(e),
+        ..Default::default()
+    };
+    let pi = runtime.pi_directory(&cfg);
+    assert_eq!(
+        pi["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["current"] == true)
+            .count(),
+        1
+    );
+    assert_eq!(pi["accounts"][3]["current"], true);
+}
+
+#[test]
+fn cloud_relay_drops_revoked_rows_and_rejects_stale_or_wrong_leases() {
+    let t = Fixture::new();
+    let mut e = t.engine();
+    let cfg = quota_config(&e);
+    let links = remote::Links::new(&cfg, &Default::default());
+    let server = seed_cloud(&mut e, &links, &["active", "other"]);
+    quota_action(&mut e, &links, "cloud-use", Some("active")).unwrap();
+    e.state.group_mut().automatic = true;
+    quota_action(&mut e, &links, "poll", None).unwrap();
+    assert!(e.state.group().pending.is_some());
+    for bad in [
+        json!({"owner":"wrong"}),
+        json!({"access":"private-lease-active"}),
+        json!({"version":1}),
+        json!({"expires":now()}),
+        json!({"refresh_token":"must-not-be-used"}),
+    ] {
+        server.borrow_mut()["malformed"] = bad;
+        assert!(quota_action(&mut e, &links, "check", Some("other")).is_err());
+        assert!(e.state.candidate(now()).is_none());
+    }
+    assert!(quota_action(&mut e, &links, "switch", Some("other")).is_err());
+    assert_eq!(e.state.active_id(), Some("active"));
+    server.borrow_mut()["malformed"] = Value::Null;
+    server.borrow_mut()["accounts"][1]["granted"] = json!(false);
+    server.borrow_mut()["accounts"][0]["expires"] = json!(now() + 299);
+    let count = server.borrow()["calls"].as_array().unwrap().len();
+    assert!(quota_action(&mut e, &links, "check", Some("active")).is_err());
+    assert_eq!(server.borrow()["calls"].as_array().unwrap().len(), count);
+    assert!(e.state.group().pending.is_none());
+    assert_eq!(e.state.relay_rows().len(), 1);
+    let offline = e.snapshot(false, None, None, &Default::default());
+    assert!(offline["accounts"].as_array().unwrap().is_empty());
+    assert!(offline["active"].is_null());
+    server.borrow_mut()["accounts"][0]["version"] = json!(3);
+    server.borrow_mut()["accounts"][0]["expires"] = json!(now() + 3600);
+    quota_action(&mut e, &links, "cloud-sync", None).unwrap();
+    quota_action(&mut e, &links, "poll", None).unwrap();
+    assert!(e.state.relay_rows()[0].error.is_none());
+    server.borrow_mut()["accounts"][0]["granted"] = json!(false);
+    quota_action(&mut e, &links, "cloud-sync", None).unwrap();
+    let revoked = e.snapshot(false, None, None, &links);
+    assert_eq!(revoked["accounts"], json!([]));
+    assert!(revoked["active"].is_null());
+}
+
+#[test]
+fn upgrade_rebuilds_the_bound_deck_and_respects_relay_preferences() {
+    let t = Fixture::new();
+    let mut e = t.engine();
+    let cfg = quota_config(&e);
+    let links = remote::Links::new(&cfg, &Default::default());
+    let server = seed_cloud(&mut e, &links, &["active", "second", "third"]);
+    quota_action(&mut e, &links, "cloud-check", Some("second")).unwrap();
+    assert!(e.state.active_id().is_none());
+    assert!(!e.home.join(".grok-authbaton/config.toml").exists());
+    quota_action(&mut e, &links, "cloud-use", Some("active")).unwrap();
+
+    // An existing installation can have no local accounts, a bound helper
+    // and only the redacted directory, without any cached quota rows.
+    let mut old = serde_json::to_value(&e.state).unwrap();
+    old["remote"].as_object_mut().unwrap().remove("deck");
+    platform::write_json(&e.root.join("state.json"), &old).unwrap();
+    let mut e = t.engine();
+    assert!(e.state.rows.is_empty());
+    assert_eq!(e.state.active_id(), Some("active"));
+    assert_eq!(e.state.relay_rows().len(), 3);
+    quota_action(&mut e, &links, "poll", None).unwrap();
+    assert_eq!(
+        server.borrow()["calls"],
+        json!(["second", "active", "active"])
+    );
+    quota_action(&mut e, &links, "refresh", None).unwrap();
+    let edit = |e: &mut Engine, req: Request| {
+        e.run(req, &AtomicBool::new(false), &Mutex::new(None), &links)
+            .unwrap();
+    };
+    edit(
+        &mut e,
+        Request {
+            action: "smart".into(),
+            enabled: Some(true),
+            ..Default::default()
+        },
+    );
+    edit(
+        &mut e,
+        Request {
+            action: "order".into(),
+            ids: Some(vec!["active".into(), "third".into(), "second".into()]),
+            ..Default::default()
+        },
+    );
+    assert_eq!(e.state.candidate(now()).unwrap().id, "third");
+    edit(
+        &mut e,
+        Request {
+            action: "participate".into(),
+            account: Some("third".into()),
+            enabled: Some(false),
+            ..Default::default()
+        },
+    );
+    quota_action(&mut e, &links, "cloud-sync", None).unwrap();
+    let mut e = t.engine();
+    assert!(e.state.group().smart && e.state.group().hold > now());
+    assert_eq!(e.state.relay_rows()[1].id, "third");
+    assert!(!e.state.relay_rows()[1].participate);
+    assert_eq!(e.state.candidate(now()).unwrap().id, "second");
+    server.borrow_mut()["accounts"][1]["expires"] = json!(now() + 330);
+    quota_action(&mut e, &links, "cloud-sync", None).unwrap();
+    assert!(e.state.candidate(now()).is_none());
+    assert!(e.state.group().pending.is_none());
+    assert!(!e.dir().join("auth.json").exists());
+}
+
+#[test]
+fn a_conflicting_cloud_directory_does_not_replace_a_verified_identity() {
+    let t = Fixture::new();
+    let mut e = t.engine();
+    let cfg = quota_config(&e);
+    let links = remote::Links::new(&cfg, &Default::default());
+    let server = seed_cloud(&mut e, &links, &["active", "other"]);
+    let accounts = server.borrow()["accounts"].clone();
+    for (key, value) in [
+        ("id", json!("active")),
+        ("owner", accounts[0]["owner"].clone()),
+        ("version", json!(1)),
+        ("owner", json!("f".repeat(64))),
+    ] {
+        server.borrow_mut()["accounts"] = accounts.clone();
+        server.borrow_mut()["accounts"][1][key] = value;
+        assert!(quota_action(&mut e, &links, "cloud-check", Some("other")).is_err());
+    }
+    assert_eq!(server.borrow()["calls"], json!([]));
+    assert_eq!(e.state.remote.deck.len(), 2);
+}

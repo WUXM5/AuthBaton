@@ -1199,6 +1199,40 @@ enum Fixture {
                 status["next"] = "Ceres"
                 if scenario == "grokheld" { status["hold"] = time + 3600 }
             }
+            if scenario.hasPrefix("grokcloud") {
+                let single = scenario != "grokcloudqueue"
+                let denied = scenario == "grokcloudrevoked"
+                var cloud = remote
+                cloud["binding"] = "Atlas"
+                cloud["custody"] = true
+                cloud["external"] = []
+                status["group"] = 1
+                status["managed"] = true
+                status["smart"] = true
+                status["automatic"] = !single
+                status.removeValue(forKey: "login")
+                status.removeValue(forKey: "windows")
+                status.removeValue(forKey: "leader")
+                var atlas = row("Atlas", 87, 84)
+                atlas["label"] = "atlas@example.com"
+                atlas["quota"] = ["remaining": 87, "checked": time - 120, "period": "周", "end": time + 84 * 3600, "prepaid": 0] as [String: Any]
+                var rows = single ? [atlas] : [atlas,row("Birch", 75, 67),row("Ceres", 44, 26)]
+                for i in rows.indices { rows[i]["cloud_renewal"] = i != 2 }
+                if !single { status["next"] = "Birch" }
+                cloud["rows"] = rows.map { item -> [String: Any] in
+                    var data: [String: Any] = ["id": item["id"]!, "label": "a*** · Studio", "creator": true,
+                                              "granted": !denied, "requested": false, "state": "ready", "automatic": item["cloud_renewal"]!]
+                    if !denied { data["quota"] = item["quota"] }
+                    if single { data["devices"] = [["id": "mac", "label": "MacBook Pro", "pending": false, "permitted": true]] }
+                    return data
+                }
+                if denied {
+                    cloud["lease_status"] = "来源未授权或已断开，不能再领取登录。"
+                    status.removeValue(forKey: "active")
+                }
+                status["accounts"] = denied ? [] : rows
+                status["remote"] = cloud
+            }
             if scenario == "grokfirst" { status.removeValue(forKey: "active"); status["accounts"] = [] }
             if scenario == "grokwait" { status["pending"] = ["target": "Birch", "at": time, "auto": false] as [String: Any] }
             data["grok"] = status
@@ -3861,6 +3895,35 @@ extension NSWindow {
             return anchors.contains { $0.window == view.window && abs(rect.midY - $0.rect.midY) < 14 && rect.minX > $0.rect.maxX - 2 && rect.minX - $0.rect.maxX < 40 }
         }
     }
+    section(89, "云端 Grok 未启动 CLI 时也能查额度、看余额并使用接力队列") {
+        Fixture.load("grokcloud", into: state)
+        select(.grok)
+        let status = state.directory!.grok!
+        check.expect(status.bound && status.current?.usable?.percent == 87 && status.current?.cloud == true,
+                     "账号与侧栏可直接读取绑定账号的额度")
+        check.expect(Driver.visible("预付余额") && Driver.visible("启动命令") && Driver.visible("自动接力队列"),
+                     "显示主卡、启动命令和共用接力队列")
+        check.expect(!Driver.visible("官方CLI续期", wait: 0.3) && !Driver.visible("等待独立组领取", wait: 0.3),
+                     "云端账号不会标成本机续期，不被等待提示覆盖")
+        state.calls.removeAll()
+        Driver.press("查询额度")
+        let call = check.lastCall("accounts.grok") ?? ""
+        check.expect(call.contains("\"action\":\"check\"") && call.contains("\"account\":\"Atlas\"")
+                     && state.calls.count == 1, "主卡查询只发送当前账号，不切换或重新绑定")
+        Fixture.load("grokcloudqueue", into: state)
+        Driver.settle()
+        check.expect(Driver.visible("下一个接力账号") && state.directory?.grok?.target?.id == "Birch",
+                     "多账号时显示服务端指定的云端接力目标")
+        state.calls.removeAll()
+        check.expect(pressOrderChip("按富余"), "云端队列使用原排序控件")
+        if let toggle = popoverSwitch() { Driver.click(toggle) }
+        check.expect((check.lastCall("accounts.grok") ?? "").contains("\"action\":\"smart\""), "云端队列沿用 Grok 排序操作")
+        _ = pressOrderChip("按富余")
+        Fixture.load("grokcloudrevoked", into: state)
+        Driver.settle()
+        check.expect(Driver.visible("来源未授权") && !Driver.visible("预付余额", wait: 0.2)
+                     && !Driver.visible("下一个接力账号", wait: 0.2), "撤权后移除读数和接力提示")
+    }
     section(88, "Grok 与其他工具共用接力控件，排队、排序和确认只发给 Grok") {
         Fixture.load("groksolo", into: state)
         select(.grok)
@@ -5480,7 +5543,8 @@ struct PreviewUsageBackend: UsageBackend {
             let out = URL(fileURLWithPath: args[2], isDirectory: true)
             try! FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
             let state = ServiceController.shared
-            for (scenario, page) in [("grok", Page.grok), ("groksolo", .grok), ("grokon", .grok), ("grokopen", .grok),
+            for (scenario, page) in [("grokcloud", Page.grok), ("grokcloudqueue", .grok), ("grokcloudrevoked", .grok),
+                                     ("grokcloudhome", .accounts), ("grok", .grok), ("groksolo", .grok), ("grokon", .grok), ("grokopen", .grok),
                                      ("grokheld", .grok), ("grokwide", .grok), ("grokfirst", .grok), ("grokwait", .grok),
                                      ("grokclients", .clients), ("grokhome", .accounts)] {
                 RelayHighlight.shared.previewOpen = scenario == "grokopen"
@@ -5488,10 +5552,12 @@ struct PreviewUsageBackend: UsageBackend {
                 Fixture.load(scenario, into: state)
                 AppNavigation.shared.show(page)
                 let size = NSSize(width: scenario == "grokheld" ? 948 : 1120, height: scenario == "grokwide" ? 960 : 800)
-                _ = render(DashboardView(), size: size, appearance: scenario == "grokwait" ? "dark" : "light",
+                _ = render(DashboardView(), size: size, appearance: ["grokwait","grokcloudqueue"].contains(scenario) ? "dark" : "light",
                            to: out.appendingPathComponent(scenario + ".png"))
             }
             _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: "light", to: out.appendingPathComponent("grokmenu.png"))
+            Fixture.load("grokcloud", into: state)
+            _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: "light", to: out.appendingPathComponent("grokcloudmenu.png"))
             exit(0)
         }
         if args.count >= 2 && args[1] == "interact" {

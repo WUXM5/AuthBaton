@@ -19,6 +19,10 @@ struct GrokStatus: Decodable, Equatable, Sendable {
         let prepaid: Int?
         let used: Int?
         let cap: Int?
+        var fresh: Reading? {
+            let now = Date().timeIntervalSince1970
+            return end > now && now >= checked && now - checked < 600 ? self : nil
+        }
         var percent: Int { Int(ceil(min(100, max(0, remaining)))) }
     }
     struct Account: Decodable, Equatable, Sendable, Identifiable {
@@ -31,11 +35,13 @@ struct GrokStatus: Decodable, Equatable, Sendable {
         let participate: Bool
         let eligible: Bool
         let slack: Double?
-        var usable: Reading? {
-            guard let quota, error == nil, quota.end > Date().timeIntervalSince1970,
-                  Date().timeIntervalSince1970 - quota.checked < 600 else { return nil }
-            return quota
+        let cloudRenewal: Bool?
+        var cloud: Bool { cloudRenewal != nil }
+        var renewalText: String {
+            guard let cloudRenewal else { return "官方 CLI 续期" }
+            return cloudRenewal ? "云端续期" : "已暂停续期"
         }
+        var usable: Reading? { error == nil ? quota?.fresh : nil }
     }
     struct Review: Decodable, Equatable, Sendable {
         let id, label: String
@@ -63,6 +69,9 @@ struct GrokStatus: Decodable, Equatable, Sendable {
         let creator, granted, requested, automatic: Bool
         let devices: [Device]?
         let expires, lastUsed: Double?
+        let quota: Reading?
+        let error: String?
+        var usable: Reading? { granted && state == "ready" && error == nil ? quota?.fresh : nil }
         var status: String {
             if state == "directory" { return "仅同步目录" }
             if state == "verifying" || state == "rotating" { return "正在核对续期" }
@@ -99,7 +108,8 @@ struct GrokStatus: Decodable, Equatable, Sendable {
     let pending: Pending?
     let next: String?
     var groupName: String { group == 0 ? "默认组" : "独立组" }
-    var needsStartupOffer: Bool { leader != true && current != nil && !managed }
+    var bound: Bool { group == 1 && remote.binding != nil }
+    var needsStartupOffer: Bool { !bound && leader != true && current != nil && !managed }
     var current: Account? { accounts.first { $0.id == active } }
     // The service knows which accounts actually have independent, included
     // quota. A pending manual switch remains actionable with automation off.
@@ -121,12 +131,16 @@ struct GrokStatus: Decodable, Equatable, Sendable {
             return QuotaStatus(state: "ready", message: "", windows: [window], checkedAt: q.checked,
                                refreshing: false, resetCredits: nil, claudeResets: nil)
         }
+        let cloud = account.cloudRenewal.map { automatic in
+            AccountCloud(id: account.id, maintainer: "cloud", origin: remote.rows.first(where: { $0.id == account.id })?.creator == true ? "this" : "other",
+                         state: automatic ? "ready" : "paused", accessExpiresAt: account.expires)
+        }
         return ManagedAccount(
             id: account.id, provider: "grokbuild", label: account.label, identity: account.team, plan: nil, expiresAt: account.expires,
             refreshExpiresAt: nil, native: account.id == active, automatic: false,
             state: account.error == nil ? "healthy" : "retry", message: account.error ?? "",
             staged: nil, lastLocal: nil, lastOnline: nil, lastRefresh: nil, nextCheck: 0, usage: usage, reset: nil,
-            renewalMode: nil, loginNotice: nil, checkStatus: nil, checkOnline: nil, warmup: nil, cloud: nil)
+            renewalMode: nil, loginNotice: nil, checkStatus: nil, checkOnline: nil, warmup: nil, cloud: cloud)
     }
     var connection: String {
         if let windows { return "Leader 已连接 · \(windows) 个客户端" }

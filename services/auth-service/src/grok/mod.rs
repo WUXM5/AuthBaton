@@ -141,13 +141,33 @@ impl Quota {
         self.checked <= t && t - self.checked <= 300 && self.start <= t && self.end > t
     }
 }
+// A quota lease inside the Worker's five-minute renewal window could
+// rotate a grant. Allow a minute for transit and clock differences.
+const CLOUD_QUOTA_MARGIN: u64 = 360;
+
+// Keep native rows in their original on-disk shape. A cloud account has
+// no Vault login or token fingerprint. Its identity comes from /user.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(untagged)]
+enum Origin {
+    Native {
+        owner: Identity,
+        fingerprint: String,
+    },
+    Cloud {
+        cloud_owner: String,
+        identity: Option<Identity>,
+        version: u64,
+        automatic: bool,
+    },
+}
 #[derive(Serialize, Deserialize, Clone)]
 struct Row {
     id: String,
     label: String,
     team: String,
-    owner: Identity,
-    fingerprint: String,
+    #[serde(flatten)]
+    origin: Origin,
     expires: Option<u64>,
     quota: Option<Quota>,
     error: Option<String>,
@@ -157,8 +177,46 @@ struct Row {
     samples: Vec<(u64, f64)>,
 }
 impl Row {
+    fn identity(&self) -> Option<&Identity> {
+        match &self.origin {
+            Origin::Native { owner, .. } => Some(owner),
+            Origin::Cloud { identity, .. } => identity.as_ref(),
+        }
+    }
+    fn same_boundary(&self, next: &Row) -> bool {
+        self.identity()
+            .zip(next.identity())
+            .is_some_and(|(a, b)| a.same_boundary(b))
+    }
+    fn available_for_relay(&self, t: u64) -> bool {
+        match self.origin {
+            Origin::Native { .. } => self.expires.is_none_or(|expires| expires > t + 120),
+            Origin::Cloud { .. } => self
+                .expires
+                .is_some_and(|expires| expires > t + CLOUD_QUOTA_MARGIN),
+        }
+    }
+    fn native(&self) -> Result<(&Identity, &str)> {
+        match &self.origin {
+            Origin::Native { owner, fingerprint } => Ok((owner, fingerprint)),
+            Origin::Cloud { .. } => Err("云端账号不使用本机登录"),
+        }
+    }
     fn key(&self) -> String {
         format!("grok-{}", self.id)
+    }
+    fn record_quota(&mut self, reading: Result<Quota>) -> Result<()> {
+        match reading {
+            Ok(q) => {
+                self.update(q);
+                Ok(())
+            }
+            Err(error) => {
+                self.error = Some(error.into());
+                self.checked = now();
+                Err(error)
+            }
+        }
     }
     fn update(&mut self, next: Quota) {
         if self.quota.as_ref().is_none_or(|q| {
@@ -262,6 +320,38 @@ impl State {
             .find(|r| r.id == id)
             .ok_or("找不到 Grok 账号")
     }
+    // The official client's two directories have different login owners.
+    // Both use the same quota rows and relay policy, never each other's files.
+    fn cloud_group(&self) -> bool {
+        self.selected == 1 && self.remote.cloud_binding().is_some()
+    }
+    fn active_id(&self) -> Option<&str> {
+        if self.cloud_group() {
+            self.remote.cloud_binding()
+        } else {
+            self.group().active.as_deref()
+        }
+    }
+    fn relay_rows(&self) -> &[Row] {
+        if self.cloud_group() {
+            &self.remote.deck
+        } else {
+            &self.rows
+        }
+    }
+    fn relay_rows_mut(&mut self) -> &mut Vec<Row> {
+        if self.cloud_group() {
+            &mut self.remote.deck
+        } else {
+            &mut self.rows
+        }
+    }
+    fn relay_row(&self, id: &str) -> Result<&Row> {
+        self.relay_rows()
+            .iter()
+            .find(|row| row.id == id)
+            .ok_or("窗口组内找不到此账号，请重新同步")
+    }
     fn note(&mut self, result: Result<&str>) {
         let msg = result.unwrap_or_else(|s| s);
         self.records.insert(
@@ -276,11 +366,7 @@ impl State {
         self.records.truncate(100);
     }
     fn candidate(&self, t: u64) -> Option<&Row> {
-        let current = self
-            .row(self.group().active.as_ref()?)
-            .ok()?
-            .quota
-            .as_ref()?;
+        let current = self.relay_row(self.active_id()?).ok()?.quota.as_ref()?;
         if current.remaining > self.limit as f64 {
             return None;
         }
@@ -290,20 +376,26 @@ impl State {
     // It can be shown before the current account reaches its threshold.
     fn next_at_limit(&self, t: u64) -> Option<&Row> {
         let g = self.group();
-        let a = self.row(g.active.as_ref()?).ok()?;
+        let a = self.relay_row(self.active_id()?).ok()?;
         let current = a.quota.as_ref()?;
-        if a.error.is_some() || !current.fresh(t) || !current.included || current.pool.is_none() {
+        if !a.participate
+            || (self.cloud_group() && !a.available_for_relay(t))
+            || a.error.is_some()
+            || !current.fresh(t)
+            || !current.included
+            || current.pool.is_none()
+        {
             return None;
         }
         let mut candidates: Vec<_> = self
-            .rows
+            .relay_rows()
             .iter()
             .filter(|r| {
                 r.id != a.id
                     && r.participate
-                    && r.owner.same_boundary(&a.owner)
+                    && r.same_boundary(a)
                     && r.error.is_none()
-                    && r.expires.is_none_or(|expires| expires > t + 120)
+                    && r.available_for_relay(t)
                     && r.quota.as_ref().is_some_and(|q| {
                         q.included
                             && q.period == current.period
@@ -432,7 +524,7 @@ impl Engine {
             }
         }
         self.seen = obs;
-        if self.state.rows.is_empty() {
+        if self.state.rows.is_empty() || self.state.cloud_group() {
             return Ok(());
         }
         let g = self.state.group().clone();
@@ -440,7 +532,10 @@ impl Engine {
             .state
             .rows
             .iter()
-            .find(|r| Some(&r.fingerprint) == self.seen.login.as_ref())
+            .find(|r| {
+                r.native()
+                    .is_ok_and(|(_, fp)| Some(fp) == self.seen.login.as_deref())
+            })
             .map(|r| r.id.clone());
         if let Some(j) = &g.journal {
             if self.seen.login.as_ref() == Some(&j.fingerprint) {
@@ -459,7 +554,7 @@ impl Engine {
         {
             let login = local::read(&dir)?.ok_or("登录已更改")?;
             if let Some(id) = &g.active
-                && self.state.row(id)?.owner == login.identity()?
+                && self.state.row(id)?.native()?.0 == &login.identity()?
             {
                 let identity = local::verify(&login)?;
                 if local::read(&dir)?.is_none_or(|x| x.fingerprint() != login.fingerprint()) {
@@ -479,14 +574,21 @@ impl Engine {
     }
     fn remember(&mut self, login: &Login, owner: Identity) -> Result<String> {
         login.native()?;
-        let prior = self.state.rows.iter().position(|r| r.owner == owner);
+        let prior = self
+            .state
+            .rows
+            .iter()
+            .position(|r| r.identity() == Some(&owner));
         let id = match prior {
             Some(i) => self.state.rows[i].id.clone(),
             None => platform::random_id()?,
         };
         let row = Row {
             id: id.clone(),
-            owner,
+            origin: Origin::Native {
+                owner,
+                fingerprint: login.fingerprint(),
+            },
             label: clean(&login.entry["email"]).unwrap_or_else(|| format!("Grok · {}", &id[..5])),
             team: clean(&login.entry["team_name"]).unwrap_or_else(|| {
                 if login.entry["team_id"].is_string() {
@@ -495,7 +597,6 @@ impl Engine {
                     "个人".into()
                 }
             }),
-            fingerprint: login.fingerprint(),
             expires: date(&login.entry["expires_at"]),
             quota: None,
             checked: 0,
@@ -513,27 +614,30 @@ impl Engine {
         Ok(id)
     }
     fn vault(&self, row: &Row) -> Result<Login> {
+        let (owner, fingerprint) = row.native()?;
         let v = self.platform.vault_read(&row.key())?;
         let l = local::parse(&v)?.ok_or("需要重新登录 Grok")?;
-        if l.fingerprint() != row.fingerprint || l.identity()? != row.owner {
+        if l.fingerprint() != fingerprint || &l.identity()? != owner {
             return Err("保存的登录与账号不匹配");
         }
         Ok(l)
     }
     fn check(&mut self, id: &str) -> Result<()> {
         let row = self.state.row(id)?;
-        let read = self.vault(row).and_then(|v| local::quota(&v, &row.owner));
+        let read = self
+            .vault(row)
+            .and_then(|v| local::quota(&v, row.native()?.0));
         let row = self.state.rows.iter_mut().find(|r| r.id == id).unwrap();
-        match read {
-            Ok(q) => row.update(q),
-            Err(e) => {
-                row.checked = now();
-                row.error = Some(e.into());
-                self.save()?;
-                return Err(e);
-            }
+        let result = row.record_quota(read);
+        self.save()?;
+        result
+    }
+    fn check_relay(&mut self, id: &str, links: &remote::Links) -> Result<()> {
+        if self.state.cloud_group() {
+            self.check_cloud(id, links)
+        } else {
+            self.check(id)
         }
-        self.save()
     }
     fn apply(&mut self, target: &str, allow_live: bool) -> Result<&'static str> {
         let expected = self.state.group().active.clone();
@@ -563,7 +667,7 @@ impl Engine {
             return Err("另一个组正在使用此登录，不能复制其续期权限");
         }
         if let Some(source) = &g.active {
-            if !self.state.row(source)?.owner.same_boundary(&row.owner) {
+            if !self.state.row(source)?.same_boundary(&row) {
                 return Err("团队不同，请使用独立组新建会话");
             }
         } else if self.seen.login.is_some() {
@@ -571,7 +675,8 @@ impl Engine {
         }
         let next = self.vault(&row)?;
         next.native()?;
-        if local::verify(&next)? != row.owner {
+        let (owner, fingerprint) = row.native()?;
+        if &local::verify(&next)? != owner {
             return Err("目标账号与登录不一致");
         }
         let live = self.seen.leader;
@@ -597,7 +702,7 @@ impl Engine {
             && let Some(source) = g.active
         {
             let original = self.state.row(&source)?;
-            if l.identity()? != original.owner {
+            if &l.identity()? != original.native()?.0 {
                 return Err("当前登录身份已变更");
             }
             self.platform.vault_write(&original.key(), &l.map())?;
@@ -610,7 +715,7 @@ impl Engine {
         self.state.group_mut().journal = Some(Journal {
             target: row.id.clone(),
             expected: self.seen.login.clone(),
-            fingerprint: row.fingerprint.clone(),
+            fingerprint: fingerprint.to_owned(),
         });
         self.save()?;
         local::replace(
@@ -620,11 +725,11 @@ impl Engine {
             true,
         )?;
         if local::read(&dir)?.is_none_or(|l| {
-            l.fingerprint() != row.fingerprint || l.identity().ok().as_ref() != Some(&row.owner)
+            l.fingerprint() != fingerprint || l.identity().ok().as_ref() != Some(owner)
         }) {
             return Err("写入后未能确认，请检查 Grok 当前登录");
         }
-        self.seen.login = Some(row.fingerprint);
+        self.seen.login = Some(fingerprint.to_owned());
         let group = self.state.group_mut();
         group.active = Some(row.id);
         group.pending = None;
@@ -699,7 +804,11 @@ impl Engine {
                     .groups
                     .iter()
                     .filter_map(|g| g.active.as_deref())
-                    .any(|id| self.state.row(id).is_ok_and(|a| a.owner == owner))
+                    .any(|id| {
+                        self.state
+                            .row(id)
+                            .is_ok_and(|a| a.identity() == Some(&owner))
+                    })
                 {
                     return Err("该账号正在使用，请在原终端更新登录");
                 }
@@ -729,7 +838,7 @@ impl Engine {
                 login.native()?;
                 let owner = local::verify(&login)?;
                 if let Some(id) = &r.account
-                    && self.state.row(id)?.owner != owner
+                    && self.state.row(id)?.identity() != Some(&owner)
                 {
                     return Err("不是原来的用户和团队，请另存为新账号");
                 }
@@ -739,7 +848,11 @@ impl Engine {
                         .groups
                         .iter()
                         .filter_map(|g| g.active.as_deref())
-                        .any(|id| self.state.row(id).is_ok_and(|x| x.owner == owner))
+                        .any(|id| {
+                            self.state
+                                .row(id)
+                                .is_ok_and(|x| x.identity() == Some(&owner))
+                        })
                 {
                     return Err("这个账号正在使用，请在原终端更新登录后重新检查");
                 }
@@ -761,18 +874,32 @@ impl Engine {
                 let _ = self.check(&id);
                 Ok("已加入 Grok 账号")
             }
-            "check" => {
-                self.check(r.id()?)?;
+            "check" | "cloud-check" => {
+                if self.state.cloud_group() || r.action == "cloud-check" {
+                    self.directory(links)?;
+                    self.check_cloud(r.id()?, links)?;
+                } else {
+                    self.check(r.id()?)?;
+                }
                 Ok("已重新查询额度，未切换登录")
             }
             "refresh" => {
                 self.observe(true)?;
                 let mut ok = true;
-                for row in self.state.rows.clone() {
+                if self.state.cloud_group() {
+                    self.directory(links)?;
+                }
+                let ids: Vec<_> = self
+                    .state
+                    .relay_rows()
+                    .iter()
+                    .map(|r| r.id.clone())
+                    .collect();
+                for id in ids {
                     if cancel.load(Ordering::Acquire) {
                         break;
                     }
-                    ok &= self.check(&row.id).is_ok()
+                    ok &= self.check_relay(&id, links).is_ok()
                 }
                 if ok {
                     Ok("已刷新 Grok 额度")
@@ -797,20 +924,21 @@ impl Engine {
             "queue" | "switch" => {
                 r.confirmed()?;
                 self.observe(true)?;
-                let next = self.state.row(r.id()?)?;
+                let next = self.state.relay_row(r.id()?)?;
                 let g = self.state.group();
-                if r.expected != g.active {
+                let active = self.state.active_id();
+                if r.expected.as_deref() != active {
                     return Err("在用账号已改变，请重新确认");
                 }
-                if let Some(id) = g.active.as_ref()
-                    && !self.state.row(id)?.owner.same_boundary(&next.owner)
+                if let Some(id) = active
+                    && !self.state.relay_row(id)?.same_boundary(next)
                 {
                     return Err("请切到独立组新建会话，不能跨团队沿用上下文");
                 }
                 if r.action == "queue" {
                     let pending = Pending {
                         target: next.id.clone(),
-                        from: g.active.clone(),
+                        from: active.map(String::from),
                         at: now(),
                         instance: self.seen.leader.map(|l| l.0),
                         auto: false,
@@ -822,13 +950,18 @@ impl Engine {
                     if live
                         && g.pending.as_ref().is_none_or(|p| {
                             p.target != next.id
-                                || p.from != g.active
+                                || p.from.as_deref() != active
                                 || p.instance != self.seen.leader.map(|l| l.0)
                         })
                     {
                         return Err("窗口组已更改，请重新安排换号");
                     }
-                    self.apply(&next.id.clone(), live)
+                    let target = next.id.clone();
+                    if self.state.cloud_group() {
+                        self.apply_cloud(&target, links)
+                    } else {
+                        self.apply(&target, live)
+                    }
                 }
             }
             "cancel" => {
@@ -838,7 +971,7 @@ impl Engine {
             "participate" => {
                 let enabled = r.enabled.ok_or("请选择是否参与")?;
                 self.state
-                    .rows
+                    .relay_rows_mut()
                     .iter_mut()
                     .find(|x| Some(&x.id) == r.account.as_ref())
                     .ok_or("账号不存在")?
@@ -856,14 +989,11 @@ impl Engine {
             }
             "order" => {
                 let order = r.ids.ok_or("缺少接力顺序")?;
-                if order.len() != self.state.rows.len()
-                    || !self.state.rows.iter().all(|a| order.contains(&a.id))
-                {
+                let rows = self.state.relay_rows_mut();
+                if order.len() != rows.len() || !rows.iter().all(|a| order.contains(&a.id)) {
                     return Err("账号列表已变更");
                 }
-                self.state
-                    .rows
-                    .sort_by_key(|a| order.iter().position(|id| id == &a.id));
+                rows.sort_by_key(|a| order.iter().position(|id| id == &a.id));
                 self.state.group_mut().hold = now() + 36_000;
                 Ok("队列已更新，自动排序暂停 10 小时")
             }
@@ -887,13 +1017,17 @@ impl Engine {
             "poll" => {
                 self.observe(false)?;
                 let t = now();
-                let active = self.state.group().active.clone();
+                let sync = self.sync_if_due(links);
+                let active = self.state.active_id().map(str::to_owned);
+                if self.state.cloud_group() && (!self.state.remote.linked(links) || sync.is_err()) {
+                    return sync.map(|_| "云端账号不可用");
+                }
                 if let Some(row) = self
                     .state
-                    .rows
+                    .relay_rows()
                     .iter()
                     .filter(|r| r.participate || active.as_ref() == Some(&r.id))
-                    .find(|r| {
+                    .filter(|r| {
                         let near = active.as_ref() == Some(&r.id)
                             && r.quota
                                 .as_ref()
@@ -907,13 +1041,14 @@ impl Engine {
                                 300
                             }
                     })
+                    .min_by_key(|row| (active.as_ref() != Some(&row.id), row.checked))
                 {
-                    let _ = self.check(&row.id.clone());
+                    let _ = self.check_relay(&row.id.clone(), links);
                 }
                 let g = self.state.group();
                 if g.automatic
                     && g.pending.is_none()
-                    && let Some(next) = self.state.candidate(t)
+                    && let Some(next) = self.state.candidate(now())
                 {
                     // The official leader currently has no atomic idle barrier. A
                     // candidate can be queued, never committed from a timer.
@@ -928,7 +1063,7 @@ impl Engine {
                     self.state.note(Ok("已到见底线，等待确认组内任务结束"));
                     self.save()?;
                 }
-                self.sync_if_due(links)?;
+                sync?;
                 Ok("已检查")
             }
             _ => self.remote(&r, links),
@@ -944,19 +1079,31 @@ impl Engine {
         let s = &self.state;
         let g = s.group();
         let obs = &self.seen;
-        let next = if g.automatic && g.pending.is_none() {
+        let linked = !s.cloud_group() || s.remote.linked(links);
+        let active = s.active_id().filter(|id| linked && s.relay_row(id).is_ok());
+        let pending = g
+            .pending
+            .as_ref()
+            .filter(|p| linked && p.from.as_deref() == active && s.relay_row(&p.target).is_ok());
+        let next = if linked && g.automatic && pending.is_none() {
             s.next_at_limit(now()).map(|r| &r.id)
         } else {
             None
         };
-        let rows:Vec<_>=s.rows.iter().map(|r|json!({"id":r.id,"label":r.label,"team":r.team,"expires":r.expires,"quota":r.quota,"error":r.error,"participate":r.participate,
-            "eligible":g.active.as_deref().and_then(|a|s.row(a).ok()).is_none_or(|a|r.owner.same_boundary(&a.owner)),
-            "slack":r.slack(now(),s.limit)})).collect();
+        let current = active.and_then(|id| s.relay_row(id).ok());
+        let accounts = if linked { s.relay_rows() } else { &[] };
+        let rows:Vec<_>=accounts.iter().map(|r|{
+            let cloud=match &r.origin { Origin::Cloud {automatic,..}=>Some(*automatic), _=>None };
+            json!({"id":r.id,"label":r.label,"team":r.team,"expires":r.expires,"quota":r.quota,
+                "error":r.error,"participate":r.participate, "cloud_renewal":cloud,
+                "eligible":current.map_or(!s.cloud_group(),|a|r.same_boundary(a)) && (cloud.is_none()||r.error.is_none()),
+                "slack":r.slack(now(),s.limit)})
+        }).collect();
         let review=self.review.as_ref().map(|(nonce,_,l)|json!({"id":nonce,"label":clean(&l.entry["email"]).unwrap_or_else(||"Grok".into()),"team":clean(&l.entry["team_name"])}));
         json!({"installed":obs.installed,"cli":obs.cli,"review":review,
             "version":obs.version,"dir":self.dir().display().to_string(),"group":s.selected,"leader":obs.configured,
             "edited":g.edit.is_some(),"windows":obs.leader.map(|v|v.1),"managed":obs.conflict,"login":obs.found,"team":obs.team,
-            "checked":obs.observed,"active":g.active,"pending":g.pending,"accounts":rows,"limit":s.limit,"automatic":g.automatic,
+            "checked":if s.cloud_group(){current.map(|r|r.checked).unwrap_or(0)}else{obs.observed},"active":active,"pending":pending,"accounts":rows,"limit":s.limit,"automatic":g.automatic,
             "next":next,"smart":g.smart,"hold":g.hold,"records":s.records,"busy":busy,"message":message.or(obs.problem.as_deref()),"user_code":code,
             "remote":self.remote_snapshot(links)})
     }
@@ -987,7 +1134,7 @@ impl Runtime {
         let installed = local::cli(home).is_some();
         let fault = read.is_err();
         let message = read.as_ref().err().map(|e| e.to_string());
-        let engine = Engine {
+        let mut engine = Engine {
             review: None,
             root,
             home: home.into(),
@@ -999,6 +1146,7 @@ impl Runtime {
                 ..Default::default()
             },
         };
+        engine.state.remote.reconcile();
         Self {
             engine: Some(engine),
             fault,
@@ -1058,7 +1206,11 @@ impl Runtime {
             self.message = None;
         }
         self.job = Some(std::thread::spawn(move || {
-            let before = e.state.group().active.clone();
+            let before = e.state.active_id().map(str::to_owned);
+            let before_label = before
+                .as_deref()
+                .and_then(|id| e.state.relay_row(id).ok())
+                .map(|row| row.label.clone());
             let result = e.run(r, &cancel, &code, &links);
             if e.has_binding() {
                 e.seen.lease_status = e.lease_status(&links);
@@ -1068,19 +1220,14 @@ impl Runtime {
             }
             if !background {
                 let message = if let Ok(msg) = result
-                    && before != e.state.group().active
+                    && before.as_deref() != e.state.active_id()
                 {
                     format!(
                         "{} → {} · {msg}",
-                        before
-                            .as_deref()
-                            .and_then(|id| e.state.row(id).ok())
-                            .map_or("—", |r| r.label.as_str()),
+                        before_label.as_deref().unwrap_or("—"),
                         e.state
-                            .group()
-                            .active
-                            .as_deref()
-                            .and_then(|id| e.state.row(id).ok())
+                            .active_id()
+                            .and_then(|id| e.state.relay_row(id).ok())
                             .map_or("—", |r| r.label.as_str())
                     )
                 } else {
@@ -1096,6 +1243,9 @@ impl Runtime {
         Ok(())
     }
     pub fn tick(&mut self, cloud: &crate::cloud::Config, ext: &crate::external::Config) {
+        if !self.links.matches_cloud(cloud) {
+            self.links = remote::Links::new(cloud, ext);
+        }
         if self.pi_fetch.as_ref().is_some_and(pi::Fetch::expired) {
             self.pi_fetch = None;
         }

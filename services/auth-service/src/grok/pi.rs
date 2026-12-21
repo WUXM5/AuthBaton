@@ -40,7 +40,10 @@ impl Engine {
         let s = &self.state;
         let mut targets = s.remote.pi_targets(cfg, s.selected);
         for row in &s.rows {
-            let owner = row.owner.owner();
+            let Ok((identity, _)) = row.native() else {
+                continue;
+            };
+            let owner = identity.owner();
             if targets.iter().any(|a| a.owner == owner) {
                 continue;
             }
@@ -124,8 +127,9 @@ impl Runtime {
                 let row = e.state.row(local_id)?;
                 let login = e.vault(row)?;
                 login.native()?;
+                let (_, fingerprint) = row.native()?;
                 if target.current
-                    && local::read(&e.dir())?.is_none_or(|l| l.fingerprint() != row.fingerprint)
+                    && local::read(&e.dir())?.is_none_or(|l| l.fingerprint() != fingerprint)
                 {
                     return Err("本机 Grok 登录刚更新，请先刷新账号");
                 }
