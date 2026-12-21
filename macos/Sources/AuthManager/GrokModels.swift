@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct GrokRequest: Encodable, Sendable {
@@ -23,7 +24,14 @@ struct GrokStatus: Decodable, Equatable, Sendable {
             let now = Date().timeIntervalSince1970
             return end > now && now >= checked && now - checked < 600 ? self : nil
         }
+        var prepaidBalance: Int? {
+            guard let prepaid, prepaid > 0 else { return nil }
+            return prepaid
+        }
         var percent: Int { Int(ceil(min(100, max(0, remaining)))) }
+    }
+    struct DashboardIdentity: Decodable, Equatable, Sendable {
+        let subject, owner: String
     }
     struct Account: Decodable, Equatable, Sendable, Identifiable {
         let id: String
@@ -35,6 +43,7 @@ struct GrokStatus: Decodable, Equatable, Sendable {
         let participate: Bool
         let eligible: Bool
         let slack: Double?
+        let dashboard: DashboardIdentity?
         let cloudRenewal: Bool?
         var cloud: Bool { cloudRenewal != nil }
         var renewalText: String {
@@ -94,6 +103,10 @@ struct GrokStatus: Decodable, Equatable, Sendable {
         let sources: Int
         let binding: String?
         let leaseStatus: String?
+        var renewingCount: Int {
+            guard paired, enabled, custody else { return 0 }
+            return rows.filter { $0.automatic && ["ready", "verifying", "rotating"].contains($0.state) }.count
+        }
     }
     let installed, busy, edited, managed, smart, automatic: Bool
     let accounts: [Account]
@@ -151,5 +164,76 @@ struct GrokStatus: Decodable, Equatable, Sendable {
 extension ServiceController {
     func grok(_ request: GrokRequest) async {
         await accountOperation("accounts.grok", params: LoginParams(grok: request))
+    }
+}
+
+// The web dashboard's weekly included budget is separate from CLI costs,
+// prepaid top-ups and the monthly pay-as-you-go limit. All amounts are cents.
+struct GrokWeek: Equatable, Sendable {
+    let used: Int
+    let budget: Int
+    var remaining: Int { max(0, budget - used) }
+
+    struct Request: Equatable, Sendable, Identifiable {
+        let identity: GrokStatus.DashboardIdentity
+        let account: String
+        let end, checked, remaining: Double
+        var id: String { identity.owner }
+
+        init?(_ row: GrokStatus.Account) {
+            guard let identity = row.dashboard, let q = row.usable, q.period == "周" else { return nil }
+            self.identity = identity
+            account = row.id
+            end = q.end
+            checked = q.checked
+            remaining = q.remaining
+        }
+    }
+
+    enum Failure: String, Error {
+        case login = "请在 Grok 网页登录并打开用量页，再核对账号。"
+        case account = "网页登录与当前 Grok 账号不符，请切换网页账号。"
+        case team = "网页所选团队已变化，请重新连接并核对团队。"
+        case unavailable = "网页暂未提供周额度金额，仍显示套餐百分比。"
+        case period = "网页和 CLI 的额度周期或读数不一致，暂不显示金额。"
+    }
+
+    static func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func verify(_ data: Data, for request: Request) throws {
+        struct Profile: Decodable {
+            struct Session: Decodable { let userId: String }
+            let session: Session
+        }
+        guard let user = try? JSONDecoder().decode(Profile.self, from: data).session.userId,
+              !user.isEmpty else { throw Failure.login }
+        guard digest(user) == request.identity.subject else { throw Failure.account }
+    }
+
+    static func read(_ data: Data, for request: Request, now: Double = Date().timeIntervalSince1970) throws -> Self {
+        struct Reply: Decodable {
+            struct Week: Decodable {
+                let usedCents, budgetCents: Int
+                let resetsAt: String
+            }
+            let availability: String
+            let weeklyIncludedUsage: Week
+        }
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: data),
+              reply.availability == "available" else { throw Failure.unavailable }
+        let w = reply.weeklyIncludedUsage
+        guard w.usedCents >= 0, w.budgetCents > 0 else { throw Failure.unavailable }
+        let end = (try? Date(w.resetsAt, strategy: .iso8601))
+            ?? (try? Date(w.resetsAt, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+        let week = Self(used: w.usedCents, budget: w.budgetCents)
+        // The CLI rounds its percentage and stores whole seconds. Never
+        // splice another period or a lagging dashboard into the active card.
+        let percent = 100 * Double(week.remaining) / Double(week.budget)
+        guard let end, floor(end.timeIntervalSince1970) == request.end,
+              request.end > now, request.checked <= now, now - request.checked < 600,
+              abs(request.remaining - percent) < 1 else { throw Failure.period }
+        return week
     }
 }

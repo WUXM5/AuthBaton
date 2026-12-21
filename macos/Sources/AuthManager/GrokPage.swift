@@ -1,6 +1,8 @@
 import SwiftUI
 
-private func dollars(_ cents: Int) -> String { String(format: "$%.2f", Double(cents) / 100) }
+private func dollars(_ cents: Int) -> String {
+    "$\(cents / 100)." + String(format: "%02d", cents % 100)
+}
 
 extension GrokStatus.Reading {
     var due: When.Due? { When.due(Date(timeIntervalSince1970: end)) }
@@ -98,6 +100,11 @@ struct GrokPage: View {
     @State private var drawer = false
     @State private var editing: String?
     @State private var showFees = false
+    @State private var showOverage = false
+    @State private var webLogin: GrokWeek.Request?
+    @State private var weekly: (GrokWeek.Request, GrokWeek)?
+    @State private var webFailure: (GrokWeek.Request, GrokWeek.Failure)?
+    @Environment(\.grokWeeklyRead) private var readWeek
     @State private var showLaunch = false
     @State private var adding = false
     @State private var leadAfterImport = false
@@ -123,8 +130,21 @@ struct GrokPage: View {
                         relay(s)
                         queue(s)
                     }
-                    if s.remote.paired || s.remote.binding != nil { GrokCloudCard(status: s) }
                     if !s.remote.external.isEmpty { external(s) }
+                }
+                .sheet(item: $webLogin) { target in
+                    if let current = s.current, current.id == target.account, current.dashboard == target.identity {
+                        let latest = GrokWeek.Request(current) ?? target
+                        GrokUsageLogin(target: latest, label: current.label + " · " + current.team) { amount in
+                            weekly = (latest, amount)
+                            webFailure = nil
+                        }
+                    } else {
+                        VStack {
+                            Text("在用账号已改变，请重新选择。")
+                            Button("关闭") { webLogin = nil }
+                        }.padding()
+                    }
                 }
                 .sheet(isPresented: $startup) { GrokStartup(status: s) }
                 .sheet(isPresented: $records) { history(s) }
@@ -271,7 +291,9 @@ struct GrokPage: View {
         }.padding(20).loopCard()
     }
     private func stage(_ s: GrokStatus, _ a: GrokStatus.Account) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let request = GrokWeek.Request(a)
+        let totals = weekly?.0 == request ? weekly?.1 : nil
+        return VStack(alignment: .leading, spacing: 8) {
             Text("在用").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink).padding(.horizontal, 3.5)
             VStack(spacing: 0) {
                 HStack(spacing: 9) {
@@ -288,8 +310,15 @@ struct GrokPage: View {
                     .overlay(alignment: .bottom) { Rectangle().fill(Palette.divider).frame(height: 1) }
                 HStack(spacing: 12) {
                     if a.usable != nil {
-                        QuotaFigures(account: s.managed(a), notch: s.notch(a), size: 36, providerCard: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        QuotaFigures(account: s.managed(a), notch: s.notch(a), size: 36, providerCard: true,
+                                     remainingAmount: totals.map { dollars($0.remaining) }) {
+                            if let totals {
+                                Text("已用 \(dollars(totals.used)) / \(dollars(totals.budget))")
+                                    .font(.system(size: 12, weight: .medium)).monospacedDigit()
+                                    .foregroundStyle(Palette.ink2).lineLimit(1).minimumScaleFactor(0.75)
+                                    .help("本周已用 / 每周包含额度 · 来自 Grok 网页用量")
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("套餐额度暂不可读").fontWeight(.semibold)
@@ -297,7 +326,7 @@ struct GrokPage: View {
                             if let q = a.quota { Text("上次查询 \(When.text(q.checked)) · \(q.percent)%").foregroundStyle(Palette.ink3) }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    if let q = a.usable, q.prepaid != nil || q.used != nil {
+                    if let cents = a.usable?.prepaidBalance {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack {
                                 Text("额外消费").fontWeight(.medium)
@@ -308,10 +337,7 @@ struct GrokPage: View {
                                             .frame(width: 256).padding(16)
                                     }
                             }
-                            HStack(spacing: 24) {
-                                if let cents = q.prepaid { amount("预付余额", dollars(cents)) }
-                                if let spent = q.used { amount(q.cap == nil ? "本月已用" : "本月已用 / 上限", dollars(spent) + (q.cap.map { " / " + dollars($0) } ?? "")) }
-                            }
+                            amount("预付余额", dollars(cents))
                         }.frame(maxWidth: .infinity)
                     }
                 }.padding(14).fixedSize(horizontal: false, vertical: true)
@@ -320,7 +346,28 @@ struct GrokPage: View {
                     if let rank = s.accounts.filter(\.participate).firstIndex(where: { $0.id == a.id }) {
                         Pill("第 \(rank + 1) 位", small: true)
                     }
-                    Pill(a.renewalText, style: .brand, small: true)
+                    if a.cloud {
+                        Button { AppNavigation.shared.show(.cloud) } label: {
+                            Pill(a.renewalText, style: .brand, small: true)
+                        }.buttonStyle(.plain).help("前往个人云端管理授权与续期")
+                    } else { Pill(a.renewalText, style: .brand, small: true) }
+                    if let q = a.usable, let cost = q.used, cost > 0 {
+                        Button("按量消费 \(dollars(cost))") { showOverage.toggle() }
+                            .buttonStyle(.pill(.link)).popover(isPresented: $showOverage) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    amount("本月按量已用", dollars(cost))
+                                    if let cap = q.cap, cap > 0 { amount("本月上限", dollars(cap)) }
+                                }.padding(16)
+                            }
+                    }
+                    if let failure = webFailure, failure.0 == request {
+                        switch failure.1 {
+                        case .login, .account, .team:
+                            Button("重新连接网页用量") { webLogin = request }.buttonStyle(.pill(.link)).help(failure.1.rawValue)
+                        case .period, .unavailable:
+                            Text("金额待更新").foregroundStyle(Palette.ink3).help(failure.1.rawValue)
+                        }
+                    }
                     if s.group == 1 {
                         Button("启动命令") { showLaunch.toggle() }.buttonStyle(.pill(.link))
                             .popover(isPresented: $showLaunch) { launchCommand.frame(width: 355).padding(14) }
@@ -333,6 +380,19 @@ struct GrokPage: View {
             .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
             .loopCard(radius: 17, raised: true)
             .disabled(s.busy)
+        }
+        .task(id: request) {
+            weekly = nil
+            webFailure = nil
+            guard let request else { return }
+            do {
+                if let amount = try await readWeek(request), !Task.isCancelled {
+                    weekly = (request, amount)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                webFailure = (request, (error as? GrokWeek.Failure) ?? .unavailable)
+            }
         }
     }
     private func amount(_ title: String, _ value: String) -> some View {
@@ -376,6 +436,19 @@ struct GrokPage: View {
     private func accountMenu(_ s: GrokStatus, _ a: GrokStatus.Account) -> some View {
         AccountActionsMenu {
             Button("查询此账号额度") { run(.init(action: "check", account: a.id)) }
+            if s.active == a.id, let identity = a.dashboard {
+                let connected = GrokWebUsage.connection(identity.owner) != nil
+                if let request = GrokWeek.Request(a) {
+                    Button(connected ? "重新连接 Grok 网页用量…" : "连接 Grok 网页用量…") { webLogin = request }
+                }
+                if connected {
+                    Button("断开网页用量") {
+                        weekly = nil
+                        webFailure = nil
+                        Task { await GrokWebUsage.forget(identity.owner) }
+                    }
+                }
+            }
             Button(a.participate ? "不参与接力" : "加入接力") { run(.init(action: "participate", account: a.id, enabled: !a.participate)) }
             if a.cloud {
                 Button("管理云端授权与续期…") { AppNavigation.shared.show(.cloud) }
@@ -709,8 +782,7 @@ struct GrokCloudCard: View {
                 HStack {
                     AccountText(name: a.label).lineLimit(1)
                     Pill(a.status)
-                    if a.granted && a.state == "ready" && status.remote.custody
-                        && (AppNavigation.shared.page == .cloud || !status.bound) {
+                    if a.granted && a.state == "ready" && status.remote.custody && status.current?.id != a.id {
                         if let quota = a.usable {
                             Text("\(quota.period)额度 \(quota.percent)%").monospacedDigit().help(quota.clock)
                         }
@@ -743,7 +815,12 @@ struct GrokCloudCard: View {
             Button("请求使用权限") { prompt = .init("申请使用权限", "批准后仍需单独选择账号，现有窗口保持原登录。", "请求", .init(action: "request", account: a.id)) }.disabled(a.requested)
         } else if a.state == "ready" && status.remote.custody {
             if status.remote.binding == a.id {
-                Pill("独立组在用", style: .brand)
+                if status.bound && status.current?.id == a.id {
+                    Pill("独立组在用", style: .brand)
+                    Button("查看额度") { AppNavigation.shared.show(.grok) }.buttonStyle(.pill(.link))
+                } else {
+                    Pill("独立组已绑定", style: .brand)
+                }
             } else {
                 Button("在独立组使用…") {
                     prompt = .init("由 AuthBaton 提供登录", "为 ~/.grok-authbaton 配置登录助手并选中独立组。Pi 可跟随此账号，默认组原有登录不受影响。",

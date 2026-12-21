@@ -267,7 +267,49 @@ enum Stub {
         return condition()
     }
 
+    @MainActor private static func verifyGrokAmounts() throws {
+        let now = floor(Date().timeIntervalSince1970)
+        let end = now + 3600
+        let date = Date(timeIntervalSince1970: end)
+        let reset = date.addingTimeInterval(0.509).formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+        func fixture(_ remaining: Int = 72, prepaid: Int = 0, period: String = "周") throws -> GrokStatus.Account {
+            let account: [String: Any] = [
+                "id": "sample", "label": "Atlas", "team": "Studio", "eligible": true, "participate": true,
+                "dashboard": ["subject": GrokWeek.digest("user-a"), "owner": "test-owner"],
+                "quota": ["checked": now, "remaining": remaining, "period": period, "end": end,
+                          "prepaid": prepaid, "used": 815, "cap": 2000] as [String: Any]]
+            return try decoder.decode(GrokStatus.Account.self, from: JSONSerialization.data(withJSONObject: account))
+        }
+        func read(_ request: GrokWeek.Request, used: Int = 1292, budget: Int = 4615, resets: String? = nil, clock: Double? = nil) throws -> GrokWeek {
+            let reply: [String: Any] = ["availability": "available", "weeklyIncludedUsage": [
+                "usedCents": used, "budgetCents": budget, "resetsAt": resets ?? reset] as [String: Any],
+                "monthlyUsage": ["usedCents": 100, "limitCents": 8000]]
+            return try GrokWeek.read(JSONSerialization.data(withJSONObject: reply), for: request, now: clock ?? now)
+        }
+        let row = try fixture()
+        let request = GrokWeek.Request(row)!
+        try GrokWeek.verify(Data(#"{"session":{"userId":"user-a"}}"#.utf8), for: request)
+        precondition((try? GrokWeek.verify(Data(#"{"session":{"userId":"other"}}"#.utf8), for: request)) == nil)
+        let result = try read(request)
+        precondition(result.remaining == 3323 && result.used == 1292 && result.budget == 4615)
+        precondition(row.usable?.prepaidBalance == nil && row.usable?.used == 815)
+        let paid = try fixture(prepaid: 1250)
+        precondition(paid.usable?.prepaidBalance == 1250)
+        let monthly = try fixture(period: "月")
+        precondition(GrokWeek.Request(monthly) == nil)
+        let exhausted = GrokWeek.Request(try fixture(0))!
+        let over = try read(exhausted, used: 5500, resets: date.ISO8601Format())
+        precondition(over.remaining == 0 && over.used == 5500)
+        precondition((try? read(request, budget: 0)) == nil)
+        precondition((try? read(request, used: -1)) == nil)
+        precondition((try? read(request, used: 1)) == nil)
+        precondition((try? read(request, resets: date.addingTimeInterval(86400).ISO8601Format())) == nil)
+        precondition((try? read(request, clock: now + 601)) == nil)
+        precondition((try? GrokWeek.read(Data("{}".utf8), for: request)) == nil)
+    }
+
     @MainActor static func main() async throws {
+        try verifyGrokAmounts()
         let controller = ServiceController()
         await controller.refresh()
         let ids = controller.directory!.accounts.map(\.id)
@@ -480,6 +522,7 @@ enum Stub {
 
         let report: [String: Any] = [
             "scopedDirectoryUpdates": true,
+            "grokWeeklyAmounts": true,
             "assertionsPassed": true,
             "relayLeaveChecksBeforeRemoval": true,
             "sequentialQuotaRequests": 10,

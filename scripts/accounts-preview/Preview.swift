@@ -1200,6 +1200,7 @@ enum Fixture {
                 if scenario == "grokheld" { status["hold"] = time + 3600 }
             }
             if scenario.hasPrefix("grokcloud") {
+                pairCloud(&data)
                 let single = scenario != "grokcloudqueue"
                 let denied = scenario == "grokcloudrevoked"
                 var cloud = remote
@@ -1215,7 +1216,11 @@ enum Fixture {
                 status.removeValue(forKey: "leader")
                 var atlas = row("Atlas", 87, 84)
                 atlas["label"] = "atlas@example.com"
-                atlas["quota"] = ["remaining": 87, "checked": time - 120, "period": "周", "end": time + 84 * 3600, "prepaid": 0] as [String: Any]
+                let amounts = ["grokcloudamount", "grokcloudcredit", "grokcloudpage"].contains(scenario)
+                atlas["dashboard"] = ["subject": GrokWeek.digest("atlas"), "owner": amounts ? "sample-week" : "sample-percent"]
+                atlas["quota"] = ["remaining": amounts ? 72 : 87, "checked": time - 120, "period": "周",
+                                  "end": time + 84 * 3600, "prepaid": scenario == "grokcloudcredit" ? 1250 : 0,
+                                  "used": scenario == "grokcloudover" ? 800 : 0] as [String: Any]
                 var rows = single ? [atlas] : [atlas,row("Birch", 75, 67),row("Ceres", 44, 26)]
                 for i in rows.indices { rows[i]["cloud_renewal"] = i != 2 }
                 if !single { status["next"] = "Birch" }
@@ -1250,6 +1255,10 @@ enum Fixture {
 
 @MainActor func makeWindow<V: View>(_ view: V, size: NSSize, appearance: String = "light", chrome: Bool = true) -> (NSWindow, NSView) {
     let root = view.environmentObject(ServiceController.shared).tint(Palette.solid)
+        .environment(\.grokWeeklyRead, { request in
+            guard request.identity.owner == "sample-week" else { return nil }
+            return GrokWeek(used: 1292, budget: 4615)
+        })
         .preferredColorScheme(appearance == "dark" ? .dark : .light)
     let host = NSHostingView(rootView: root)
     // Bridge .toolbar/.navigationTitle into the window like the real Window scene does.
@@ -3899,10 +3908,12 @@ extension NSWindow {
         Fixture.load("grokcloud", into: state)
         select(.grok)
         let status = state.directory!.grok!
+        check.expect(status.remote.renewingCount == 1, "个人云端统计已托管的 Grok 账号")
         check.expect(status.bound && status.current?.usable?.percent == 87 && status.current?.cloud == true,
                      "账号与侧栏可直接读取绑定账号的额度")
-        check.expect(Driver.visible("预付余额") && Driver.visible("启动命令") && Driver.visible("自动接力队列"),
-                     "显示主卡、启动命令和共用接力队列")
+        check.expect(!Driver.visible("预付余额", wait: 0.3) && !Driver.visible("同步目录", wait: 0.3)
+                     && Driver.visible("启动命令") && Driver.visible("自动接力队列"),
+                     "零余额隐藏附加栏，额度页不重复显示个人云端")
         check.expect(!Driver.visible("官方CLI续期", wait: 0.3) && !Driver.visible("等待独立组领取", wait: 0.3),
                      "云端账号不会标成本机续期，不被等待提示覆盖")
         state.calls.removeAll()
@@ -3910,6 +3921,17 @@ extension NSWindow {
         let call = check.lastCall("accounts.grok") ?? ""
         check.expect(call.contains("\"action\":\"check\"") && call.contains("\"account\":\"Atlas\"")
                      && state.calls.count == 1, "主卡查询只发送当前账号，不切换或重新绑定")
+        Fixture.load("grokcloudamount", into: state)
+        Driver.settle()
+        check.expect(Driver.visible("$33.23") && Driver.visible("$12.92") && Driver.visible("$46.15"),
+                     "主卡一起显示本周剩余、已用和预算")
+        Fixture.load("grokcloudcredit", into: state)
+        Driver.settle()
+        check.expect(Driver.visible("预付余额") && Driver.visible("$12.50"), "非零预付余额与每周包含额度分开")
+        Fixture.load("grokcloudover", into: state)
+        Driver.settle()
+        check.expect(Driver.visible("按量消费") && !Driver.visible("预付余额", wait: 0.3)
+                     && !Driver.visible("$33.23", wait: 0.3), "无周金额时不复用旧金额，按量消费仍可查看")
         Fixture.load("grokcloudqueue", into: state)
         Driver.settle()
         check.expect(Driver.visible("下一个接力账号") && state.directory?.grok?.target?.id == "Birch",
@@ -5543,7 +5565,8 @@ struct PreviewUsageBackend: UsageBackend {
             let out = URL(fileURLWithPath: args[2], isDirectory: true)
             try! FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
             let state = ServiceController.shared
-            for (scenario, page) in [("grokcloud", Page.grok), ("grokcloudqueue", .grok), ("grokcloudrevoked", .grok),
+            for (scenario, page) in [("grokcloud", Page.grok), ("grokcloudamount", .grok), ("grokcloudcredit", .grok),
+                                     ("grokcloudpage", .cloud), ("grokcloudover", .grok), ("grokcloudqueue", .grok), ("grokcloudrevoked", .grok),
                                      ("grokcloudhome", .accounts), ("grok", .grok), ("groksolo", .grok), ("grokon", .grok), ("grokopen", .grok),
                                      ("grokheld", .grok), ("grokwide", .grok), ("grokfirst", .grok), ("grokwait", .grok),
                                      ("grokclients", .clients), ("grokhome", .accounts)] {

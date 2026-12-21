@@ -86,6 +86,15 @@ fn reads_week_with_cents_and_never_guesses_when_omitted() {
     assert_eq!(q.used, Some(0));
     assert_eq!(q.prepaid, Some(1250));
     assert!(q.cap.is_none());
+    for (signed, expected) in [
+        (json!("-1250"), Some(1250)),
+        (json!(0), Some(0)),
+        (json!(i64::MIN), None),
+        (Value::Null, None),
+    ] {
+        v["config"]["prepaidBalance"]["val"] = signed;
+        assert_eq!(Quota::from(&v, t).unwrap().prepaid, expected);
+    }
     assert!(Quota::from(&v, t + 604800).is_err());
     v["config"]["creditUsagePercent"] = Value::Null;
     assert!(Quota::from(&v, t).is_err());
@@ -732,6 +741,10 @@ fn cloud_quota_uses_shared_relay_without_native_or_cli_login() {
     assert_eq!(before["accounts"][0]["quota"]["prepaid"], 1250);
     assert_eq!(before["accounts"][0]["quota"]["used"], 0);
     assert_eq!(before["accounts"][0]["cloud_renewal"], true);
+    let dashboard = &before["accounts"][0]["dashboard"];
+    assert_eq!(dashboard["subject"], hash(b"active"));
+    assert_eq!(dashboard["owner"], before["remote"]["rows"][0]["owner"]);
+    assert_ne!(dashboard["owner"], dashboard["subject"]);
     assert_eq!(before["accounts"][0]["label"], "active@example.com");
     assert_eq!(before["accounts"].as_array().unwrap().len(), 4);
     assert!(!e.dir().join("auth.json").exists());

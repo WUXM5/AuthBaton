@@ -107,12 +107,11 @@ impl Quota {
             (Some("USAGE_PERIOD_TYPE_MONTHLY" | "MONTHLY" | "monthly") | None, 671..=745) => "月",
             _ => return Err(bad),
         };
-        let cents = |k: &str| {
+        let signed_cents = |k: &str| {
             let z = &cfg[k]["val"];
-            z.as_i64()
-                .or_else(|| z.as_str()?.parse().ok())
-                .filter(|x| *x >= 0)
+            z.as_i64().or_else(|| z.as_str()?.parse().ok())
         };
+        let cents = |k: &str| signed_cents(k).filter(|x| *x >= 0);
         let spent = cfg["creditUsagePercent"]
             .as_f64()
             .or_else(|| {
@@ -130,7 +129,8 @@ impl Quota {
             end,
             period: period.into(),
             remaining: (100. - spent).max(0.),
-            prepaid: cents("prepaidBalance"),
+            // Purchased credit is signed cents. The official CLI shows its magnitude.
+            prepaid: signed_cents("prepaidBalance").and_then(i64::checked_abs),
             used: cents("onDemandUsed"),
             cap: cents("onDemandCap"),
             pool: clean(&cfg["entitlementPoolId"]).map(|s| hash(s.as_bytes())),
@@ -1094,7 +1094,12 @@ impl Engine {
         let accounts = if linked { s.relay_rows() } else { &[] };
         let rows:Vec<_>=accounts.iter().map(|r|{
             let cloud=match &r.origin { Origin::Cloud {automatic,..}=>Some(*automatic), _=>None };
-            json!({"id":r.id,"label":r.label,"team":r.team,"expires":r.expires,"quota":r.quota,
+            // The optional dashboard must match the verified /user identity.
+            // Keep raw user IDs, tokens and web session data out of the UI protocol.
+            let dashboard = r.identity().map(|identity| json!({
+                "subject": hash(identity.user.as_bytes()), "owner": identity.owner()
+            }));
+            json!({"id":r.id,"label":r.label,"team":r.team,"expires":r.expires,"quota":r.quota,"dashboard":dashboard,
                 "error":r.error,"participate":r.participate, "cloud_renewal":cloud,
                 "eligible":current.map_or(!s.cloud_group(),|a|r.same_boundary(a)) && (cloud.is_none()||r.error.is_none()),
                 "slack":r.slack(now(),s.limit)})

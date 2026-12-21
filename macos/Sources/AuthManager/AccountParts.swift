@@ -138,6 +138,7 @@ struct QuotaFigures<Trailing: View>: View {
     var extras: [AccountQuota] = []
     // In the full-width Code card, use the space opposite Fable for the ticket and warmup.
     var packExtras = false
+    var remainingAmount: String? = nil
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
@@ -234,8 +235,10 @@ struct QuotaFigures<Trailing: View>: View {
     private func column(_ window: AccountQuota, due: RefillDue? = nil) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let due {
-                DueFigure(due: due, size: size)
-                    .help(window.refillHelp())
+                HStack(alignment: .firstTextBaseline) {
+                    DueFigure(due: due, size: size).help(window.refillHelp())
+                    balance
+                }
             } else if providerCard {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Figure(value: window.remaining, size: size, below: notch)
@@ -245,12 +248,22 @@ struct QuotaFigures<Trailing: View>: View {
                         Text(window.shortLabel.trimmingCharacters(in: .whitespaces))
                     }
                     .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                    balance
                 }
             } else {
                 Figure(value: window.remaining, size: size, below: notch)
                 Text(window.remainingCaption).font(.system(size: 11)).foregroundStyle(Palette.ink3).padding(.top, 2)
             }
             QuotaBar(remaining: window.remaining, below: notch).padding(.top, providerCard ? 10 : 14)
+        }
+    }
+
+    @ViewBuilder private var balance: some View {
+        if let remainingAmount {
+            Spacer(minLength: 4)
+            Text("剩余").font(.system(size: 12)).foregroundStyle(Palette.ink3)
+            Text(remainingAmount).font(.system(size: 19, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(Palette.ink).lineLimit(1).minimumScaleFactor(0.7)
         }
     }
 

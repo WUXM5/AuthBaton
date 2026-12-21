@@ -16,10 +16,11 @@ struct CloudPage: View {
     var body: some View {
         let cloud = service.directories.accounts?.cloud
         let renewed = service.directories.accounts?.accounts.filter(\.cloudRenewed) ?? []
+        let grok = service.directories.grok
         let sources = service.directories.accounts?.external?.sources?.count ?? 0
         let synced = service.directories.accounts?.antigravity?.accounts.filter { $0.cloud != nil } ?? []
         PageScaffold(title: "个人云端",
-                     subtitle: Text(subtitle(cloud, renewed: renewed.count) + (synced.isEmpty ? "" : " · \(synced.count) 个 Antigravity 账号")
+                     subtitle: Text(subtitle(cloud, renewed: renewed.count + (grok?.remote.renewingCount ?? 0)) + (synced.isEmpty ? "" : " · \(synced.count) 个 Antigravity 账号")
                          + (sources > 0 ? " · \(sources) 个外部来源" : "")),
                      spacing: 12, narrow: true) {
             if let message = cloud?.error ?? service.accountError { Banner(text: message) }
@@ -27,8 +28,8 @@ struct CloudPage: View {
             if cloud?.paired == true, !synced.isEmpty { AgCloudSummary(accounts: synced) }
             CloudConnectionView()
             if cloud?.paired == true, let cloud, !cloud.devices.isEmpty { DevicesCard(cloud: cloud) }
+            if let grok, grok.remote.paired || grok.remote.binding != nil { GrokCloudCard(status: grok) }
             // Another centre's accounts, read here with the access it lends (contract 3).
-            if let grok = service.directories.grok, cloud?.paired == true { GrokCloudCard(status: grok) }
             ExternalSourceCard()
         }
         .sheet(item: $sheet) { item in AccountSheetView(item: item, close: { sheet = nil }).environmentObject(service) }
