@@ -253,6 +253,9 @@ pub struct Store {
     pub order_notice: bool,
     /// Each account's burn, from successful quota readings.
     pub rates: HashMap<String, crate::auto_order::Rates>,
+    /// Local Claude demand across logins. Older databases seed this from local activity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_demand: Option<crate::claude_capacity::Demand>,
     /// Switches the queue made on its own, newest last, for the record.
     pub records: Vec<Record>,
 }
@@ -274,6 +277,7 @@ impl Default for Store {
             last_switch: Tools::default(),
             order_notice: false,
             rates: HashMap::new(),
+            claude_demand: None,
             records: vec![],
         }
     }
@@ -336,6 +340,8 @@ pub struct Runtime {
     pub moved_at: HashMap<String, u64>,
     /// The last reading of each account, to learn its burn from the next one.
     pub samples: HashMap<String, crate::auto_order::Reading>,
+    /// Last local request observed on the default Code login, never a background quota poll.
+    pub code_activity: Option<(String, u64)>,
     /// No switch back for a tool before this, once one was tried.
     pub back_after: HashMap<String, u64>,
     /// Records written once their tool's signed-in account is the target (a desktop switch lands

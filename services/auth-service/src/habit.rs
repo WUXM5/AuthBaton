@@ -76,6 +76,14 @@ impl Seen {
     }
 }
 impl Activity {
+    /// Only local five-hour consumption, with known warm-ups already removed.
+    pub fn drops(&self, since: u64, until: u64) -> impl Iterator<Item = (u64, u32)> + '_ {
+        self.slots
+            .range(since / SLOT..=until / SLOT)
+            .filter(|(_, data)| data[DROP] > 0)
+            .map(|(&slot, data)| (slot * SLOT, data[DROP]))
+    }
+
     pub fn habits(&self, time: u64) -> Habits {
         let offset = offset(time);
         let day = local_day(time, offset).0;

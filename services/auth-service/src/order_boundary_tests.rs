@@ -1175,3 +1175,236 @@ fn relay_leave_unknown_quota_rechecks_and_failed_handoff_keeps_membership() {
     assert!(m.rule("c").unwrap().participate);
     assert_eq!(signed_in(&m, "claude"), "c");
 }
+
+// Capacity protection: both windows are fresh, two logins have usable weeks and the rest are spent.
+fn capacity_case(org: &str) -> (Fixture, Accounts) {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(&f, &mut m, &[("a", "team"), ("b", org), ("c", "team")]);
+    relay(
+        &mut m,
+        false,
+        true,
+        ["a", "b", "c"]
+            .iter()
+            .map(|id| rule(id, Order::SwitchOnly, 0))
+            .collect(),
+    );
+    read(&mut m, "a", (1., Some(3)), (92., Some(104)));
+    read(&mut m, "b", (0., Some(2)), (58., Some(132)));
+    read(&mut m, "c", (0., Some(4)), (100., Some(27)));
+    (f, m)
+}
+fn active_code(m: &mut Accounts) {
+    m.mod_report(crate::claude_mod::Report {
+        limited: false,
+        windows: vec![],
+        model: Some("claude-opus".into()),
+    });
+}
+
+#[test]
+fn capacity_preserves_the_small_week_only_during_local_work_and_records_why() {
+    let (_f, mut m) = capacity_case("team");
+    let q = queue(&m, "claude");
+    assert_eq!(q["accounts"][0]["id"], "b");
+    assert!(
+        q["accounts"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("备用")
+    );
+    assert!(q["switch_back"].is_null());
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "a");
+    active_code(&mut m);
+    assert_eq!(m.switch_back("claude").unwrap().target, "b");
+    m.db.automation.last_switch.claude = Some(now() - 1200);
+    assert_eq!(m.switch_back("claude").unwrap().waiting, Some("stay"));
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "a");
+    m.db.automation.last_switch.claude = Some(now() - 1801);
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "b");
+    tick(&mut m);
+    assert!(m.switch_back("claude").is_none());
+    assert_eq!(m.strategy_snapshot()["next_claude"], "a");
+    let h = m.reset_history(None, None, None).unwrap();
+    assert!(
+        h["entries"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("备用")
+    );
+    assert!(m.db.reset_attempts.is_empty());
+}
+
+#[test]
+fn capacity_honors_manual_control_idle_and_organization() {
+    let (_f, mut m) = capacity_case("other");
+    active_code(&mut m);
+    assert!(m.switch_back("claude").is_none());
+    assert!(
+        m.relay_fallback_order(m.signed_in("claude").unwrap())
+            .is_empty()
+    );
+    let (_f, mut m) = capacity_case("team");
+    active_code(&mut m);
+    assert!(m.switch_back("claude").is_some());
+    m.automation.code_activity = Some(("a".into(), now() - 301));
+    assert!(m.switch_back("claude").is_none());
+    m.automation.code_activity = Some(("b".into(), now()));
+    assert!(m.switch_back("claude").is_none());
+    active_code(&mut m);
+    m.db.automation.config.accounts[0].order = Order::ResetOnly;
+    assert!(m.switch_back("claude").is_none());
+    m.db.automation.config.accounts[0].order = Order::SwitchOnly;
+    m.hold("claude");
+    assert_eq!(m.relay_order("claude"), ["a", "b", "c"]);
+    assert!(m.switch_back("claude").is_none());
+    m.auto_order_command("claude", "off").unwrap();
+    assert_eq!(m.relay_order("claude"), ["a", "b", "c"]);
+    assert!(m.switch_back("claude").is_none());
+}
+
+#[test]
+fn capacity_counts_only_fresh_usable_accounts_and_respects_fable() {
+    let (_f, mut m) = capacity_case("team");
+    let rich = |m: &Accounts| m.relay_order("claude")[0] == "b";
+    active_code(&mut m);
+    assert!(rich(&m));
+    read(&mut m, "c", (0., Some(4)), (0., Some(150)));
+    assert!(!rich(&m)); // plenty of capacity
+    read(&mut m, "c", (99., Some(4)), (96., Some(150)));
+    assert!(rich(&m)); // three usable, still less than two full windows
+    m.quota.record_reading(
+        "b",
+        (0., Some(now() + H)),
+        (58., Some(now() + 132 * H)),
+        None,
+        None,
+        now() - 301,
+    );
+    assert!(!rich(&m));
+    assert!(m.switch_back("claude").is_none());
+    m.quota.record_reading(
+        "b",
+        (0., Some(now() + H)),
+        (58., Some(now() + 132 * H)),
+        Some(100.),
+        None,
+        now(),
+    );
+    m.claude_mod.fable_at = Some(now());
+    assert!(!rich(&m));
+    assert!(m.switch_back("claude").is_none());
+    assert_eq!(m.strategy_snapshot()["next_claude"], "c");
+    m.claude_mod.fable_at = Some(now() - 1800);
+    assert!(m.switch_back("claude").is_none());
+    m.claude_mod.fable_at = None;
+    m.db.automation.config.accounts[1].participate = false;
+    assert_eq!(m.relay_order("claude"), ["a", "c"]);
+    assert!(m.switch_back("claude").is_none());
+}
+
+#[test]
+fn capacity_uses_the_same_target_at_the_line_in_the_queue_and_for_desktop_retry() {
+    let (_f, mut m) = capacity_case("team");
+    read(&mut m, "a", (100., Some(2)), (92., Some(104)));
+    read(&mut m, "c", (1., Some(2)), (92., Some(108)));
+    let a = m.signed_in("claude").unwrap();
+    assert_eq!(m.relay_fallback_order(a), ["b", "c"]);
+    assert_eq!(m.strategy_snapshot()["next_claude"], "b");
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "b");
+    assert_eq!(m.strategy_snapshot()["next_claude"], "c");
+    assert!(m.db.reset_attempts.is_empty());
+}
+
+#[test]
+fn capacity_threshold_follows_elapsed_demand_across_restarts() {
+    let (f, mut m) = capacity_case("team");
+    let t = now();
+    let sample = |m: &mut Accounts, id: &str, at: u64, used: f64| {
+        m.quota.record_reading(
+            id,
+            (used, Some(t + 2 * H)),
+            (used, Some(t + 100 * H)),
+            None,
+            None,
+            at,
+        );
+        m.order_sample(id);
+    };
+    m.db.automation.claude_demand = Some(crate::claude_capacity::Demand::new(t - 7 * 86400));
+    sample(&mut m, "b", t - 600, 1.);
+    sample(&mut m, "b", t - 300, 51.);
+    sample(&mut m, "a", t - 600, 1.);
+    sample(&mut m, "a", t - 300, 31.);
+    sample(&mut m, "a", t - 300, 31.);
+    sample(&mut m, "a", t, 0.);
+    let expected = 0.65 * 30. / 168. + 0.35 * 30. / 24.;
+    let reopened = f.manager();
+    assert!((reopened.db.automation.claude_demand.unwrap().pace(t) - expected).abs() < 1e-8);
+}
+
+#[test]
+fn capacity_bootstraps_only_local_consumption_and_responds_to_new_history() {
+    let (_f, mut m) = capacity_case("team");
+    let t = now();
+    m.db.activity.since = t - 7 * 86400;
+    let mut old = crate::habit::Seen {
+        at: t - 3600,
+        resets_at: Some(t + 3600),
+        remaining: 100.,
+    };
+    for _ in 1..=4 {
+        let new = crate::habit::Seen {
+            at: old.at + 300,
+            remaining: old.remaining - 25.,
+            ..old
+        };
+        assert!(m.db.activity.reading("a", &old, &new));
+        old = new;
+    }
+    m.order_sample("a");
+    // 100 five-hour points × the cold-start ratio of 0.15 puts us above the pace floor.
+    let expected = 0.65 * 15. / 168. + 0.35 * 15. / 24.;
+    assert!((m.db.automation.claude_demand.as_ref().unwrap().pace(t) - expected).abs() < 1e-8);
+    // A has ~26 h slack. With light use, 15 points on B can last longer than this.
+    read(&mut m, "a", (1., Some(3)), (92., Some(30)));
+    assert_eq!(m.relay_order("claude")[0], "a");
+    m.db.automation.claude_demand.as_mut().unwrap().add(t, 60.);
+    assert_eq!(m.relay_order("claude")[0], "b");
+    read(&mut m, "a", (1., Some(3)), (92., Some(6)));
+    assert_eq!(m.relay_order("claude")[0], "a");
+}
+
+#[test]
+fn capacity_can_only_promote_a_usable_team_member_for_a_retry() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(
+        &f,
+        &mut m,
+        &[("c", "team"), ("a", "team"), ("b", "team"), ("x", "other")],
+    );
+    relay(
+        &mut m,
+        false,
+        true,
+        ["a", "b", "c", "x"]
+            .iter()
+            .map(|id| rule(id, Order::SwitchOnly, 0))
+            .collect(),
+    );
+    read(&mut m, "a", (1., Some(3)), (92., Some(104)));
+    read(&mut m, "b", (0., Some(2)), (58., Some(132)));
+    read(&mut m, "c", (0., Some(4)), (100., Some(27)));
+    read(&mut m, "x", (0., Some(4)), (30., Some(160)));
+    assert_eq!(m.strategy_snapshot()["next_claude"], "a");
+    assert_eq!(
+        m.relay_fallback_order(m.signed_in("claude").unwrap()),
+        ["b", "a"]
+    );
+}

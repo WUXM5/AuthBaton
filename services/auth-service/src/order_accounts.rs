@@ -4,6 +4,12 @@
 use super::*;
 use crate::auto_order::{self, Input, Scored};
 use crate::automation::{Config, Order, Reason, Record, Rule};
+use crate::claude_capacity::{self, Capacity, Demand, Protection};
+
+struct Plan {
+    ranked: Vec<Scored>,
+    protection: Option<Protection>,
+}
 
 /// A switch back the queue has in view.
 pub(super) struct Back {
@@ -56,8 +62,8 @@ impl Accounts {
     pub(super) fn order_active(&self, provider: &str) -> bool {
         self.db.automation.auto_order.on(provider) && !self.holding(provider)
     }
-    /// One tool's participating accounts ranked by their weeks.
-    pub(super) fn order_rank(&self, provider: &str) -> Vec<Scored> {
+    /// Start with weekly slack. A standby only adds capacity on a route that can actually use it.
+    fn order_plan(&self, provider: &str, fable: bool, allowed: &dyn Fn(&Account) -> bool) -> Plan {
         let time = now();
         let ids: Vec<String> = self
             .db
@@ -75,7 +81,7 @@ impl Accounts {
                 Some(Input {
                     id: rule.id.clone(),
                     floor: f64::from(rule.below),
-                    ready: self.strategy_account_ready(account),
+                    ready: self.strategy_account_ready(account) && allowed(account),
                     reading: self.quota.order_reading(&rule.id, time),
                     pace: paces[&rule.id],
                     week_cache: self
@@ -87,12 +93,46 @@ impl Accounts {
                 })
             })
             .collect();
-        auto_order::rank(&inputs, time)
+        let mut ranked = auto_order::rank(&inputs, time);
+        let protection = if provider == "claude"
+            && ranked.len() > 1
+            && self.db.automation.config.enabled.claude
+            && self.order_active(provider)
+        {
+            let current = self.signed_in(provider).map(|a| a.id.as_str());
+            let pace = self
+                .db
+                .automation
+                .claude_demand
+                .as_ref()
+                .map_or(0.25, |d| d.pace(time));
+            claude_capacity::protect(&mut ranked, current, pace, |score| {
+                let input = inputs.iter().find(|i| i.id == score.id)?;
+                if !self.above_line(&score.id, input.floor, fable, time)? {
+                    return None;
+                }
+                Capacity::new(score, input.floor, input.pace.k)
+            })
+        } else {
+            None
+        };
+        Plan { ranked, protection }
     }
     /// One tool's participating accounts in the order the relay goes through them now.
     pub(super) fn relay_order(&self, provider: &str) -> Vec<String> {
+        let fable = provider == "claude" && self.claude_mod.fable_in_use(now());
+        self.relay_order_for(provider, fable, &|_| true)
+    }
+
+    pub(super) fn relay_order_for(
+        &self,
+        provider: &str,
+        fable: bool,
+        allowed: &dyn Fn(&Account) -> bool,
+    ) -> Vec<String> {
         if self.order_active(provider) {
-            self.order_rank(provider)
+            self.order_plan(provider, fable, allowed)
+                .ranked
                 .into_iter()
                 .map(|s| s.id)
                 .collect()
@@ -160,16 +200,16 @@ impl Accounts {
         {
             return vec![];
         }
-        self.relay_candidates_for(current, self.fable_in_use(current), desktop)
-            .filter_map(|(id, above)| {
-                let target = self.db.accounts.iter().find(|a| a.id == id)?;
-                (above == Some(true)
-                    && organization(current).is_some()
-                    && organization(current) == organization(target)
-                    && self.relay_ready(target))
-                .then_some(id)
-            })
-            .collect()
+        let can_take = self.code_target_filter(current, desktop);
+        let org = organization(current);
+        self.relay_candidates_for(current, self.fable_in_use(current), move |target| {
+            can_take(target)
+                && org.is_some()
+                && org == organization(target)
+                && self.relay_ready(target)
+        })
+        .filter_map(|(id, above)| (above == Some(true)).then_some(id))
+        .collect()
     }
     /// A changed order of one tool's participating accounts: the person dragged the queue.
     pub(super) fn order_moved(&self, old: &Config, new: &Config, provider: &str) -> bool {
@@ -394,18 +434,64 @@ impl Accounts {
             return;
         }
         let rates = self.db.automation.rates.entry(id.into()).or_default();
-        let mut changed = before.is_some_and(|b| rates.record(&b, &reading));
+        let measured = before.is_some_and(|b| rates.record(&b, &reading));
+        let mut changed = measured;
         if let Some(at) = reading.week.and_then(|w| w.resets_at)
             && rates.week_reset.is_none_or(|t| t.abs_diff(at) > 60)
         {
             rates.week_reset = Some(at);
             changed = true;
         }
+        if self.signed_in("claude").is_some_and(|a| a.id == id) {
+            if self.db.automation.claude_demand.is_none() {
+                self.db.automation.claude_demand = Some(self.initial_demand(reading.checked_at));
+                changed = true;
+            }
+            // Only the current login's consumption enters the person's total. The per-account
+            // rate above still learns from standby readings, including shared accounts.
+            if measured
+                && let Some(prev) = before
+                && self
+                    .db
+                    .automation
+                    .last_switch
+                    .claude
+                    .is_none_or(|at| at <= prev.checked_at)
+                && let (Some(a), Some(b)) = (prev.week, reading.week)
+                && let Some(demand) = self.db.automation.claude_demand.as_mut()
+            {
+                demand.add(reading.checked_at, a.remaining - b.remaining);
+            }
+        }
         if changed {
             let ids: Vec<String> = self.db.accounts.iter().map(|a| a.id.clone()).collect();
             self.db.automation.rates.retain(|id, _| ids.contains(id));
             let _ = self.save();
         }
+    }
+    /// On upgrade, the existing local activity slots have five-hour drops but no weekly deltas.
+    /// Convert them once with the participating accounts' mean k. Subsequent readings use real deltas.
+    fn initial_demand(&self, time: u64) -> Demand {
+        let since = self
+            .db
+            .activity
+            .since
+            .min(time)
+            .max(time.saturating_sub(7 * 86400));
+        let mut demand = Demand::new(since);
+        let ids: Vec<_> = self
+            .tool_rules(&self.db.automation.config, "claude")
+            .into_iter()
+            .map(|r| r.id.clone())
+            .collect();
+        if !ids.is_empty() {
+            let paces = auto_order::paces(&self.db.automation.rates, &ids, time / 86400);
+            let k = ids.iter().map(|id| paces[id].k).sum::<f64>() / ids.len() as f64;
+            for (at, five) in self.db.activity.drops(since, time) {
+                demand.add(at, f64::from(five) * k);
+            }
+        }
+        demand
     }
     /// At the line with a card to spend under 先重置: the reason to keep the card and switch instead,
     /// because the window it refills resets soon anyway. While auto order is on, held or not: a hold
@@ -508,6 +594,10 @@ impl Accounts {
     /// quota, and what that waits for. None while the relay or the queue is off or held, the account
     /// only resets or is at its line, or no account ahead is pressed and far enough ahead.
     pub(super) fn switch_back(&self, provider: &str) -> Option<Back> {
+        self.switch_back_with(provider, None)
+    }
+
+    fn switch_back_with(&self, provider: &str, snapshot: Option<(&Plan, bool)>) -> Option<Back> {
         let config = &self.db.automation.config;
         if !config.enabled.on(provider) || !self.order_active(provider) {
             return None;
@@ -541,13 +631,64 @@ impl Accounts {
         {
             return None;
         }
-        let ranked = self.order_rank(provider);
-        let position = ranked.iter().position(|s| s.id == current.id)?;
         // Fable used in the last two hours is still the session's model (a quiet ten minutes is a
         // pause): an account ahead whose Fable week is at its line is no place to go back to, the
         // next Fable request would move the login away again.
         let fable = self.fable_lately(current);
+        let fresh;
+        let plan = match snapshot {
+            Some((plan, mode)) if mode == fable => plan,
+            _ => {
+                fresh = self.order_plan(provider, fable, &|_| true);
+                &fresh
+            }
+        };
+        let ranked = &plan.ranked;
+        let position = ranked.iter().position(|s| s.id == current.id)?;
         let floor = |id: &str| self.rule(id).map_or(0.0, |r| f64::from(r.below));
+        if let Some(protection) = &plan.protection {
+            // A protective move is an alternative to the ordinary slack-based switch back.
+            // It never starts a new week, follows a different team's login, or acts on idle polls.
+            let t = &ranked[protection.target];
+            let active = self
+                .automation
+                .code_activity
+                .as_ref()
+                .is_some_and(|(id, at)| id == &current.id && *at <= time && time - at <= 300);
+            if !active
+                || !protection.worth_moving
+                || t.id == current.id
+                || t.week_left? < floor(&t.id) + auto_order::week_headroom(provider)
+                || t.five_left? < floor(&t.id) + auto_order::FIVE_HEADROOM
+            {
+                return None;
+            }
+            let account = self.db.accounts.iter().find(|a| a.id == t.id)?;
+            if organization(current).is_none() || organization(current) != organization(account) {
+                return None;
+            }
+            let at = self
+                .db
+                .automation
+                .last_switch
+                .claude
+                .map(|t| t + auto_order::dwell(provider))
+                .filter(|&at| at > time);
+            let reason = format!(
+                "保留备用额度，{} 的周额度还剩 {}",
+                account.label,
+                auto_order::percent(t.week_left?)
+            );
+            return Some(Back {
+                target: t.id.clone(),
+                target_label: account.label.clone(),
+                waiting: at.map(|_| "stay"),
+                at,
+                record: format!("换回 {}，保留当前账号的备用额度", account.label),
+                reason,
+                same_org: true,
+            });
+        }
         // The first account ahead that can take the login now; one waiting for its five hours to
         // refill is shown until then, when nothing ahead can.
         let mut refilling = None;
@@ -722,7 +863,9 @@ impl Accounts {
     /// One tool's queue as the page shows it: the order the relay follows now, each account's place and
     /// why, the hold, a switch back in view, accounts pressed while held, and the one-time notice.
     pub(super) fn queue_snapshot(&self, provider: &str) -> Value {
-        let ranked = self.order_rank(provider);
+        let fable = provider == "claude" && self.claude_mod.fable_in_use(now());
+        let plan = self.order_plan(provider, fable, &|_| true);
+        let Plan { ranked, protection } = &plan;
         let order: Vec<String> = if self.order_active(provider) {
             ranked.iter().map(|s| s.id.clone()).collect()
         } else {
@@ -734,9 +877,13 @@ impl Accounts {
             .enumerate()
             .filter_map(|(index, id)| {
                 let s = ranked.iter().find(|s| s.id == *id)?;
+                let mut reason = s.reason(now());
+                if let Some(p) = protection && ranked[p.target].id == *id {
+                    reason = format!("保留备用额度，优先用周余量多的账号。{} 个账号合计约 {:.1} 个五小时窗口，富余时间超过动态门槛 {:.1} 小时。{reason}", p.count, p.windows, p.threshold);
+                }
                 Some(json!({"id":id,"position":index+1,"tier":s.tier,
                     "slack_hours":s.slack.map(|v|(v*10.0).round()/10.0),"week_resets_at":s.week_resets_at,
-                    "reason":s.reason(now()),"move":self.automation.moves.get(id),
+                    "reason":reason,"move":self.automation.moves.get(id),
                     "cooling":s.cooling,"refill_at":s.refill_at}))
             })
             .collect();
@@ -751,7 +898,7 @@ impl Accounts {
             .map(|s| s.id.as_str())
             .collect();
         let back = self
-            .switch_back(provider)
+            .switch_back_with(provider, Some((&plan, fable)))
             .map(|b| json!({"target":b.target,"waiting":b.waiting,"at":b.at,"reason":b.reason,"same_org":b.same_org}));
         json!({"on":self.db.automation.auto_order.on(provider),
             "hold_until":self.db.automation.hold_until.get(provider).filter(|_|held),

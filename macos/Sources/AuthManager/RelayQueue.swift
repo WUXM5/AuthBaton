@@ -395,8 +395,11 @@ enum RelayOrderCopy {
         if provider == "antigravity" {
             return "根据 Gemini 额度的消耗速度和重置时间，优先使用富余时间更少的账号。见底时才按队列换号。"
         }
+        if provider == "claude" {
+            return early + "通常优先用富余时间少的账号。备用容量不足且周额度来得及用完时，优先用周余量多的账号。"
+        }
         return "根据消耗速度和重置时间，优先使用富余时间更少的账号。"
-            + (provider == "codex" ? "只有在 Codex 没有任务运行时，才可能在见底前换号。" : early)
+            + "只有在 Codex 没有任务运行时，才可能在见底前换号。"
     }
 
     static func explanation(_ provider: String) -> String {
@@ -480,7 +483,7 @@ struct RelayOrderNotes: View {
     private var notice: some View {
         HStack(spacing: 9) {
             Icon(.sort, size: 13, color: Palette.brand, weight: 2)
-            Text("Claude 队列现在默认\(RelayOrderCopy.title)。富余时间越少越靠前，当前账号还没见底也可能提前换号。")
+            Text("Claude 队列现在默认\(RelayOrderCopy.title)。\(RelayOrderCopy.priority("claude"))")
                 .font(.system(size: 11)).foregroundStyle(Palette.deep).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("关掉自动排序") { Task { await RelayRules.order("off", provider, service) } }

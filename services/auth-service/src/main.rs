@@ -5,6 +5,7 @@ mod automation;
 mod cf;
 mod chrome_sync;
 mod claude;
+mod claude_capacity;
 mod claude_desktop;
 mod claude_desktop_relay;
 mod claude_locks;

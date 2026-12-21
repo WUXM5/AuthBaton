@@ -2112,6 +2112,9 @@ impl Accounts {
                     limited,
                 } => {
                     let time = now();
+                    if self.signed_in("claude").is_some_and(|a| a.id == account_id) {
+                        self.automation.code_activity = Some((account_id.clone(), time));
+                    }
                     if model
                         .as_deref()
                         .is_some_and(|m| m.to_ascii_lowercase().contains("fable"))
@@ -2449,6 +2452,9 @@ impl Accounts {
             })
         });
         let current = current.map(|a| (a.id.clone(), a.label.clone()));
+        if let Some((id, _)) = &current {
+            self.automation.code_activity = Some((id.clone(), time));
+        }
         if let Some((id, _)) = &current
             && self.db.automation.config.enabled.claude
             && query

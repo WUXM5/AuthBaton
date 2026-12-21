@@ -3833,7 +3833,7 @@ extension NSWindow {
         check.expect(sameRow("第2位", "beta-2") && sameRow("第3位", "beta-3") && sameRow("第4位", "beta-1"), "队列行按服务顺序：beta-2 第 2 位，beta-3 第 3 位，beta-1 第 4 位")
         check.expect(Driver.count("第3位") >= 2, "在用卡底下也写第 3 位（和队列一致）")
         check.expect(RelayOrderCopy.title == "按周额度富余时间自动排序"
-                     && RelayOrderCopy.explanation("claude") == "根据消耗速度和重置时间，优先使用富余时间更少的账号。当前账号未见底也可能提前切换。手动调整后保持 10 小时。",
+                     && RelayOrderCopy.explanation("claude") == "当前账号未见底也可能提前切换。通常优先用富余时间少的账号。备用容量不足且周额度来得及用完时，优先用周余量多的账号。手动调整后保持 10 小时。",
                      "Claude 排序标题和完整说明")
         check.expect(RelayOrderCopy.explanation("antigravity").contains("见底时才按队列换号")
                      && !RelayOrderCopy.explanation("antigravity").contains("提前"), "Gemini 仅在见底时接力")

@@ -404,17 +404,32 @@ impl Accounts {
         fable: bool,
     ) -> impl Iterator<Item = (String, Option<bool>)> + 'a {
         let desktop = self.manual_code_desktop(current);
-        self.relay_candidates_for(current, fable, desktop.as_ref())
+        self.relay_candidates_for(
+            current,
+            fable,
+            self.code_target_filter(current, desktop.as_ref()),
+        )
+    }
+
+    pub(super) fn above_line(&self, id: &str, line: f64, fable: bool, time: u64) -> Option<bool> {
+        let usage = self.quota.automation_observation(id, time)?;
+        Some(
+            usage.remaining > line
+                && (!fable
+                    || self
+                        .quota
+                        .fable_remaining(id, time)
+                        .is_none_or(|remaining| remaining > line)),
+        )
     }
 
     pub(super) fn relay_candidates_for<'a>(
         &'a self,
         current: &'a Account,
         fable: bool,
-        desktop: Option<&DesktopIdentity>,
-    ) -> impl Iterator<Item = (String, Option<bool>)> + use<'a> {
-        let can_take_code = self.code_target_filter(current, desktop);
-        self.relay_order(&current.provider)
+        can_take_code: impl Fn(&Account) -> bool + 'a,
+    ) -> impl Iterator<Item = (String, Option<bool>)> + 'a {
+        self.relay_order_for(&current.provider, fable, &can_take_code)
             .into_iter()
             .filter(|id| *id != current.id)
             .filter_map(move |id| {
@@ -423,17 +438,9 @@ impl Accounts {
                 if !can_take_code(account) || !self.strategy_account_ready(account) {
                     return None;
                 }
-                let usage = self.quota.automation_observation(&account.id, now());
-                // While Fable is in use, a target must have its Fable week above its line
-                // too, or the next check would move the login on again.
-                let fable_left = !fable
-                    || self
-                        .quota
-                        .fable_remaining(&account.id, now())
-                        .is_none_or(|f| f > f64::from(r.below));
                 Some((
                     id,
-                    usage.map(|usage| usage.remaining > f64::from(r.below) && fable_left),
+                    self.above_line(&account.id, f64::from(r.below), fable, now()),
                 ))
             })
     }
