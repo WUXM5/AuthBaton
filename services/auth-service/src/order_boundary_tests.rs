@@ -1285,8 +1285,9 @@ fn capacity_counts_only_fresh_usable_accounts_and_respects_fable() {
         None,
         now() - 301,
     );
-    assert!(!rich(&m));
-    assert!(m.switch_back("claude").is_none());
+    // Still counted, but no account to move to until it is read again.
+    assert!(rich(&m));
+    assert_eq!(m.switch_back("claude").unwrap().waiting, Some("reading"));
     m.quota.record_reading(
         "b",
         (0., Some(now() + H)),
@@ -1305,6 +1306,199 @@ fn capacity_counts_only_fresh_usable_accounts_and_respects_fable() {
     m.db.automation.config.accounts[1].participate = false;
     assert_eq!(m.relay_order("claude"), ["a", "c"]);
     assert!(m.switch_back("claude").is_none());
+}
+
+/// c's five hours ran out and have just reset; the reading that says so is still to come.
+fn just_reset(m: &mut Accounts, id: &str, week_used: f64) {
+    m.quota.record_reading(
+        id,
+        (90., Some(now() - 10)),
+        (week_used, Some(now() + 150 * H)),
+        None,
+        None,
+        now() - 120,
+    );
+}
+
+#[test]
+fn capacity_counts_an_account_whose_window_just_reset() {
+    let (_f, mut m) = capacity_case("team");
+    active_code(&mut m);
+    // With c back a, b and c hold more than two full windows: nothing to protect.
+    just_reset(&mut m, "c", 50.);
+    assert_eq!(m.relay_order("claude")[0], "a");
+    assert!(m.switch_back("claude").is_none());
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "a");
+    // An old reading counts for as long as the queue is ranked by it.
+    m.quota.record_reading(
+        "c",
+        (0., Some(now() + H)),
+        (50., Some(now() + 150 * H)),
+        None,
+        None,
+        now() - 900,
+    );
+    assert_eq!(m.relay_order("claude")[0], "a");
+    assert!(m.switch_back("claude").is_none());
+}
+
+#[test]
+fn capacity_moves_only_on_fresh_readings() {
+    let (_f, mut m) = capacity_case("team");
+    active_code(&mut m);
+    just_reset(&mut m, "b", 58.);
+    assert_eq!(m.relay_order("claude")[0], "b");
+    assert_eq!(m.switch_back("claude").unwrap().waiting, Some("reading"));
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "a");
+    read(&mut m, "b", (0., Some(5)), (58., Some(132)));
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "b");
+}
+
+#[test]
+fn claude_does_not_switch_back_before_every_account_was_read_once() {
+    let (f, mut m) = capacity_case("team");
+    read(&mut m, "c", (0., Some(4)), (50., Some(150)));
+    active_code(&mut m);
+    assert!(m.switch_back("claude").is_none());
+    // The service starts again: a and b are read first, and look short without c.
+    drop(m);
+    let mut m = f.manager();
+    m.native_override = Some(f.native());
+    m.client_running = |_| true;
+    read(&mut m, "a", (1., Some(3)), (92., Some(104)));
+    read(&mut m, "b", (0., Some(2)), (58., Some(132)));
+    active_code(&mut m);
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "a");
+    read(&mut m, "c", (0., Some(4)), (50., Some(150)));
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "a");
+    // Read and spent, c leaves two accounts that are short.
+    read(&mut m, "c", (0., Some(4)), (100., Some(27)));
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "b");
+}
+
+/// The queue left a (its week resets in `hours`) for b to keep a's quota as a backup; then c came back
+/// and nothing is short any more. The shortest stay on b has passed.
+fn reserve_case(hours: u64) -> (Fixture, Accounts) {
+    let (f, mut m) = capacity_case("team");
+    // Two points an hour over the last day: a's week is not pressed with more than 7.5 h of slack.
+    let mut demand = crate::claude_capacity::Demand::new(now() - 24 * H);
+    demand.add(now() - H, 48.);
+    m.db.automation.claude_demand = Some(demand);
+    read(&mut m, "a", (1., Some(3)), (92., Some(hours)));
+    active_code(&mut m);
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "b");
+    tick(&mut m);
+    read(&mut m, "c", (0., Some(4)), (50., Some(150)));
+    settled(&mut m);
+    (f, m)
+}
+fn settled(m: &mut Accounts) {
+    m.db.automation.last_switch.claude = Some(now() - 1801);
+    m.automation.back_after.clear();
+}
+
+#[test]
+fn an_account_left_as_a_backup_is_not_switched_back_to_until_its_week_presses() {
+    let (f, mut m) = reserve_case(30);
+    assert_eq!(m.relay_order("claude")[0], "a");
+    assert!(queue(&m, "claude")["switch_back"].is_null());
+    assert!(
+        queue(&m, "claude")["accounts"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("留作备用")
+    );
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "b");
+    // Nor is it shown as waiting for its five hours to refill.
+    read(&mut m, "a", (100., Some(3)), (92., Some(30)));
+    assert!(queue(&m, "claude")["switch_back"].is_null());
+    // Kept over a restart.
+    drop(m);
+    let mut m = f.manager();
+    m.native_override = Some(f.native());
+    m.client_running = |_| true;
+    read(&mut m, "a", (1., Some(3)), (92., Some(30)));
+    read(&mut m, "b", (0., Some(2)), (58., Some(132)));
+    read(&mut m, "c", (0., Some(4)), (50., Some(150)));
+    tick(&mut m);
+    settled(&mut m);
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "b");
+    // About four hours of slack left: used up now, though b is less than six hours behind.
+    read(&mut m, "a", (1., Some(3)), (92., Some(8)));
+    read(&mut m, "b", (0., Some(2)), (58., Some(30)));
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "a");
+    tick(&mut m);
+    assert!(m.db.automation.claude_reserve.is_none());
+}
+
+#[test]
+fn a_backup_yields_to_a_more_pressed_account_and_to_the_line() {
+    // c has almost no slack and comes before a: it is used first.
+    let (_f, mut m) = reserve_case(30);
+    read(&mut m, "c", (0., Some(4)), (50., Some(27)));
+    assert_eq!(m.relay_order("claude")[..2], ["c", "a"]);
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "c");
+    // With the others at their lines the backup is what it was kept for.
+    let (_f, mut m) = reserve_case(30);
+    read(&mut m, "c", (0., Some(4)), (100., Some(150)));
+    read(&mut m, "b", (100., Some(2)), (58., Some(132)));
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "a");
+}
+
+#[test]
+fn a_backup_lasts_until_its_week_resets_or_the_person_steps_in() {
+    let (_f, mut m) = reserve_case(30);
+    m.db.automation.claude_reserve.as_mut().unwrap().until = now();
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "a");
+    let (_f, mut m) = reserve_case(30);
+    m.hold_after_drag("claude").unwrap();
+    assert!(m.db.automation.claude_reserve.is_none());
+}
+
+#[test]
+fn fable_use_is_remembered_over_a_restart() {
+    let (f, mut m) = back_case(|_, m| {
+        m.mod_report(crate::claude_mod::Report {
+            limited: false,
+            windows: vec![],
+            model: Some("claude-fable-5-2".into()),
+        });
+        fable_low(m, "d");
+    });
+    assert_eq!(signed_in(&m, "claude"), "c");
+    tick(&mut m);
+    drop(m);
+    // d's Fable week is spent: going back to it would only have the next Fable request leave it.
+    let mut m = f.manager();
+    m.native_override = Some(f.native());
+    m.client_running = |_| true;
+    read(&mut m, "c", (10.0, Some(3)), (10.0, Some(150)));
+    fable_low(&mut m, "d");
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "c");
+}
+fn fable_low(m: &mut Accounts, id: &str) {
+    m.quota.record_reading(
+        id,
+        (0.0, None),
+        (40.0, Some(now() + 20 * H)),
+        Some(98.0),
+        None,
+        now(),
+    );
 }
 
 #[test]

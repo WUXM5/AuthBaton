@@ -256,8 +256,21 @@ pub struct Store {
     /// Local Claude demand across logins. Older databases seed this from local activity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude_demand: Option<crate::claude_capacity::Demand>,
+    /// The Claude account last left to keep its quota as a backup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_reserve: Option<Reserve>,
+    /// When Claude Code last used Fable, to within ten minutes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fable_at: Option<u64>,
     /// Switches the queue made on its own, newest last, for the record.
     pub records: Vec<Record>,
+}
+/// An account the queue left while quota was short, until the week it was in resets.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Reserve {
+    pub id: String,
+    pub until: u64,
 }
 impl Default for Store {
     fn default() -> Self {
@@ -278,6 +291,8 @@ impl Default for Store {
             order_notice: false,
             rates: HashMap::new(),
             claude_demand: None,
+            claude_reserve: None,
+            fable_at: None,
             records: vec![],
         }
     }
