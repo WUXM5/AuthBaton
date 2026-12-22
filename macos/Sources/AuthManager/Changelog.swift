@@ -21,6 +21,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.53.1", month: 12, day: 22, items: [
+            .init(title: "换号后不再误用桌面登录",
+                  detail: "选中的 Code 账号需要重新登录时，请求会交给队列里的可用账号。没有可用账号就停下，不再用 Claude 桌面上登录的其他账号。"),
+            .init(title: "登录暂时读不到时先等几秒",
+                  detail: "账号刚续期或登录一时读不到时，Claude 桌面的 Code 会话会先等新的登录，等不到再交给队列里的可用账号。"),
+            .init(title: "请求没完成时说明原因",
+                  detail: "在 Claude 页点「更新插件」后，请求没完成时会写明是哪个账号、什么原因、该怎么办。"),
+        ]),
         ReleaseNote(version: "0.53.0", month: 12, day: 21, items: [
             .init(title: "为接力保留备用额度",
                   detail: "Claude Code 自动排序时，如果剩余额度不多，周额度又来得及用完，接力会优先用周额度较多的账号，尽量留一个备用。"),

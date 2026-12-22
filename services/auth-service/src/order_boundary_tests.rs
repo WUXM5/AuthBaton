@@ -1408,3 +1408,147 @@ fn capacity_can_only_promote_a_usable_team_member_for_a_retry() {
         ["b", "a"]
     );
 }
+
+/// b signed in, a the account the Desktop itself is signed in with; one Team.
+fn code_case(f: &Fixture, a_week: f64) -> Accounts {
+    let mut m = f.manager();
+    claude_accounts(f, &mut m, &[("b", "org-1"), ("a", "org-1")]);
+    relay(
+        &mut m,
+        false,
+        true,
+        rules(&[("b", Order::SwitchOnly), ("a", Order::SwitchOnly)]),
+    );
+    read(&mut m, "b", (6.0, Some(3)), (23.0, Some(100)));
+    read(&mut m, "a", (49.0, Some(2)), (a_week, Some(20)));
+    m.claude_desktop_relay = crate::claude_desktop_relay::Runtime::detached();
+    look(&mut m, true);
+    m
+}
+fn look(m: &mut Accounts, force: bool) {
+    let desk = DesktopIdentity {
+        account_uuid: "a".into(),
+        org_uuid: Some("org-1".into()),
+        display: "a".into(),
+    };
+    m.sync_code_relay(
+        force,
+        Some(&desk),
+        Some(desk.account_uuid.clone()),
+        desk.org_uuid.clone(),
+        None,
+    );
+}
+fn code_lease(m: &Accounts) -> Value {
+    m.claude_desktop_relay
+        .exchange("/v1/lease", &json!({"exclude": [], "coordinate": true}))
+}
+const LONG: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// 12-22: a's week ran out, the relay moved to b, b's login was refused and could not be renewed.
+/// From then on requests went out on the Desktop's own login, a's: "out of quota", while AuthBaton
+/// showed b in use.
+#[test]
+fn a_selected_account_to_sign_in_again_never_hands_its_requests_to_the_desktops_other_login() {
+    let f = Fixture::new();
+    let mut m = code_case(&f, 100.0);
+    assert_eq!(code_lease(&m)["id"], "b");
+    let b = m.index("b").unwrap();
+    m.db.accounts[b].state = "reauth".into();
+    look(&mut m, false);
+    let stopped = code_lease(&m);
+    assert_eq!(stopped["blocked"], true);
+    assert_eq!(
+        stopped["message"],
+        "b 需要重新登录。队列里 a 的额度已见底。请在 AuthBaton 重新登录 b，或换到别的账号。"
+    );
+    // With quota left on a, the queue takes the request over.
+    read(&mut m, "a", (49.0, Some(2)), (40.0, Some(20)));
+    look(&mut m, false);
+    assert_eq!(code_lease(&m)["id"], "a");
+    // Signed in again, b is back at once.
+    m.db.accounts[b].state = "saved".into();
+    look(&mut m, false);
+    assert_eq!(code_lease(&m)["id"], "b");
+}
+
+#[test]
+fn a_selected_login_that_cannot_be_read_leaves_the_code_tab_to_the_queue_and_is_soon_read_again() {
+    let f = Fixture::new();
+    let mut m = code_case(&f, 40.0);
+    let store = m
+        .native_override
+        .as_ref()
+        .unwrap()
+        .directory
+        .join(".credentials.json");
+    let saved = fs::read(&store).unwrap();
+    fs::write(&store, b"{").unwrap();
+    look(&mut m, true);
+    m.claude_desktop_relay.age_missing(LONG);
+    // Nobody asked for it yet: it is not read again before the usual round.
+    assert!(!m.poll_claude_desktop_relay());
+    assert_eq!(code_lease(&m)["id"], "a");
+    fs::write(&store, &saved).unwrap();
+    // A request went without it: it is read again on the next tick, and three seconds apart at most.
+    assert!(m.poll_claude_desktop_relay());
+    assert_eq!(code_lease(&m)["id"], "a");
+    assert!(!m.poll_claude_desktop_relay());
+    look(&mut m, true);
+    assert_eq!(code_lease(&m)["id"], "b");
+    m.relay_wait_sync = None;
+    assert!(
+        m.poll_claude_desktop_relay(),
+        "the request from before it was back"
+    );
+    m.relay_wait_sync = None;
+    assert!(!m.poll_claude_desktop_relay());
+
+    // Its access ran out before the next came in, and nobody else can serve.
+    let mut expired: Value = serde_json::from_slice(&saved).unwrap();
+    expired["claudeAiOauth"]["expiresAt"] = json!((now() + 20) * 1000);
+    write_json(&store, &expired).unwrap();
+    relay(
+        &mut m,
+        false,
+        false,
+        rules(&[("b", Order::SwitchOnly), ("a", Order::SwitchOnly)]),
+    );
+    look(&mut m, true);
+    m.claude_desktop_relay.age_missing(LONG);
+    let words = code_lease(&m)["message"].as_str().unwrap().to_string();
+    assert!(words.contains("登录已到期，还没续上"), "{words}");
+    assert!(words.contains("Claude 自动接力没开"), "{words}");
+}
+
+#[test]
+fn a_stopped_request_tells_what_the_queue_holds() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(
+        &f,
+        &mut m,
+        &[
+            ("b", "org-1"),
+            ("a", "org-1"),
+            ("c", "org-1"),
+            ("x", "org-2"),
+        ],
+    );
+    let note = |m: &Accounts| m.no_fallback_note(m.signed_in("claude").unwrap());
+    let of = |m: &mut Accounts, ids: &[&str]| {
+        let all: Vec<_> = ids.iter().map(|id| (*id, Order::SwitchOnly)).collect();
+        relay(m, false, true, rules(&all));
+    };
+    of(&mut m, &["a"]);
+    assert!(note(&m).contains("它没参与自动接力"));
+    of(&mut m, &["b", "x"]);
+    assert_eq!(note(&m), "接力队列里没有同 Team 的其他账号。");
+    of(&mut m, &["b", "a", "x"]);
+    assert_eq!(note(&m), "队列里的 a 现在也不能用。");
+    of(&mut m, &["b", "a", "c", "x"]);
+    read(&mut m, "a", (10.0, Some(2)), (100.0, Some(20)));
+    assert_eq!(note(&m), "队列里另外 2 个账号现在也不能用。");
+    read(&mut m, "c", (100.0, Some(2)), (10.0, Some(20)));
+    assert_eq!(note(&m), "队列里另外 2 个账号额度都已见底。");
+}

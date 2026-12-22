@@ -74,10 +74,15 @@ impl Accounts {
     }
     /// What the source says about using the account now: paired, listed, ready and readable.
     fn external_usable(&self, id: &str) -> Result<()> {
-        let (source, entry) = self.external_entry(id).ok_or(SOURCE_DOWN)?;
+        let (source, _) = self.external_entry(id).ok_or(SOURCE_DOWN)?;
         if source.state != "connected" {
             return Err(SOURCE_DOWN);
         }
+        self.external_listed(id)
+    }
+    /// The same but for the connection, by the directory last read.
+    fn external_listed(&self, id: &str) -> Result<()> {
+        let (_, entry) = self.external_entry(id).ok_or(SOURCE_DOWN)?;
         let entry = entry.ok_or(NOT_READY)?;
         if entry["status"] != "ready"
             || self
@@ -106,6 +111,16 @@ impl Accounts {
             return Err(NO_SWITCH);
         }
         self.external_usable(id)
+    }
+    /// The external row in use may go on being lent to the Code tab. A source that cannot be reached
+    /// for a moment takes back nothing of the access held here.
+    pub(super) fn external_lendable(&self, id: &str) -> Result<()> {
+        match self.external_entry(id) {
+            Some((source, _)) if source.state != "connected" && !source.unpaired => {
+                self.external_listed(id)
+            }
+            _ => self.external_switchable(id),
+        }
     }
     /// A card of an external row may be spent: by hand from mode reset on, by a rule only in mode
     /// switch. None for any other row.

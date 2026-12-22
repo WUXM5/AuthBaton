@@ -7,7 +7,8 @@ import type { EngineInterface, HttpInit, Register } from 'claude-code'
 // accounts within one deadline. An inactive relay leaves the original Desktop request alone.
 // A 401 on a leased token never reaches Claude Desktop (it would expire its own sign-in and end the
 // turn): retry on a renewed token or an eligible same-Team queue member. With neither, do not
-// send the user's request on a different, unselected Desktop login.
+// send the user's request on a different, unselected Desktop login: it stops, and says why in
+// AuthBaton's words.
 //
 // A terminal session follows the default login, which AuthBaton may keep as an access-only copy of
 // a login that is renewed elsewhere. A renewal refuses the earlier access at once, and Claude Code
@@ -21,6 +22,8 @@ const SOCKET_SUFFIX = '/Library/Application Support/AuthManager/claude-desktop-r
 const FAILOVER_MS = 10_000
 const MAX_AUTH_RETRIES = 2
 const REDACTED = '[redacted]'
+// For a stop AuthBaton gives no reason for: it went away meanwhile, or the time ran out.
+const STOPPED = '暂时拿不到可用的 Claude 登录，请求没有完成。请稍后重试，或在 AuthBaton 换到别的账号。'
 
 type LeaseReply = {
   active?: boolean
@@ -33,6 +36,7 @@ type LeaseReply = {
   probe?: number
   waiting?: boolean
   gen?: string
+  message?: string
 }
 
 type SwapState = {
@@ -416,6 +420,10 @@ async function reportRefused(
   }
 }
 
+function stop(reply?: LeaseReply): { deny: string } {
+  return { deny: reply?.message || STOPPED }
+}
+
 export const register: Register = on => {
   const state: SwapState = {
     entry: null,
@@ -475,13 +483,12 @@ export const register: Register = on => {
         if (!(await canRetry())) break
         reply = await read()
       }
-      return reply?.active && (await canRetry()) ? reply : { blocked: true }
+      return reply?.active && (await canRetry()) ? reply : { blocked: true, message: reply?.message }
     }
     const firstLease = await fetchLease(tried)
-    const unavailable = { deny: '当前 Code 登录暂时不可用，接力队列里没有可接手的账号。请稍后重试或手动换号。' }
     if (firstLease?.blocked) {
       setStatus(state, $, undefined)
-      return unavailable
+      return stop(firstLease)
     }
     if (!firstLease?.active || !firstLease.id || !firstLease.access_token || !firstLease.account_uuid) {
       setStatus(state, $, undefined)
@@ -541,9 +548,10 @@ export const register: Register = on => {
       // it brings the token that replaced it (AuthBaton waits for that), or another account.
       if (status === 401) {
         await outcome
+        let again: LeaseReply | undefined
         if (authRetries < MAX_AUTH_RETRIES && (await canRetry())) {
           authRetries += 1
-          const again = await fetchLease(
+          again = await fetchLease(
             tried.filter(id => id !== accountId),
             { id: accountId, gen: lease.gen },
           )
@@ -562,7 +570,7 @@ export const register: Register = on => {
           }
         }
         setStatus(state, $, undefined)
-        return unavailable
+        return stop(again)
       }
 
       // One clock for the whole chain, including the time spent on other accounts and probes.

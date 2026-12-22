@@ -1783,3 +1783,123 @@ fn a_terminal_session_refused_with_an_external_rows_access_has_it_leased_again_a
             .all(|(op, body)| op != "lease" || body["rejected_version"].is_null())
     );
 }
+
+/// 12-22: a login renewed at its source takes the access leased before it out of use at once, a
+/// moment before the next lease is in. The Code tab waits that moment out.
+#[test]
+fn the_code_tab_waits_for_the_lease_of_a_login_just_renewed_and_outlives_a_source_out_of_reach() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let native = f.native();
+    m.native_override = Some(native.clone());
+    let lab = claude("lab", "SYNTHETIC-lab-refresh");
+    native.initialize(&f.platform, &lab).unwrap();
+    f.platform.vault_write("lab", &lab.encoded()).unwrap();
+    m.db.accounts.push(account("lab", &lab, true));
+    m.save().unwrap();
+    let center = Center::new(vec![claude_entry("orbit")]);
+    connect(&mut m);
+    let orbit = ext(&m, "ref-orbit");
+    mode(&mut m, &orbit, "switch");
+    m.db.automation.config.enabled.claude = true;
+    m.db.automation.config.accounts.retain(|r| r.id != orbit);
+    m.db.automation.config.accounts.push(relay_rule(&orbit));
+    m.activate(&orbit, true).unwrap();
+    m.external_tick();
+    m.claude_desktop_relay = crate::claude_desktop_relay::Runtime::detached();
+    let look = |m: &mut Accounts| {
+        m.sync_code_relay(
+            false,
+            None,
+            Some("desk".into()),
+            Some("synthetic-org".into()),
+            None,
+        );
+    };
+    let token = |m: &Accounts, body: Value| {
+        m.claude_desktop_relay.exchange("/v1/lease", &body)["access_token"].clone()
+    };
+    look(&mut m);
+    assert_eq!(token(&m, json!({})), "SYNTHETIC-access-orbit-1");
+    center
+        .leases
+        .borrow_mut()
+        .insert("ref-orbit".into(), claude_lease("orbit", 2));
+    center.accounts.borrow_mut()[0]["credential_version"] = json!(2);
+    sync(&mut m);
+    look(&mut m);
+    std::thread::scope(|scope| {
+        let relay = &m.claude_desktop_relay;
+        let asked = scope.spawn(|| relay.exchange("/v1/lease", &json!({"remaining_ms": 120})));
+        let reply = asked.join().unwrap();
+        assert_eq!(reply["active"], false);
+        assert!(
+            reply["message"].as_str().unwrap().contains(LEASE_WAITS),
+            "{reply}"
+        );
+    });
+    m.external_tick();
+    look(&mut m);
+    assert_eq!(token(&m, json!({})), "SYNTHETIC-access-orbit-2");
+    // The source cannot be reached: the access held goes on. An ended pairing takes it back.
+    m.external.config.sources[0].state = "error".into();
+    look(&mut m);
+    assert_eq!(token(&m, json!({})), "SYNTHETIC-access-orbit-2");
+    // What the source last said of the account itself still holds.
+    m.external.config.sources[0].directory[0]["quota_readable"] = json!(false);
+    look(&mut m);
+    assert_eq!(token(&m, json!({"remaining_ms": 0})), Value::Null);
+    m.external.config.sources[0].directory[0]["quota_readable"] = json!(true);
+    look(&mut m);
+    assert_eq!(token(&m, json!({})), "SYNTHETIC-access-orbit-2");
+    m.external.config.sources[0].unpaired = true;
+    look(&mut m);
+    assert_eq!(token(&m, json!({"remaining_ms": 0})), Value::Null);
+}
+/// 12-22: its access went on being lent, and its running out still moves the default login.
+#[test]
+fn the_default_login_follows_from_an_external_row_whose_source_is_out_of_reach() {
+    let f = Fixture::new();
+    let mut m = f.manager();
+    let native = f.native();
+    m.native_override = Some(native.clone());
+    let mut lab = claude("lab", "SYNTHETIC-lab-refresh");
+    lab.credential["expiresAt"] = json!((now() + 3600) * 1000);
+    native.initialize(&f.platform, &lab).unwrap();
+    f.platform.vault_write("lab", &lab.encoded()).unwrap();
+    m.db.accounts.push(account("lab", &lab, true));
+    m.save().unwrap();
+    let _center = Center::new(vec![claude_entry("orbit")]);
+    connect(&mut m);
+    let orbit = ext(&m, "ref-orbit");
+    mode(&mut m, &orbit, "switch");
+    m.db.automation.config.enabled.claude = true;
+    m.db.automation.config.accounts = vec![relay_rule(&orbit), relay_rule("lab")];
+    m.activate(&orbit, true).unwrap();
+    m.external_tick();
+    let reset = Some(now() + 3600);
+    m.quota
+        .record_reading("lab", (10.0, reset), (10.0, reset), None, None, now());
+    m.claude_desktop_relay = crate::claude_desktop_relay::Runtime::detached();
+    m.external.config.sources[0].state = "error".into();
+    m.sync_code_relay(
+        true,
+        None,
+        Some("desk".into()),
+        Some("synthetic-org".into()),
+        None,
+    );
+    let relay = &m.claude_desktop_relay;
+    let first = relay.exchange("/v1/lease", &json!({}));
+    assert_eq!(first["access_token"], "SYNTHETIC-access-orbit-1");
+    relay.exchange("/v1/outcome", &json!({"id": orbit, "status": 429}));
+    let next = relay.exchange("/v1/lease", &json!({"exclude": [orbit]}));
+    assert_eq!(next["id"], "lab");
+    relay.exchange(
+        "/v1/outcome",
+        &json!({"id": "lab", "status": 200, "switched": true}),
+    );
+    m.relay_follow("lab");
+    assert_eq!(m.signed_in("claude").unwrap().id, "lab");
+}
+const LEASE_WAITS: &str = "外部账号的 Access 还在领取";

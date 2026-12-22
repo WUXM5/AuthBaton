@@ -211,6 +211,36 @@ impl Accounts {
         .filter_map(|(id, above)| (above == Some(true)).then_some(id))
         .collect()
     }
+    /// Why the Code tab has no account to move to from `current`, in the words of a request that
+    /// is stopped.
+    pub(super) fn no_fallback_note(&self, current: &Account) -> String {
+        if !self.db.automation.config.enabled.claude {
+            return "Claude 自动接力没开，不会换到别的账号。".into();
+        }
+        if !(self.rule(&current.id).is_some_and(|r| r.participate) || self.manual_code(current)) {
+            return "它没参与自动接力，不会换到别的账号。".into();
+        }
+        let (fable, time) = (self.fable_in_use(current), now());
+        let others: Vec<(&Account, bool)> = self
+            .tool_rules(&self.db.automation.config, "claude")
+            .into_iter()
+            .filter(|r| r.id != current.id)
+            .filter_map(|r| {
+                let a = self.db.accounts.iter().find(|a| a.id == r.id)?;
+                let low = self.above_line(&a.id, f64::from(r.below), fable, time) == Some(false);
+                (organization(a) == organization(current)).then_some((a, low))
+            })
+            .collect();
+        match others.as_slice() {
+            [] => "接力队列里没有同 Team 的其他账号。".into(),
+            [(a, true)] => format!("队列里 {} 的额度已见底。", a.label),
+            [(a, false)] => format!("队列里的 {} 现在也不能用。", a.label),
+            all if all.iter().all(|(_, low)| *low) => {
+                format!("队列里另外 {} 个账号额度都已见底。", all.len())
+            }
+            all => format!("队列里另外 {} 个账号现在也不能用。", all.len()),
+        }
+    }
     /// A changed order of one tool's participating accounts: the person dragged the queue.
     pub(super) fn order_moved(&self, old: &Config, new: &Config, provider: &str) -> bool {
         let ids = |config: &Config| -> Vec<String> {
