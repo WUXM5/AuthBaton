@@ -21,6 +21,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.53.2", month: 12, day: 22, items: [
+            .init(title: "两个账号不再来回切换",
+                  detail: "Claude Code 额度紧张时换走的账号会留作备用。等它的周额度快重置，或在用账号见底时才换回去。"),
+            .init(title: "刚回满的账号马上算进来",
+                  detail: "5 小时额度刚重置、还没查到新额度的账号也会计入可用额度，不再因为漏算而提前换号。"),
+            .init(title: "重启后仍记得用过 Fable",
+                  detail: "AuthBaton 重启后，不会先换回 Fable 额度已见底的账号，再马上换走。"),
+        ]),
         ReleaseNote(version: "0.53.1", month: 12, day: 22, items: [
             .init(title: "换号后不再误用桌面登录",
                   detail: "选中的 Code 账号需要重新登录时，请求会交给队列里的可用账号。没有可用账号就停下，不再用 Claude 桌面上登录的其他账号。"),
