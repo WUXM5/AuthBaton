@@ -3,7 +3,7 @@
 //! window resets soon anyway, and what the queue shows. The arithmetic is in `crate::auto_order`.
 use super::*;
 use crate::auto_order::{self, Input, Scored};
-use crate::automation::{Config, Order, Reason, Record, Rule};
+use crate::automation::{Config, Order, Reason, Record, Reserve, Rule};
 use crate::claude_capacity::{self, Capacity, Demand, Protection};
 
 struct Plan {
@@ -22,6 +22,8 @@ pub(super) struct Back {
     pub record: String,
     /// The target shares the signed-in account's organization: the prompt cache carries over.
     pub same_org: bool,
+    /// The account this leaves as a backup, for a switch that protects one.
+    pub reserve: Option<Reserve>,
 }
 
 fn organization(account: &Account) -> Option<&str> {
@@ -106,9 +108,17 @@ impl Accounts {
                 .claude_demand
                 .as_ref()
                 .map_or(0.25, |d| d.pace(time));
+            // Counted from the readings the queue is ranked by, where a window past its reset is
+            // full again. Leaving such an account out until its next query made the pool look
+            // short just as it refilled. Only a move waits for a fresh reading.
             claude_capacity::protect(&mut ranked, current, pace, |score| {
                 let input = inputs.iter().find(|i| i.id == score.id)?;
-                if !self.above_line(&score.id, input.floor, fable, time)? {
+                if fable
+                    && self
+                        .quota
+                        .order_fable(&score.id, time)
+                        .is_some_and(|left| left <= input.floor)
+                {
                     return None;
                 }
                 Capacity::new(score, input.floor, input.pace.k)
@@ -256,7 +266,23 @@ impl Accounts {
     pub(super) fn hold(&mut self, provider: &str) {
         if self.db.automation.auto_order.on(provider) {
             *self.db.automation.hold_until.get_mut(provider) = Some(now() + auto_order::HOLD);
+            if provider == "claude" {
+                self.db.automation.claude_reserve = None;
+            }
         }
+    }
+    /// The Claude account left as a backup, while its week has slack to wait: going back to it
+    /// for that week alone would undo the switch that kept it, and the next one would leave it
+    /// again (12-22: six switches between two accounts in five hours).
+    fn reserved(&self, s: &Scored) -> bool {
+        self.is_reserve(&s.id) && s.slack.is_some_and(|slack| slack > auto_order::URGENT)
+    }
+    fn is_reserve(&self, id: &str) -> bool {
+        self.db
+            .automation
+            .claude_reserve
+            .as_ref()
+            .is_some_and(|r| r.id == id && r.until > now())
     }
     /// A switch a person asked for holds the tool's queue as it is once it lands (within 10
     /// minutes), unless it only takes the switch back the queue itself has in view.
@@ -370,6 +396,16 @@ impl Accounts {
             && self.db.automation.manual_code != current.claude
         {
             self.db.automation.manual_code = None;
+            changed = true;
+        }
+        if self
+            .db
+            .automation
+            .claude_reserve
+            .as_ref()
+            .is_some_and(|r| current.claude.as_ref() == Some(&r.id))
+        {
+            self.db.automation.claude_reserve = None;
             changed = true;
         }
         if let Some(seen) = &self.automation.seen {
@@ -661,6 +697,18 @@ impl Accounts {
         {
             return None;
         }
+        // Right after a start an account not read yet is not one without quota: the pool is known
+        // once each has been asked.
+        if provider == "claude"
+            && self.tool_rules(config, provider).iter().any(|r| {
+                self.quota.unread(&r.id)
+                    && self.db.accounts.iter().any(|a| {
+                        a.id == r.id && self.strategy_account_ready(a) && self.quota_access_ready(a)
+                    })
+            })
+        {
+            return None;
+        }
         // Fable used in the last two hours is still the session's model (a quiet ten minutes is a
         // pause): an account ahead whose Fable week is at its line is no place to go back to, the
         // next Fable request would move the login away again.
@@ -704,6 +752,9 @@ impl Accounts {
                 .claude
                 .map(|t| t + auto_order::dwell(provider))
                 .filter(|&at| at > time);
+            let left = &ranked[position];
+            let unread =
+                observation.is_none() || self.quota.automation_observation(&t.id, time).is_none();
             let reason = format!(
                 "保留备用额度，{} 的周额度还剩 {}",
                 account.label,
@@ -712,11 +763,15 @@ impl Accounts {
             return Some(Back {
                 target: t.id.clone(),
                 target_label: account.label.clone(),
-                waiting: at.map(|_| "stay"),
+                waiting: at.map(|_| "stay").or(unread.then_some("reading")),
                 at,
                 record: format!("换回 {}，保留当前账号的备用额度", account.label),
                 reason,
                 same_org: true,
+                reserve: Some(Reserve {
+                    id: current.id.clone(),
+                    until: left.week_resets_at.unwrap_or(time + 7 * 86400),
+                }),
             });
         }
         // The first account ahead that can take the login now; one waiting for its five hours to
@@ -734,10 +789,15 @@ impl Accounts {
                 continue;
             }
             if s.cooling {
-                refilling = refilling.or(Some(s));
+                if !self.reserved(s) {
+                    refilling = refilling.or(Some(s));
+                }
                 continue;
             }
             if s.five_left.is_none_or(|f| f > line) {
+                if self.reserved(s) {
+                    return None;
+                }
                 target = Some(s);
                 break;
             }
@@ -759,8 +819,10 @@ impl Accounts {
         } else {
             auto_order::SLACK_OTHER_ORG
         };
+        // A backup whose week is about to reset is used up, however little it is ahead by.
         if t.slack.is_none_or(|s| s > most)
-            || auto_order::lead(c, t) < auto_order::least_lead(provider)
+            || (!self.is_reserve(&t.id)
+                && auto_order::lead(c, t) < auto_order::least_lead(provider))
             || t.week_left
                 .is_none_or(|w| w < line + auto_order::week_headroom(provider))
         {
@@ -807,6 +869,7 @@ impl Accounts {
             reason: format!("{} 的{week}，{room}", account.label),
             record: format!("换回 {}：{week}", account.label),
             same_org,
+            reserve: None,
         })
     }
     /// Switches a tool's login back when its queue says so now; true when one was started. A Codex
@@ -860,6 +923,9 @@ impl Accounts {
             };
             match result {
                 Ok(()) => {
+                    if back.reserve.is_some() {
+                        self.db.automation.claude_reserve = back.reserve.clone();
+                    }
                     self.note_record(
                         provider,
                         Reason::SwitchBack,
@@ -910,6 +976,8 @@ impl Accounts {
                 let mut reason = s.reason(now());
                 if let Some(p) = protection && ranked[p.target].id == *id {
                     reason = format!("保留备用额度，优先用周余量多的账号。{} 个账号合计约 {:.1} 个五小时窗口，富余时间超过动态门槛 {:.1} 小时。{reason}", p.count, p.windows, p.threshold);
+                } else if Some(id.as_str()) != current && self.reserved(s) {
+                    reason = format!("留作备用，富余时间不到 {:.0} 小时或在用账号见底时再用。{reason}", auto_order::URGENT);
                 }
                 Some(json!({"id":id,"position":index+1,"tier":s.tier,
                     "slack_hours":s.slack.map(|v|(v*10.0).round()/10.0),"week_resets_at":s.week_resets_at,

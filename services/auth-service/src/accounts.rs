@@ -311,6 +311,7 @@ impl Accounts {
                 }
             }
         }
+        let fable_at = db.automation.fable_at;
         let mut manager = Self {
             root: root.into(),
             platform,
@@ -339,7 +340,10 @@ impl Accounts {
             external: crate::external::Runtime::open(root)?,
             reset_job: None,
             automation: crate::automation::Runtime::default(),
-            claude_mod: crate::claude_mod::Runtime::default(),
+            claude_mod: crate::claude_mod::Runtime {
+                fable_at,
+                ..Default::default()
+            },
             claude_desktop: crate::claude_desktop::Runtime::off(),
             claude_desktop_relay: crate::claude_desktop_relay::Runtime::off(),
             antigravity: crate::antigravity::Runtime::off(),
@@ -2120,7 +2124,7 @@ impl Accounts {
                         .as_deref()
                         .is_some_and(|m| m.to_ascii_lowercase().contains("fable"))
                     {
-                        self.claude_mod.fable_at = Some(time);
+                        self.fable_used(time);
                     }
                     if (limited || primary_used.is_some_and(|u| u >= 90.0))
                         && time >= self.claude_mod.last_query + 30
@@ -2492,6 +2496,16 @@ impl Accounts {
         self.network.mod_event(event)
     }
 
+    /// Saved every ten minutes of use: a restart that forgot it had the queue go back to an account
+    /// whose Fable week was spent, and the next Fable request leave it again.
+    fn fable_used(&mut self, time: u64) {
+        self.claude_mod.fable_at = Some(time);
+        let saved = &mut self.db.automation.fable_at;
+        if saved.is_none_or(|at| at + crate::claude_mod::FABLE_RECENT <= time) {
+            *saved = Some(time);
+            let _ = self.save();
+        }
+    }
     /// A running Claude Code session's rate-limit reading, relayed by the companion mod. It only
     /// brings the current account's quota GET forward; the strategy still decides on that GET.
     pub fn mod_report(&mut self, report: crate::claude_mod::Report) -> Value {
@@ -2502,7 +2516,7 @@ impl Accounts {
         // already have the account's Fable quota at its line, which only counts while in use.
         let fable_started = report.fable() && !self.claude_mod.fable_in_use(time);
         if report.fable() {
-            self.claude_mod.fable_at = Some(time);
+            self.fable_used(time);
         }
         let current = self.signed_in("claude");
         let query = current.is_some_and(|a| {

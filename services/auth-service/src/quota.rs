@@ -447,6 +447,19 @@ impl Default for Snapshot {
     }
 }
 impl Snapshot {
+    /// Remaining percent of the Fable week, where the account reports one.
+    fn fable_left(&self) -> Option<f64> {
+        self.windows
+            .iter()
+            .filter(|w| {
+                w.kind.as_deref() == Some("model")
+                    && w.scope
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("fable"))
+            })
+            .map(|w| (100.0 - w.used_percent).clamp(0.0, 100.0))
+            .reduce(f64::min)
+    }
     /// A low, steady week can hide a fast five-hour burn. Predict each window
     /// independently and schedule one GET halfway to the earliest crossing.
     fn pace(&mut self, time: u64) -> u64 {
@@ -586,17 +599,16 @@ impl Runtime {
         entry
             .checked_at
             .filter(|&at| at <= time && time - at <= 300)?;
-        entry
-            .windows
-            .iter()
-            .filter(|w| {
-                w.kind.as_deref() == Some("model")
-                    && w.scope
-                        .as_deref()
-                        .is_some_and(|s| s.eq_ignore_ascii_case("fable"))
-            })
-            .map(|w| (100.0 - w.used_percent).clamp(0.0, 100.0))
-            .reduce(f64::min)
+        entry.fable_left()
+    }
+    /// The same from the reading the queue is ranked by (`order_reading`).
+    pub fn order_fable(&self, id: &str, time: u64) -> Option<f64> {
+        self.order_reading(id, time)?;
+        self.entries.get(id)?.fable_left()
+    }
+    /// No query of `id` has ended since the service started.
+    pub fn unread(&self, id: &str) -> bool {
+        self.entries.get(id).is_none_or(|e| e.state == "pending")
     }
     /// The five-hour and seven-day windows of the last successful reading within the hour, as the
     /// relay queue orders accounts by them. Older or missing readings order nothing.
