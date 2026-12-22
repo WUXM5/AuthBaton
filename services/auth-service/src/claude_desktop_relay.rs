@@ -21,6 +21,12 @@
 //!   Mod reports the 401 with the lease's `gen` and leases again naming it: `/v1/lease` never
 //!   hands a refused token out again, waits for the one that replaces it, then moves the request to
 //!   the next eligible same-Team member, or blocks the request without borrowing Desktop's login.
+//! - The selected account may have no token to lend at all: its login cannot be read, its access ran
+//!   out before the next came in, or it has to be signed in again (`Missing`). It stays the selected
+//!   one and is treated as a refused one is: wait, then the queue, then stop (12-22: such a request
+//!   was stopped at once, or went out on the Desktop's other login). Only when the Desktop is signed
+//!   in with that very account does its own request go out.
+//! - A request that is stopped comes back with the reason in words, and leaves a line in the log.
 //! - Fail-Open: whenever AuthBaton is stopped, disabled, or refuses cross-Team traffic, `/v1/lease`
 //!   returns `active: false` (or is unreachable) and the Mod immediately returns `next(e)`.
 //! - In a terminal session (`cli`, `sdk-cli`) the Mod changes nothing. Such a session follows the
@@ -67,9 +73,9 @@ const MAX_CONCURRENT_CONNS: usize = 32;
 const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
 /// Only pace the start of a handoff. A slow or lost response must not hold up the whole queue.
 const PROBE_WINDOW: Duration = Duration::from_millis(1500);
-/// How long a lease waits for the token that replaces a refused one: a renewal that is under way
-/// lands within a second or two. With another account to move to the request moves after the
-/// first; with none the only other way is the Desktop's own login, so it waits out the second.
+/// How long a lease waits for the token that replaces a refused or a missing one: a renewal that is
+/// under way lands within a second or two. With another account to move to the request moves after
+/// the first; with none it stops, so it waits out the second.
 const WAIT_WITH_BACKUP: Duration = Duration::from_secs(4);
 const WAIT_ALONE: Duration = Duration::from_secs(15);
 /// How long the report of a refused terminal request waits for the native store to be brought up
@@ -139,13 +145,26 @@ fn zero_string(s: &mut String) {
 pub struct RelaySyncInput {
     pub enabled: bool,
     pub manual: bool,
-    pub unavailable: bool,
+    /// Set when `active` comes without a token.
+    pub missing: Option<Missing>,
+    /// Why there is no account to move to, as a sentence; empty while `fallbacks` has any.
+    pub note: String,
     pub fable_low: Vec<String>,
     pub desktop_account_uuid: Option<String>,
     pub desktop_org_uuid: Option<String>,
     pub desktop_label: Option<String>,
+    /// The selected account. Its token is empty while there is none to lend.
     pub active: Option<RelayAccount>,
     pub fallbacks: Vec<RelayAccount>,
+}
+
+/// Why the selected account has no token to lend now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// It has to be signed in again: waiting brings nothing.
+    SignIn,
+    /// It may come back by itself, and what is known of why.
+    Soon(&'static str),
 }
 
 #[derive(Debug, Clone)]
@@ -178,7 +197,9 @@ struct SharedState {
     /// The current login was explicitly selected outside the relay. Only a quota
     /// rejection may take it into the queue, never a 401 or a prior cooldown.
     manual: bool,
-    unavailable: bool,
+    /// The selected account has had no token to lend since then.
+    missing: Option<(String, Instant, Missing)>,
+    note: String,
     fable_low: Vec<String>,
     install_state: InstallState,
     desktop_account_uuid: Option<String>,
@@ -202,6 +223,8 @@ struct SharedState {
 enum Lease<'a> {
     Give(&'a RelayAccount, bool),
     Wait,
+    /// The Desktop's own login is the selected account: its request goes out as it is.
+    Desktop,
     None,
 }
 
@@ -317,17 +340,96 @@ impl SharedState {
             .active
             .iter()
             .chain(&self.fallbacks)
-            .any(|a| a.id == id && a.generation() == generation);
+            .any(|a| a.id == id && (a.access_token.is_empty() || a.generation() == generation));
         if held && self.refused.get(id).is_none_or(|(g, _)| g != generation) {
             self.refused
                 .insert(id.into(), (generation.into(), Instant::now()));
         }
     }
 
+    /// Why this account has no token now, and since when.
+    fn missing(&self, account: &RelayAccount) -> Option<(Instant, Missing)> {
+        self.missing
+            .as_ref()
+            .filter(|(id, _, _)| *id == account.id)
+            .map(|(_, since, why)| (*since, *why))
+    }
+
+    fn lendable(&self, account: &RelayAccount) -> bool {
+        !account.access_token.is_empty() && self.refused_at(account).is_none()
+    }
+
+    /// Since when a lease waits for this account's next token; none when there is one, or when
+    /// only a new sign-in brings it.
+    fn waited_since(&self, account: &RelayAccount) -> Option<Instant> {
+        match self.missing(account) {
+            Some((since, Missing::Soon(_))) => Some(
+                self.refused
+                    .get(&account.id)
+                    .map_or(since, |(_, at)| since.min(*at)),
+            ),
+            Some((_, Missing::SignIn)) => None,
+            None => self.refused_at(account),
+        }
+    }
+
+    fn desktop_serves(&self) -> bool {
+        self.is_relay_active()
+            && self.effective_active().is_some_and(|a| {
+                self.missing(a).is_some()
+                    && !self.cooling(&a.id)
+                    && self.desktop_account_uuid.as_deref() == Some(a.account_uuid.as_str())
+            })
+    }
+
+    /// What a request that must stop comes back with: a code for the log, and the words shown in
+    /// Claude: what is wrong with the selected account, why no other takes over, what to do.
+    fn stopped(&self, fable: bool) -> Option<(&'static str, String)> {
+        let head = self.effective_active()?;
+        let name = &head.label;
+        const ELSE: &str = "请稍后重试，或在 AuthBaton 换到别的账号。";
+        let (code, what, then) = match self.missing(head) {
+            Some((_, Missing::SignIn)) => (
+                "sign_in",
+                format!("{name} 需要重新登录。"),
+                format!("请在 AuthBaton 重新登录 {name}，或换到别的账号。"),
+            ),
+            Some((_, Missing::Soon(why))) => (
+                "missing",
+                format!("暂时拿不到 {name} 的登录：{why}。"),
+                ELSE.into(),
+            ),
+            None if self.refused_at(head).is_some() => (
+                "refused",
+                format!("{name} 的登录被拒，还没等到新的登录。"),
+                format!("请稍后重试；如果一直这样，在 AuthBaton 重新登录 {name}，或换到别的账号。"),
+            ),
+            None if self.cooling(&head.id) => {
+                ("limited", format!("{name} 刚被限额。"), ELSE.into())
+            }
+            None => ("unavailable", format!("{name} 现在不能用。"), ELSE.into()),
+        };
+        let others = if self.manual_primary().is_some_and(|a| a.id == head.id) {
+            "它是手动换上的，只有额度用完才会自动换号。"
+        } else if !self.note.is_empty() {
+            &self.note
+        } else if fable
+            && self
+                .fallbacks
+                .iter()
+                .all(|a| self.fable_low.contains(&a.id))
+        {
+            "队列里其他账号的 Fable 额度都已见底，可以换个模型再发。"
+        } else {
+            "队列里的其他账号现在也不能用。"
+        };
+        Some((code, format!("{what}{others}{then}")))
+    }
+
     /// Who a request is leased, in relay order; a refused token is never leased again. While the
-    /// account first in line holds one, a request that has not moved past it (`named`: it met the
-    /// refusal itself) waits for the token that replaces it. After that it gets the next account,
-    /// as a 429 gives it. With none left a managed request must stop.
+    /// account first in line holds one, or has none, a request that has not moved past it
+    /// (`named`: it met the refusal itself) waits for the token that comes next. After that it
+    /// gets the next account, as a 429 gives it. With none left a managed request must stop.
     fn lease(
         &self,
         exclude: &[String],
@@ -335,6 +437,9 @@ impl SharedState {
         now: Instant,
         fable: bool,
     ) -> Lease<'_> {
+        if exclude.is_empty() && named.is_none() && self.desktop_serves() {
+            return Lease::Desktop;
+        }
         // A retry from before a manual switch must not borrow the new, private login.
         if self.fallbacks.is_empty()
             && (!exclude.is_empty() || named.is_some())
@@ -362,10 +467,15 @@ impl SharedState {
         let usable: Vec<&RelayAccount> = ordered
             .iter()
             .copied()
-            .filter(|a| self.refused_at(a).is_none())
+            .filter(|a| self.lendable(a))
             .collect();
-        if let Some(at) = self.refused_at(head)
-            && (exclude.is_empty() || named == Some(head.id.as_str()))
+        // The one waited for is the selected one, or the stand-in for it the request was refused on.
+        let awaited = named
+            .filter(|_| !self.lendable(head))
+            .and_then(|id| ordered.iter().copied().find(|a| a.id == id))
+            .unwrap_or(head);
+        if let Some(at) = self.waited_since(awaited)
+            && (exclude.is_empty() || named == Some(awaited.id.as_str()))
         {
             let patience = if usable.is_empty() {
                 WAIT_ALONE
@@ -384,7 +494,7 @@ impl SharedState {
                     && self.fallbacks.iter().any(|a| {
                         a.org_uuid == account.org_uuid
                             && !self.cooling(&a.id)
-                            && self.refused_at(a).is_none()
+                            && self.lendable(a)
                             && (!fable || !self.fable_low.contains(&a.id))
                     });
                 Lease::Give(account, usable.len() > 1 || manual_backup)
@@ -444,6 +554,8 @@ struct BrokerContext {
     active_conns: AtomicUsize,
     /// Leases waiting for the token that replaces a refused one.
     waiting: AtomicUsize,
+    /// A lease was answered without the selected account, which has no token.
+    missed: AtomicBool,
     /// Reports of a refused terminal request, counted as they come in; each waits for an answer.
     refused_asked: AtomicU64,
     /// The last of them answered: the native store was brought up to date after it came in.
@@ -567,6 +679,7 @@ impl Runtime {
             relayed_count: AtomicU64::new(0),
             active_conns: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
+            missed: AtomicBool::new(false),
             refused_asked: AtomicU64::new(0),
             refused_settled: AtomicU64::new(0),
             refused_waiting: AtomicUsize::new(0),
@@ -596,10 +709,13 @@ impl Runtime {
     /// seamless switching is off or lends nothing, when the Desktop's own request goes out.
     pub fn leased_id(&self) -> Option<String> {
         let state = self.ctx.as_ref()?.state.read().ok()?;
+        if state.desktop_serves() {
+            return None;
+        }
         state
             .ordered(&[])
             .into_iter()
-            .find(|account| state.refused_at(account).is_none())
+            .find(|account| state.lendable(account))
             .map(|account| account.id.clone())
     }
 
@@ -629,15 +745,26 @@ impl Runtime {
             .is_some_and(|ctx| ctx.waiting.load(Ordering::Relaxed) > 0)
     }
 
+    /// Whether a lease went without the selected account's token since this was last asked.
+    pub fn take_missed(&self) -> bool {
+        self.ctx
+            .as_ref()
+            .is_some_and(|ctx| ctx.missed.swap(false, Ordering::Relaxed))
+    }
+
     /// A runtime with its shared state and no socket, for tests of what `Accounts` does with it.
     #[cfg(test)]
     pub fn detached() -> Self {
         let ctx = BrokerContext {
-            state: RwLock::new(SharedState::default()),
+            state: RwLock::new(SharedState {
+                install_state: InstallState::Installed,
+                ..SharedState::default()
+            }),
             events: Mutex::new(VecDeque::new()),
             relayed_count: AtomicU64::new(0),
             active_conns: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
+            missed: AtomicBool::new(false),
             refused_asked: AtomicU64::new(0),
             refused_settled: AtomicU64::new(0),
             refused_waiting: AtomicUsize::new(0),
@@ -645,6 +772,7 @@ impl Runtime {
             log_lock: Mutex::new(()),
         };
         let mut runtime = Self::off();
+        runtime.enabled = true;
         runtime.ctx = Some(Arc::new(ctx));
         runtime
     }
@@ -773,7 +901,20 @@ impl Runtime {
             state.cooldowns.remove(&a.id);
         }
         state.manual = input.manual;
-        state.unavailable = input.enabled && input.unavailable;
+        // How long it has been missing goes on from one look to the next, whatever the reason.
+        let since = state.missing.take().map(|(id, since, _)| (id, since));
+        state.missing = input
+            .active
+            .as_ref()
+            .filter(|_| input.enabled)
+            .zip(input.missing)
+            .map(|(a, why)| {
+                let since = since
+                    .filter(|(id, _)| *id == a.id)
+                    .map_or(now, |(_, at)| at);
+                (a.id.clone(), since, why)
+            });
+        state.note = input.note;
         state.fable_low = input.fable_low;
         state.desktop_account_uuid = input.desktop_account_uuid;
         state.desktop_org_uuid = input.desktop_org_uuid;
@@ -786,14 +927,19 @@ impl Runtime {
             }
             state.active = input.active;
             state.fallbacks = input.fallbacks;
-            let held: Vec<(String, String)> = state
+            // None for one without a token now: the refused one may be what it comes back with.
+            let held: Vec<(String, Option<String>)> = state
                 .active
                 .iter()
                 .chain(&state.fallbacks)
-                .map(|a| (a.id.clone(), a.generation()))
+                .map(|a| {
+                    let generation = (!a.access_token.is_empty()).then(|| a.generation());
+                    (a.id.clone(), generation)
+                })
                 .collect();
             state.refused.retain(|id, (generation, _)| {
-                held.iter().any(|(i, g)| i == id && g == generation)
+                held.iter()
+                    .any(|(i, g)| i == id && g.as_ref().is_none_or(|g| g == generation))
             });
         } else {
             state.active = None;
@@ -1446,12 +1592,17 @@ fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<
                 .model
                 .as_deref()
                 .is_some_and(|m| m.to_ascii_lowercase().contains("fable"));
+            // The requests that end here: one that moves on from a 429 has that answer to give.
+            let last = req.exclude.is_empty() || named.is_some();
             let started = Instant::now();
             let mut waiting = None;
+            let mut reason = None;
+            let mut without;
             let reply = loop {
                 {
                     let mut state = ctx.state.write().unwrap();
                     let now = Instant::now();
+                    without = matches!(state.missing, Some((_, _, Missing::Soon(_))));
                     match state.lease(&req.exclude, named, now, fable) {
                         Lease::Give(account, has_fallback) => {
                             let id = account.id.clone();
@@ -1469,22 +1620,42 @@ fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<
                             }
                             break reply;
                         }
-                        Lease::None => {
-                            break json!({"active":false,"blocked":state.unavailable || state.is_relay_active()});
-                        }
-                        Lease::Wait => {
+                        Lease::Desktop => break json!({"active":false,"blocked":false}),
+                        Lease::Wait
                             if req
                                 .remaining_ms
-                                .is_some_and(|ms| started.elapsed() >= Duration::from_millis(ms))
+                                .is_none_or(|ms| started.elapsed() < Duration::from_millis(ms)) => {
+                        }
+                        Lease::None | Lease::Wait => {
+                            let blocked = state.is_relay_active();
+                            let mut reply = json!({"active":false,"blocked":blocked});
+                            if blocked
+                                && last
+                                && let Some((code, words)) = state.stopped(fable)
                             {
-                                break json!({"active":false,"blocked":true});
+                                reason = Some(code);
+                                reply["message"] = json!(words);
                             }
+                            break reply;
                         }
                     }
                 }
                 waiting.get_or_insert_with(|| Waiting::new(&ctx.waiting));
                 std::thread::sleep(Duration::from_millis(25));
             };
+            if without {
+                ctx.missed.store(true, Ordering::Relaxed);
+            }
+            if let Some(reason) = reason {
+                ctx.write_diag_log(&json!({
+                    "at": unix_secs(),
+                    "path": "/v1/lease",
+                    "blocked": true,
+                    "reason": reason,
+                    "model": req.model.filter(|m| m.len() <= 128),
+                    "waited_ms": started.elapsed().as_millis() as u64,
+                }));
+            }
             ("200 OK", reply)
         }
         Ok((Route::Outcome, body)) => match serde_json::from_slice::<OutcomeRequest>(&body) {
@@ -1592,12 +1763,16 @@ fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) -> bool {
             && handoff
             && state.is_relay_active()
             && !state.cooling(&outcome.id)
-            && state.effective_active().is_some_and(|a| a.id != outcome.id)
+            // Only a selected account that ran out or was refused is left for good. Standing in for
+            // one without a token moves nothing, nor does an answer that comes after it is back.
+            && state.effective_active().is_some_and(|a| {
+                a.id != outcome.id && (state.cooling(&a.id) || state.refused_at(a).is_some())
+            })
             && (!state.manual || state.manual_exhausted())
             && state
                 .fallbacks
                 .iter()
-                .any(|a| a.id == outcome.id && state.refused_at(a).is_none())
+                .any(|a| a.id == outcome.id && state.lendable(a))
         {
             state.override_active =
                 Some((outcome.id.clone(), Instant::now() + OVERRIDE_ACTIVE_TTL));
@@ -1935,6 +2110,7 @@ mod tests {
             relayed_count: AtomicU64::new(0),
             active_conns: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
+            missed: AtomicBool::new(false),
             refused_asked: AtomicU64::new(0),
             refused_settled: AtomicU64::new(0),
             refused_waiting: AtomicUsize::new(0),
@@ -2391,6 +2567,7 @@ mod tests {
             relayed_count: AtomicU64::new(0),
             active_conns: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
+            missed: AtomicBool::new(false),
             refused_asked: AtomicU64::new(0),
             refused_settled: AtomicU64::new(0),
             refused_waiting: AtomicUsize::new(0),
@@ -2709,7 +2886,344 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    // 12-22: the selected account had no token to lend for a moment, or had to be signed in again.
+    // Requests stopped at once with "no account can take over", whatever the queue held, or went
+    // out on the Desktop's own login, whose quota had just run out.
+    fn without_token(why: Missing, fallbacks: Vec<RelayAccount>) -> RelaySyncInput {
+        RelaySyncInput {
+            enabled: true,
+            desktop_org_uuid: Some("org-same".into()),
+            desktop_account_uuid: Some("uuid-desk".into()),
+            active: Some(relay_account("acct-a", "")),
+            missing: Some(why),
+            fallbacks,
+            ..RelaySyncInput::default()
+        }
+    }
+    fn age_missing(ctx: &BrokerContext, ago: Duration) {
+        ctx.state.write().unwrap().missing.as_mut().unwrap().1 = Instant::now() - ago;
+    }
+
+    #[test]
+    fn a_login_missing_for_a_moment_is_waited_for() {
+        let dir = temp_dir("missing-back");
+        let ctx = relay_ctx(&dir, vec![]);
+        let mut runtime = runtime_over(ctx.clone());
+        runtime.sync(without_token(Missing::Soon("合成原因"), vec![]));
+        let back = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            runtime.sync(RelaySyncInput {
+                active: Some(relay_account("acct-a", "synthetic-secret-a2")),
+                missing: None,
+                ..without_token(Missing::SignIn, vec![])
+            });
+            runtime
+        });
+        let started = Instant::now();
+        let lease = exchange(&ctx, "/v1/lease", &json!({"exclude": []}));
+        let _runtime = back.join().unwrap();
+        assert_eq!(lease["access_token"], "synthetic-secret-a2");
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        assert_eq!(ctx.waiting.load(Ordering::Relaxed), 0);
+        assert!(ctx.state.read().unwrap().missing.is_none());
+        assert!(!dir.join("relay.log").exists(), "nothing was stopped");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_login_that_stays_missing_leaves_the_request_to_the_queue_and_then_stops_it() {
+        let dir = temp_dir("missing-queue");
+        let ctx = relay_ctx(&dir, vec![]);
+        let mut runtime = runtime_over(ctx.clone());
+        let b = || vec![relay_account("acct-b", "synthetic-secret-b")];
+        let first = || {
+            exchange(
+                &ctx,
+                "/v1/lease",
+                &json!({"exclude": [], "model": "claude-x"}),
+            )
+        };
+        runtime.sync(without_token(Missing::Soon("合成原因"), b()));
+        assert!(matches!(
+            ctx.state
+                .read()
+                .unwrap()
+                .lease(&[], None, Instant::now(), false),
+            Lease::Wait
+        ));
+        age_missing(&ctx, WAIT_WITH_BACKUP);
+        // The wait is counted from when it went missing, over every later look at it.
+        runtime.sync(without_token(Missing::Soon("另一个原因"), b()));
+        let started = Instant::now();
+        assert_eq!(first()["access_token"], "synthetic-secret-b");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(runtime.leased_id().as_deref(), Some("acct-b"));
+        // Standing in does not move the default login: the selected account may be back any moment.
+        let _ = exchange(&ctx, "/v1/outcome", &json!({"id": "acct-b", "status": 200}));
+        assert!(
+            ctx.events
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|e| !matches!(e, RelayEvent::Switched { .. }))
+        );
+
+        // With nobody else it is the long wait, then a stop that says why.
+        let alone = || RelaySyncInput {
+            note: "接力队列里没有同 Team 的其他账号。".into(),
+            ..without_token(Missing::Soon("合成原因"), vec![])
+        };
+        runtime.sync(alone());
+        age_missing(&ctx, WAIT_WITH_BACKUP + Duration::from_secs(1));
+        assert!(matches!(
+            ctx.state
+                .read()
+                .unwrap()
+                .lease(&[], None, Instant::now(), false),
+            Lease::Wait
+        ));
+        age_missing(&ctx, WAIT_ALONE);
+        let stopped = first();
+        assert_eq!(stopped["blocked"], true);
+        assert_eq!(
+            stopped["message"],
+            "暂时拿不到 号 acct-a 的登录：合成原因。接力队列里没有同 Team 的其他账号。请稍后重试，或在 AuthBaton 换到别的账号。"
+        );
+        // The log names the reason and nobody.
+        let log = fs::read_to_string(dir.join("relay.log")).unwrap();
+        let line: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(line["path"], "/v1/lease");
+        assert_eq!(line["blocked"], true);
+        assert_eq!(line["reason"], "missing");
+        assert_eq!(line["model"], "claude-x");
+        assert!(line["waited_ms"].is_u64());
+        for secret in [
+            "acct-a",
+            "号",
+            "uuid-",
+            "org-same",
+            "synthetic-secret",
+            "合成原因",
+        ] {
+            assert!(!log.contains(secret), "{secret}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refused_token_is_still_refused_when_its_login_is_read_again() {
+        let dir = temp_dir("missing-refused");
+        let ctx = relay_ctx(&dir, vec![]);
+        let mut runtime = runtime_over(ctx.clone());
+        let held = |token: &str| RelaySyncInput {
+            active: Some(relay_account("acct-a", token)),
+            missing: None,
+            ..without_token(Missing::SignIn, vec![])
+        };
+        let lease = |body: Value| exchange(&ctx, "/v1/lease", &body);
+        let now = || json!({"exclude": [], "remaining_ms": 0});
+        let refuse = |generation: &Value| {
+            let body = json!({"id": "acct-a", "status": 401, "gen": generation});
+            let _ = exchange(&ctx, "/v1/outcome", &body);
+        };
+        // Refused, then unreadable for a moment, then read as it was.
+        runtime.sync(held("synthetic-secret-a"));
+        refuse(&lease(now())["gen"]);
+        age(&ctx, "acct-a", WAIT_ALONE - Duration::from_secs(1));
+        runtime.sync(without_token(Missing::Soon("合成原因"), vec![]));
+        // The wait began with the refusal.
+        let since = {
+            let state = ctx.state.read().unwrap();
+            state.waited_since(state.active.as_ref().unwrap()).unwrap()
+        };
+        assert!(since.elapsed() >= WAIT_ALONE - Duration::from_secs(1));
+        runtime.sync(held("synthetic-secret-a"));
+        assert_eq!(lease(now())["blocked"], true);
+        runtime.sync(held("synthetic-secret-a2"));
+        let renewed = lease(now());
+        assert_eq!(renewed["access_token"], "synthetic-secret-a2");
+        // The refusal comes in while the login cannot be read.
+        runtime.sync(without_token(Missing::Soon("合成原因"), vec![]));
+        refuse(&renewed["gen"]);
+        runtime.sync(held("synthetic-secret-a2"));
+        assert_eq!(lease(now())["blocked"], true);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stand_in_is_waited_for_too_and_hands_over_without_moving_the_default_login() {
+        let dir = temp_dir("missing-stand-in");
+        let ctx = relay_ctx(&dir, vec![]);
+        let mut runtime = runtime_over(ctx.clone());
+        let b = || relay_account("acct-b", "synthetic-secret-b");
+        let c = || relay_account("acct-c", "synthetic-secret-c");
+        // The stand-in's token is refused, and nobody else is there: its next one is waited for.
+        runtime.sync(without_token(Missing::SignIn, vec![b()]));
+        let first = exchange(&ctx, "/v1/lease", &json!({"exclude": []}));
+        assert_eq!(first["id"], "acct-b");
+        let refused = json!({"id": "acct-b", "gen": first["gen"]});
+        let _ = exchange(
+            &ctx,
+            "/v1/outcome",
+            &json!({"id": "acct-b", "status": 401, "gen": first["gen"]}),
+        );
+        assert!(matches!(
+            ctx.state
+                .read()
+                .unwrap()
+                .lease(&[], Some("acct-b"), Instant::now(), false),
+            Lease::Wait
+        ));
+        let b2 = relay_account("acct-b", "synthetic-secret-b2");
+        runtime.sync(without_token(Missing::SignIn, vec![b2, c()]));
+        let again = exchange(
+            &ctx,
+            "/v1/lease",
+            &json!({"exclude": [], "refused": refused}),
+        );
+        assert_eq!(again["access_token"], "synthetic-secret-b2");
+        // It runs out, and the next in the queue answers: still only standing in.
+        let _ = exchange(&ctx, "/v1/outcome", &json!({"id": "acct-b", "status": 429}));
+        let next = exchange(&ctx, "/v1/lease", &json!({"exclude": ["acct-b"]}));
+        assert_eq!(next["id"], "acct-c");
+        let _ = exchange(
+            &ctx,
+            "/v1/outcome",
+            &json!({"id": "acct-c", "status": 200, "switched": true}),
+        );
+        assert!(ctx.state.read().unwrap().override_active.is_none());
+        // Nor when the selected account is back by the time the answer comes.
+        runtime.sync(RelaySyncInput {
+            active: Some(relay_account("acct-a", "synthetic-secret-a2")),
+            missing: None,
+            ..without_token(Missing::SignIn, vec![b(), c()])
+        });
+        let _ = exchange(
+            &ctx,
+            "/v1/outcome",
+            &json!({"id": "acct-c", "status": 200, "switched": true}),
+        );
+        assert!(ctx.state.read().unwrap().override_active.is_none());
+        assert!(
+            ctx.events
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|e| !matches!(e, RelayEvent::Switched { .. }))
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_account_to_sign_in_again_is_not_waited_for() {
+        let dir = temp_dir("missing-signin");
+        let ctx = relay_ctx(&dir, vec![]);
+        let mut runtime = runtime_over(ctx.clone());
+        let first = || exchange(&ctx, "/v1/lease", &json!({"exclude": []}));
+        let started = Instant::now();
+        let b = vec![relay_account("acct-b", "synthetic-secret-b")];
+        runtime.sync(without_token(Missing::SignIn, b));
+        assert_eq!(first()["id"], "acct-b");
+        runtime.sync(RelaySyncInput {
+            note: "队列里 号 b 的额度已见底。".into(),
+            ..without_token(Missing::SignIn, vec![])
+        });
+        let words = "号 acct-a 需要重新登录。队列里 号 b 的额度已见底。请在 AuthBaton 重新登录 号 acct-a，或换到别的账号。";
+        assert_eq!(first()["message"], words);
+        // So is the request that met the refusal which showed it.
+        let named = json!({"exclude": [], "refused": {"id": "acct-a", "gen": "gone"}});
+        assert_eq!(exchange(&ctx, "/v1/lease", &named)["message"], words);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_desktops_own_login_of_the_same_account_serves_a_missing_one() {
+        let dir = temp_dir("missing-desktop");
+        let ctx = relay_ctx(&dir, vec![]);
+        let mut runtime = runtime_over(ctx.clone());
+        for why in [Missing::Soon("合成原因"), Missing::SignIn] {
+            let b = vec![relay_account("acct-b", "synthetic-secret-b")];
+            runtime.sync(RelaySyncInput {
+                desktop_account_uuid: Some("uuid-acct-a".into()),
+                ..without_token(why, b)
+            });
+            let own = exchange(&ctx, "/v1/lease", &json!({"exclude": []}));
+            assert_eq!(
+                (&own["active"], &own["blocked"]),
+                (&json!(false), &json!(false))
+            );
+            assert_eq!(runtime.leased_id(), None);
+        }
+        // A cross-Team selection is still the Desktop's own business.
+        runtime.sync(RelaySyncInput {
+            desktop_org_uuid: Some("org-other".into()),
+            ..without_token(Missing::SignIn, vec![])
+        });
+        assert_eq!(
+            exchange(&ctx, "/v1/lease", &json!({"exclude": []}))["blocked"],
+            false
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stopped_request_says_what_stands_in_its_way() {
+        let dir = temp_dir("stopped-words");
+        let ctx = relay_ctx(&dir, vec![relay_account("acct-b", "synthetic-secret-b")]);
+        let generation = refuse_first_lease(&ctx);
+        age(&ctx, "acct-a", WAIT_ALONE);
+        let named = json!({"exclude": [], "refused": {"id": "acct-a", "gen": generation}});
+        // Selected by hand: the queue is there, and not for a refused login.
+        ctx.state.write().unwrap().manual = true;
+        let words = exchange(&ctx, "/v1/lease", &named)["message"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(words.starts_with("号 acct-a 的登录被拒"), "{words}");
+        assert!(words.contains("它是手动换上的"), "{words}");
+        // Out of quota, and Fable at its line everywhere else.
+        {
+            let mut state = ctx.state.write().unwrap();
+            state.manual = false;
+            state.refused.clear();
+            state.fable_low.push("acct-b".into());
+        }
+        let _ = exchange(&ctx, "/v1/outcome", &json!({"id": "acct-a", "status": 429}));
+        let fable = exchange(
+            &ctx,
+            "/v1/lease",
+            &json!({"exclude": [], "model": "claude-fable-5-2"}),
+        );
+        let words = fable["message"].as_str().unwrap();
+        assert!(
+            words.contains("刚被限额") && words.contains("Fable 额度都已见底"),
+            "{words}"
+        );
+        // A request on its way from a 429 has that answer to give: nothing is logged as stopped.
+        let lines = || {
+            fs::read_to_string(dir.join("relay.log"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let before = lines();
+        let on = exchange(&ctx, "/v1/lease", &json!({"exclude": ["acct-a", "acct-b"]}));
+        assert_eq!(on["blocked"], true);
+        assert!(on.get("message").is_none());
+        assert_eq!(lines(), before);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     impl Runtime {
+        /// A request of the Mod over the socket's own handler.
+        pub(crate) fn exchange(&self, path: &str, body: &Value) -> Value {
+            exchange(self.ctx.as_ref().unwrap(), path, body)
+        }
+        /// As if the selected account had gone without a token `ago` earlier.
+        pub(crate) fn age_missing(&self, ago: Duration) {
+            age_missing(self.ctx.as_ref().unwrap(), ago);
+        }
         /// The Mod's report of a refused terminal request, over the socket's own handler: the
         /// reply it gets, once it gets one.
         pub(crate) fn ask_refused(&self) -> std::thread::JoinHandle<Value> {

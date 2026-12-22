@@ -1,4 +1,5 @@
 use crate::claude_desktop::DesktopIdentity;
+use crate::claude_desktop_relay::Missing;
 use crate::credentials::{Bundle, Metadata, NativeStore, SIGNED_OUT, external_client_running};
 use crate::login::LoginManager;
 use crate::maintenance::{Outcome, Quota, Work};
@@ -2159,6 +2160,15 @@ impl Accounts {
         {
             reread = true;
         }
+        // A request that went without the selected account's login has it looked at again, so the
+        // next one finds a login that is back. Nobody asking, nothing is read.
+        if self
+            .relay_wait_sync
+            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(3))
+            && self.claude_desktop_relay.take_missed()
+        {
+            reread = true;
+        }
         if reread {
             self.relay_wait_sync = Some(std::time::Instant::now());
         }
@@ -2200,10 +2210,14 @@ impl Accounts {
         let Some(_writing) = self.claude_desktop_relay.begin_follow(id) else {
             return;
         };
-        if !self.code_primary().is_some_and(|a| {
-            self.relay_fallback_order(a)
-                .iter()
-                .any(|candidate| candidate == id)
+        let desktop = self.claude_desktop.desktop_identity();
+        let current = self.code_selected(desktop.as_ref());
+        if !current.is_some_and(|(a, missing)| {
+            missing.is_none()
+                && self
+                    .relay_fallback_order(a)
+                    .iter()
+                    .any(|candidate| candidate == id)
         }) {
             return;
         }
@@ -2255,6 +2269,31 @@ impl Accounts {
         })
     }
 
+    /// The account the Code tab goes by, and why it has no login to lend although it is still the
+    /// one selected. It is not passed over in silence: the Desktop's own login may be another
+    /// account (12-22: the one whose quota had just run out).
+    fn code_selected(
+        &self,
+        desktop: Option<&DesktopIdentity>,
+    ) -> Option<(&Account, Option<Missing>)> {
+        if let Some(a) = self.code_primary_for(desktop) {
+            return Some((a, None));
+        }
+        let a = self.signed_in("claude")?;
+        if self.is_external(&a.id) {
+            if !self.external_joined(&a.id) {
+                return None;
+            }
+            return Some((a, self.external_lendable(&a.id).err().map(Missing::Soon)));
+        }
+        let missing = match a.state.as_str() {
+            "reauth" => Missing::SignIn,
+            "unsaved" | "uncertain" => Missing::Soon("续期结果还在核对"),
+            _ => Missing::Soon("重新登录还没完成"),
+        };
+        Some((a, Some(missing)))
+    }
+
     fn sync_claude_desktop_relay(&mut self, force: bool) {
         if self.claude_desktop_relay.is_active_runtime() {
             self.sync_relay_for_desktop(force, self.claude_desktop.desktop_identity().as_ref());
@@ -2300,8 +2339,23 @@ impl Accounts {
             }
             return;
         }
+        self.sync_code_relay(force, desktop_id, desktop_acct, desktop_org, desktop_label);
+    }
 
-        let active_candidate = self.code_primary_for(desktop_id).cloned();
+    /// What the relay lends while seamless switching is on.
+    fn sync_code_relay(
+        &mut self,
+        force: bool,
+        desktop_id: Option<&DesktopIdentity>,
+        desktop_acct: Option<String>,
+        desktop_org: Option<String>,
+        desktop_label: Option<String>,
+    ) {
+        let (active_candidate, missing) = self
+            .code_selected(desktop_id)
+            .map(|(a, missing)| (a.clone(), missing))
+            .unzip();
+        let missing = missing.flatten();
         let manual = active_candidate
             .as_ref()
             .is_some_and(|a| self.manual_code(a));
@@ -2342,7 +2396,7 @@ impl Accounts {
             .unwrap_or_default();
         // Claude's relay decides whether there are fallbacks: turning it off drops them at once.
         let fp = format!(
-            "on:{}:{}:{}:{}:{}:{manual}:{candidates:?}:{fable_low:?}",
+            "on:{}:{}:{}:{}:{}:{manual}:{missing:?}:{candidates:?}:{fable_low:?}",
             desktop_acct.as_deref().unwrap_or(""),
             desktop_org.as_deref().unwrap_or(""),
             active_summary,
@@ -2357,55 +2411,66 @@ impl Accounts {
         self.relay_last_sync = time;
 
         let now_ms = time.saturating_mul(1000);
-        let extract = |account: &Account| -> Option<crate::claude_desktop_relay::RelayAccount> {
-            let owner = account.metadata.as_ref()?.owner.as_str();
-            let (account_uuid, org_uuid) = parse_claude_owner(owner)?;
-            let bundle = self.bundle(account).ok()?;
-            let token = bundle.credential["accessToken"].as_str()?;
+        let token = |account: &Account| -> Result<String> {
+            let bundle = self.bundle(account)?;
+            let token = bundle.credential["accessToken"].as_str().unwrap_or("");
             if token.is_empty() {
-                return None;
+                return Err(SIGNED_OUT);
             }
             if let Some(exp_ms) = bundle.credential["expiresAt"].as_u64()
                 && exp_ms <= now_ms.saturating_add(30_000)
             {
-                return None;
+                return Err("登录已到期，还没续上");
             }
+            Ok(token.to_string())
+        };
+        let lent = |account: &Account, access_token: String| {
+            let owner = account.metadata.as_ref()?.owner.as_str();
+            let (account_uuid, org_uuid) = parse_claude_owner(owner)?;
             Some(crate::claude_desktop_relay::RelayAccount {
                 id: account.id.clone(),
                 label: account.label.clone(),
                 account_uuid: account_uuid.to_string(),
                 org_uuid: org_uuid.to_string(),
-                access_token: token.to_string(),
+                access_token,
             })
         };
 
-        let active = active_candidate.as_ref().and_then(&extract);
-        let unavailable = active.is_none()
-            && active_candidate
-                .as_ref()
-                .and_then(|a| parse_claude_owner(&a.metadata.as_ref()?.owner))
-                .is_some_and(|(uuid, org)| {
-                    desktop_org
-                        .as_deref()
-                        .map_or_else(|| desktop_acct.as_deref() == Some(uuid), |team| team == org)
-                });
+        let mut missing = missing;
+        let active = active_candidate.as_ref().and_then(|a| {
+            let access = match missing {
+                Some(_) => String::new(),
+                None => token(a).unwrap_or_else(|why| {
+                    missing = Some(Missing::Soon(why));
+                    String::new()
+                }),
+            };
+            lent(a, access)
+        });
 
         let mut fallbacks = Vec::new();
         if active.is_some() {
             for id in candidates {
                 if let Some(acct) = self.db.accounts.iter().find(|a| a.id == id)
-                    && let Some(candidate) = extract(acct)
+                    && let Ok(access) = token(acct)
+                    && let Some(candidate) = lent(acct, access)
                 {
                     fallbacks.push(candidate);
                 }
             }
         }
+        let note = active_candidate
+            .as_ref()
+            .filter(|_| fallbacks.is_empty())
+            .map(|a| self.no_fallback_note(a))
+            .unwrap_or_default();
 
         self.claude_desktop_relay
             .sync(crate::claude_desktop_relay::RelaySyncInput {
                 enabled: true,
                 manual,
-                unavailable,
+                missing,
+                note,
                 fable_low,
                 desktop_account_uuid: desktop_acct,
                 desktop_org_uuid: desktop_org,

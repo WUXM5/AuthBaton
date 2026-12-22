@@ -165,6 +165,22 @@ test('no Desktop sign-in after a leased 401, including when the original lease h
   assert.deepEqual(off.api.map(r => r.authorization), ['Bearer desk'])
 })
 
+test('a request that is stopped says why in the words AuthBaton gives, or in its own', async () => {
+  const message = 'b 需要重新登录。'
+  const first = desk([{ active: false, blocked: true, message }], [])
+  assert.equal((await first.send()).deny, message)
+  const after401 = desk([lease('b', B, 'tok-b'), { active: false, blocked: true, message }], [401])
+  assert.equal((await after401.send()).deny, message)
+  assert.equal(after401.api.length, 1)
+  const afterWait = desk([{ waiting: true }, { active: false, blocked: true, message }], [])
+  assert.equal((await afterWait.send()).deny, message)
+  const older = desk([{ active: false, blocked: true }], [])
+  assert.match((await older.send()).deny!, /请求没有完成/)
+  // The same token again is no way on, and carries no reason.
+  const same = desk([lease('b', B, 'tok-b'), lease('b', B, 'tok-b')], [401])
+  assert.match((await same.send()).deny!, /请求没有完成/)
+})
+
 test('exhausted retries never submit a fourth request with Desktop credentials', async () => {
   const d = desk([lease('a', A, 'a1', { has_fallback: true }), lease('b', B, 'b1'), lease('b', B, 'b2')], [429, 401, 401])
   assert.ok((await d.send()).deny)
