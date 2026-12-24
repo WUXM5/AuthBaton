@@ -21,6 +21,12 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.53.4", month: 12, day: 24, items: [
+            .init(title: "额度查询失败后更快恢复",
+                  detail: "重启电脑或代理线路不稳时，额度查询可能会失败。现在约 30 秒后就自动重试，不用再等 5 分钟。"),
+            .init(title: "写明失败原因和重试时间",
+                  detail: "查不到额度时，账号上会写「网络连接失败」和多久后重试。之前查到的额度会先留着。"),
+        ]),
         ReleaseNote(version: "0.53.3", month: 12, day: 24, items: [
             .init(title: "额度用完前就换号",
                   detail: "在 Claude 桌面里用 Claude Code 时，每次回复都会更新额度，到了见底线就换号。额度查询被限流时也一样。"),
