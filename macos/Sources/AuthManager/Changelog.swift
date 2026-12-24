@@ -21,6 +21,14 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.53.3", month: 12, day: 24, items: [
+            .init(title: "额度用完前就换号",
+                  detail: "在 Claude 桌面里用 Claude Code 时，每次回复都会更新额度，到了见底线就换号。额度查询被限流时也一样。"),
+            .init(title: "刷新按钮会重新查询额度",
+                  detail: "点右上角的刷新，会重新查询这一页账号的额度。查询被限流时，会写明几分钟后重试。"),
+            .init(title: "快见底时少查几次",
+                  detail: "额度快用完时不再频繁查询，减少被限流的情况。"),
+        ]),
         ReleaseNote(version: "0.53.2", month: 12, day: 22, items: [
             .init(title: "两个账号不再来回切换",
                   detail: "Claude Code 额度紧张时换走的账号会留作备用。等它的周额度快重置，或在用账号见底时才换回去。"),
