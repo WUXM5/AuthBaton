@@ -34,10 +34,11 @@ struct ClaudeAccountPage: View {
                         }
                     }
                     Spacer(minLength: 7)
-                    RefreshPill(checkedAt: entry.cli?.usage?.checkedAt, busy: service.isRefreshing) {
+                    RefreshPill(checkedAt: entry.cli?.usage?.checkedAt,
+                                busy: service.isRefreshing || entry.cli?.usage?.refreshing == true) {
                         Task {
                             await service.refresh()
-                            await service.refreshQuotaIfNeeded()
+                            if let cli = entry.cli, cli.limitedNote == nil { await service.checkQuota(id: cli.id) }
                         }
                     }
                 }

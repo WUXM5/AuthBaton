@@ -51,7 +51,7 @@ struct AccountsView: View {
                     RefreshPill(checkedAt: latestCheck(directory), busy: service.isRefreshing) {
                         Task {
                             await service.refresh()
-                            await service.refreshQuotaIfNeeded()
+                            await service.refreshQuota()
                         }
                     }
                     Button { sheet = .login(provider: "codex", accountID: nil) } label: {

@@ -108,13 +108,19 @@ impl Accounts {
     // second login can be traced afterwards. Only the time, the operation, the account id and a
     // fixed reason: never credentials, responses or task names.
     pub(super) fn desktop_log(&self, op: &str, account: Option<&str>, reason: &str) {
+        self.append_log(
+            "desktop-log",
+            &json!({"at":now(),"op":op,"account":account,"reason":reason}),
+        );
+    }
+    /// Adds a line to `<name>.jsonl`, one earlier file kept.
+    pub(super) fn append_log(&self, name: &str, line: &Value) {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-        let path = self.root.join("desktop-log.jsonl");
+        let path = self.root.join(format!("{name}.jsonl"));
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > 512 * 1024) {
-            let _ = std::fs::rename(&path, self.root.join("desktop-log.1.jsonl"));
+            let _ = std::fs::rename(&path, self.root.join(format!("{name}.1.jsonl")));
         }
-        let line = json!({"at":now(),"op":op,"account":account,"reason":reason}).to_string();
         let _ = std::fs::OpenOptions::new()
             .create(true)
             .append(true)

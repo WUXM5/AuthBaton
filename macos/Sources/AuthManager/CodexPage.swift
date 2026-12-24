@@ -99,7 +99,7 @@ struct CodexPage: View {
                             RefreshPill(checkedAt: accounts.compactMap { $0.usage?.checkedAt }.max(), busy: service.isRefreshing) {
                                 Task {
                                     await service.refresh()
-                                    await service.refreshQuotaIfNeeded()
+                                    await service.refreshQuota("codex")
                                 }
                             }
                             .fixedSize()

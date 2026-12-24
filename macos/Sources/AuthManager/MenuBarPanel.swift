@@ -95,7 +95,7 @@ struct MenuBarPanel: View {
                 Circle().fill(Palette.attentionDot).frame(width: 5, height: 5).padding(.leading, 3.5)
             }
             Spacer()
-            Button { Task { await service.refresh(); await service.refreshQuotaIfNeeded() } } label: {
+            Button { Task { await service.refresh(); await service.refreshQuota() } } label: {
                 Icon(.refresh, size: 14, color: Palette.ink2).frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .buttonStyle(.plain)

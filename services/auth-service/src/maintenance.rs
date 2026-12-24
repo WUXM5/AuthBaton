@@ -385,27 +385,6 @@ impl Work {
                 return result;
             }
         }
-        if !self.cancel.load(Ordering::Acquire)
-            && let Ok((200, usage)) = (self.transport)(
-                "https://api.anthropic.com/api/oauth/usage",
-                Some(token),
-                None,
-                true,
-            )
-        {
-            for (field, label) in [("five_hour", "5 小时额度"), ("seven_day", "7 天额度")] {
-                if let Some(used) = usage[field]["utilization"]
-                    .as_f64()
-                    .filter(|v| v.is_finite())
-                {
-                    result.quota.push(Quota {
-                        label: label.into(),
-                        used_percent: used.clamp(0.0, 100.0),
-                        resets_at: None,
-                    });
-                }
-            }
-        }
         result
     }
 }
@@ -499,6 +478,15 @@ pub fn http(
     body: Option<&Value>,
     usage: bool,
 ) -> Result<(u16, Value)> {
+    http_retry(url, token, body, usage).map(|(status, body, _)| (status, body))
+}
+/// The same, with the seconds of a Retry-After that came along.
+pub fn http_retry(
+    url: &str,
+    token: Option<&str>,
+    body: Option<&Value>,
+    usage: bool,
+) -> Result<(u16, Value, Option<u64>)> {
     let mut config = format!(
         "url = {}\nheader = \"Content-Type: application/json\"\nheader = \"Cache-Control: no-cache\"\n",
         config_quote(url)
@@ -541,7 +529,7 @@ pub fn http(
                 "AuthManager/0.3.3"
             },
             "--write-out",
-            "\n%{time_pretransfer} %{http_code}",
+            "\n%{time_pretransfer} %{http_code} %header{retry-after}",
             "--config",
             "-",
         ],
@@ -549,8 +537,18 @@ pub fn http(
         Duration::from_secs(23),
     )?;
     let text = String::from_utf8(bytes).map_err(|_| "在线检查响应无效")?;
+    reply(&text, exit, usage)
+}
+/// The answer curl wrote with `--write-out`: the body, then a line of when the request was sent, the
+/// status and the Retry-After.
+fn reply(text: &str, exit: Option<i32>, usage: bool) -> Result<(u16, Value, Option<u64>)> {
     let (body, trailer) = text.rsplit_once('\n').ok_or("在线检查响应无效")?;
-    let (pretransfer, status) = trailer.split_once(' ').ok_or("在线检查响应无效")?;
+    let mut trailer = trailer.splitn(3, ' ');
+    let (Some(pretransfer), Some(status), Some(retry_after)) =
+        (trailer.next(), trailer.next(), trailer.next())
+    else {
+        return Err("在线检查响应无效");
+    };
     if exit != Some(0) {
         // curl only starts the pre-transfer clock once connection, proxy tunnel and TLS are ready
         // to carry the request; zero proves nothing reached the server.
@@ -562,7 +560,13 @@ pub fn http(
     }
     Ok((
         status.parse().map_err(|_| "在线检查响应无效")?,
-        serde_json::from_str(body).map_err(|_| "在线检查响应无效")?,
+        match serde_json::from_str(body) {
+            Ok(body) => body,
+            // A limited usage query is told by its status, whatever page a proxy put in the body.
+            Err(_) if usage && status == "429" => Value::Null,
+            Err(_) => return Err("在线检查响应无效"),
+        },
+        retry_after.trim().parse().ok(),
     ))
 }
 struct CodexRpc {
@@ -671,6 +675,26 @@ impl Drop for CodexRpc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_limited_usage_query_is_told_by_its_status_whatever_the_body() {
+        let page = "<html>slow down</html>\n0.12 429 1800";
+        assert_eq!(
+            reply(page, Some(0), true),
+            Ok((429, Value::Null, Some(1800)))
+        );
+        // Elsewhere, a renewal above all, an answer that cannot be read stays one.
+        assert!(reply(page, Some(0), false).is_err());
+        assert!(reply("<html></html>\n0.12 200 ", Some(0), true).is_err());
+        let named = "{\"error\":1}\n0.12 429 Wed, 24 Dec 2026 12:00:00 GMT";
+        assert_eq!(
+            reply(named, Some(0), true),
+            Ok((429, json!({"error":1}), None))
+        );
+        assert_eq!(
+            reply("\n0.000 000 ", Some(7), true),
+            Err(crate::network::NOT_SENT)
+        );
+    }
     #[test]
     fn refresh_preserves_omitted_refresh_fields() {
         let bundle = Bundle {

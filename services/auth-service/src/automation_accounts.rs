@@ -205,12 +205,20 @@ impl Accounts {
             self.automation.observation = None;
         }
     }
+    /// The reading an account is judged by, in use or as a place to switch to. While an episode is
+    /// latched only a newly completed access-only GET can release it, so nothing else counts.
+    pub(super) fn rule_reading(&self, id: &str, time: u64) -> Option<automation::Observation> {
+        if self.db.automation.latches.contains_key(id) {
+            self.quota.queried_observation(id, time)
+        } else {
+            self.quota.automation_observation(id, time)
+        }
+    }
     pub(super) fn strategy_observation(
         &self,
         account: &Account,
     ) -> Option<automation::Observation> {
-        let http = self.quota.automation_observation(&account.id, now());
-        // While an episode is latched only a newly completed access-only GET can release it.
+        let http = self.rule_reading(&account.id, now());
         if self.db.automation.latches.contains_key(&account.id) {
             return http;
         }
@@ -365,6 +373,15 @@ impl Accounts {
         {
             return (Action::None, None);
         }
+        // A model response can put the account at its line while its cards are being read again:
+        // the answer comes first, or a card about to be named would be passed over.
+        if depleted
+            && rule.order == automation::Order::ResetFirst
+            && latch.is_none()
+            && self.quota.cards_awaited(&current.id, now())
+        {
+            return (Action::None, None);
+        }
         // A reset is spent once per episode; switching stays open as the fallback when a
         // newer observation after that reset is still depleted. The Fable line alone never
         // spends a card: it only moves the default login.
@@ -412,13 +429,20 @@ impl Accounts {
     }
 
     pub(super) fn above_line(&self, id: &str, line: f64, fable: bool, time: u64) -> Option<bool> {
-        let usage = self.quota.automation_observation(id, time)?;
+        let usage = self.rule_reading(id, time)?;
+        // Left at its line in this episode: only a query sent since tells that it is back.
+        let back = self
+            .db
+            .automation
+            .latches
+            .get(id)
+            .is_none_or(|latch| usage.checked_at >= latch.created_at);
         Some(
-            usage.remaining > line
+            back && usage.remaining > line
                 && (!fable
                     || self
                         .quota
-                        .fable_remaining(id, time)
+                        .order_fable(id, time)
                         .is_none_or(|remaining| remaining > line)),
         )
     }
@@ -891,7 +915,18 @@ impl Accounts {
 
     /// Claude has no batch to pause or resume: the switch is one locked write of the default
     /// login, after which running sessions move to the target within 30 s.
-    fn switch_claude(
+    /// What an account whose rule is to switch at its line has left, when that is at or under it.
+    /// One that uses its cards first still may, in place, after the login has moved on.
+    pub(super) fn left_at_line(&self, account: &Account) -> Option<f64> {
+        use automation::Order::{SwitchFirst, SwitchOnly};
+        let rule = self
+            .rule(&account.id)
+            .filter(|r| r.participate && matches!(r.order, SwitchFirst | SwitchOnly))?;
+        self.strategy_observation(account)
+            .map(|o| o.remaining)
+            .filter(|&left| left <= f64::from(rule.below))
+    }
+    pub(super) fn switch_claude(
         &mut self,
         current: &Account,
         target_id: &str,

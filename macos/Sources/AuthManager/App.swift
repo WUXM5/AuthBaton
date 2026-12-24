@@ -68,7 +68,7 @@ struct AuthManagerApp: App {
                 }
             }
             CommandGroup(after: .newItem) {
-                Button("刷新状态与额度") { Task { await service.refresh(); await service.refreshQuotaIfNeeded() } }
+                Button("刷新状态与额度") { Task { await service.refresh(); await service.refreshQuota() } }
                     .keyboardShortcut("r")
                     .disabled(service.isRefreshing)
             }
