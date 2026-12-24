@@ -23,6 +23,13 @@ const MIN_INTERVAL: u64 = 30;
 /// and the longest one it may ask for.
 const LIMITED: u64 = 900;
 const LIMITED_MAX: u64 = 3600;
+/// How long to wait after the n-th 403 in a row. The endpoint answers so when it does not take the
+/// place the request comes from, mostly the proxy's exit: another may be in use seconds later. It
+/// does not say the login is refused.
+pub fn refused_wait(times: u32) -> u64 {
+    (MIN_INTERVAL << times.saturating_sub(1).min(4)).min(INTERVAL)
+}
+const REFUSED: &str = "网络连接失败，稍后自动重试";
 /// Readings this old no longer shape the burn rate; long enough that whole-percent steps average out.
 const LOOKBACK: u64 = 600;
 /// A card this close to lapsing is spent by the strategy without waiting for the line.
@@ -334,7 +341,7 @@ fn query_claude(
             "unauthorized",
             "额度接口未接受现有凭据；请检查认证，本次未续期",
         ),
-        Ok((403, ..)) => Outcome::failure("forbidden", "额度接口无访问权限；未将登录判为失效"),
+        Ok((403, ..)) => Outcome::failure("forbidden", REFUSED),
         // Never sooner than an ordinary query would be.
         Ok((429, _, retry_after)) => Outcome {
             delay: retry_after
@@ -389,7 +396,7 @@ fn query(access: Access, transport: Transport, time: u64) -> Outcome {
                 "unauthorized",
                 "额度接口未接受现有凭据；等待认证更新，未将账号判为失效",
             ),
-            403 => Outcome::failure("forbidden", "额度接口暂不允许访问，未将账号判为失效"),
+            403 => Outcome::failure("forbidden", REFUSED),
             429 => Outcome {
                 delay: response.retry_after.unwrap_or(900).max(900),
                 retry_after: response.retry_after,
@@ -429,6 +436,8 @@ pub struct Snapshot {
     next_update: u64,
     /// The endpoint limits this account's queries until then.
     limited_until: Option<u64>,
+    /// The connection failed (a 403): asked again then.
+    retry_at: Option<u64>,
     refreshing: bool,
     /// Asked for by the user and waiting for the scheduler; reported as refreshing so the UI
     /// does not fall back to idle between the request and the job start.
@@ -444,6 +453,9 @@ pub struct Snapshot {
     /// or Claude's five-hour/weekly windows, respectively.
     #[serde(skip)]
     readings: [Vec<(u64, f64)>; 2],
+    /// Queries answered 403 in a row.
+    #[serde(skip)]
+    refused: u32,
     #[serde(skip)]
     live: Option<Live>,
     /// A card was used on the account then: a request sent earlier may still answer with the
@@ -467,11 +479,13 @@ impl Default for Snapshot {
             attempted_at: None,
             next_update: 0,
             limited_until: None,
+            retry_at: None,
             refreshing: false,
             queued: false,
             asked: false,
             line: None,
             readings: Default::default(),
+            refused: 0,
             live: None,
             live_after: 0,
             credits: CreditReadings::default(),
@@ -614,7 +628,7 @@ impl Runtime {
 
     pub fn codex_credits(&self, id: &str, time: u64) -> Option<CreditStatus<'_>> {
         let entry = self.entries.get(id)?;
-        if matches!(entry.state, "unauthorized" | "forbidden" | "expired") {
+        if matches!(entry.state, "unauthorized" | "expired") {
             return None;
         }
         entry.credits.status(time)
@@ -825,10 +839,15 @@ impl Runtime {
     pub fn snapshot(&self, id: &str, time: u64, schedulable: bool) -> Snapshot {
         let mut snapshot = self.entries.get(id).cloned().unwrap_or_default();
         snapshot.limited_until = self.limited(id, time).then_some(snapshot.next_update);
+        snapshot.retry_at = (snapshot.state == "forbidden").then_some(snapshot.next_update);
         let stale = snapshot
             .checked_at
             .is_some_and(|checked| time.saturating_sub(checked) > CACHE_TTL);
-        if !matches!(snapshot.state, "ready" | "retry" | "rate_limited") || stale {
+        if !matches!(
+            snapshot.state,
+            "ready" | "retry" | "rate_limited" | "forbidden"
+        ) || stale
+        {
             snapshot.windows.clear();
             snapshot.reset_credits = None;
             snapshot.claude_resets = None;
@@ -914,8 +933,14 @@ impl Runtime {
     }
     /// The way to these accounts' provider is back: quota that did not get through asks again now.
     pub fn network_back(&mut self, ids: &[String], time: u64) {
+        // Another way out may be let in: what the last one was refused counts no more.
+        for id in ids {
+            if let Some(entry) = self.entries.get_mut(id) {
+                entry.refused = 0;
+            }
+        }
         self.sooner(time, |key, state| {
-            state == "retry" && ids.iter().any(|id| id == key)
+            matches!(state, "retry" | "forbidden") && ids.iter().any(|id| id == key)
         });
     }
     /// Not within 30 seconds of the last attempt, though: the usage endpoint's limit.
@@ -1038,12 +1063,17 @@ impl Runtime {
             };
             entry.reset_credits = outcome.reset_credits;
             entry.claude_resets = outcome.claude_resets;
-        } else if matches!(outcome.state, "unauthorized" | "forbidden" | "expired") {
+        } else if matches!(outcome.state, "unauthorized" | "expired") {
             entry.credits = CreditReadings::default();
             entry.credit_check = CreditCheck::Idle;
         }
         entry.state = outcome.state;
         entry.message = outcome.message;
+        entry.refused = if entry.state == "forbidden" {
+            entry.refused + 1
+        } else {
+            0
+        };
         // Model responses already tell how close the line is: the query keeps its ordinary pace
         // then, for what only it reads.
         let live = entry
@@ -1052,6 +1082,8 @@ impl Runtime {
         entry.next_update = if entry.state == "ready" {
             let pace = entry.pace(time);
             sent.saturating_add(if live { REFRESH } else { pace.min(REFRESH) })
+        } else if entry.refused > 0 {
+            time.saturating_add(refused_wait(entry.refused))
         } else {
             time.saturating_add(outcome.delay)
         };
@@ -1693,6 +1725,51 @@ mod tests {
         assert!(!runtime.cards_awaited("a", 1361));
         runtime.complete("a", Outcome::failure("retry", "offline"), 1310);
         assert!(!runtime.cards_awaited("a", 1311));
+    }
+
+    #[test]
+    fn a_403_is_a_failed_connection_tried_again_soon_and_at_once_on_another_way_out() {
+        let access = ClaudeAccess {
+            token: "synthetic".into(),
+            expires_at: Some(9_999),
+        };
+        let refused = || {
+            let access = ClaudeAccess {
+                token: access.token.clone(),
+                expires_at: access.expires_at,
+            };
+            query_claude(access, |_| Ok((403, Value::Null, None)), 1000)
+        };
+        let mut runtime = Runtime::default();
+        let wait = |r: &Runtime, time| r.entries["a"].next_update - time;
+        // Nothing read since the start: soon again, and not for ever this often.
+        let mut waits = vec![];
+        for n in 0..6 {
+            let time = 1000 + n * 1000;
+            runtime.complete("a", refused(), time);
+            waits.push(wait(&runtime, time));
+        }
+        assert_eq!(waits, [30, 60, 120, 240, 300, 300]);
+        let shown = serde_json::to_value(runtime.snapshot("a", 6000, true)).unwrap();
+        assert_eq!(
+            (&shown["state"], &shown["message"], &shown["retry_at"]),
+            (
+                &serde_json::json!("forbidden"),
+                &serde_json::json!(REFUSED),
+                &serde_json::json!(6300)
+            )
+        );
+        // The system's network or proxy settings changed: at once, and from the start again.
+        runtime.network_back(&["a".into()], 6040);
+        assert!(runtime.due("a", 6040));
+        runtime.complete("a", refused(), 6040);
+        assert_eq!(wait(&runtime, 6040), 30);
+        // One among good readings leaves the numbers where they are.
+        runtime.complete("a", reading(40.), 7000);
+        runtime.complete("a", refused(), 7285);
+        let shown = runtime.snapshot("a", 7286, true);
+        assert!(shown.state == "forbidden" && !shown.windows.is_empty());
+        assert_eq!(wait(&runtime, 7285), 30);
     }
 
     #[test]

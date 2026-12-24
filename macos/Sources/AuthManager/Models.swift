@@ -674,6 +674,8 @@ struct QuotaStatus: Decodable, Equatable, Sendable {
     // The usage endpoint limits this account's queries until then. The numbers may still be current: model
     // responses tell them too.
     var limitedUntil: Double? = nil
+    // The connection to the usage endpoint failed (a 403, mostly the proxy's exit): asked again then.
+    var retryAt: Double? = nil
 }
 struct CodexUsageCredits: Decodable, Equatable, Sendable {
     enum State: String, Decodable, Sendable { case available, empty, restricted }

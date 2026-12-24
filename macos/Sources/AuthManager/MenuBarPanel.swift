@@ -222,7 +222,7 @@ struct MenuBarPanel: View {
         if windows.count >= 2 {
             return windows.map { "\($0.shortLabel) \($0.remaining)%" }.joined(separator: compact ? "\n" : " · ")
         }
-        return windows.first.map(refill) ?? account.quotaCaption ?? " "
+        return windows.first.map(refill) ?? account.quotaCaptionShort ?? " "
     }
 
     // MARK: 要处理
@@ -663,7 +663,7 @@ struct SwitchRow: View {
                         .foregroundStyle(QuotaTint(lowest, below: notch).low ? Palette.Low.text : Palette.ink2)
                         .lineLimit(1).frame(width: 34, alignment: .trailing)
                 } else {
-                    Text(antigravity ? (refused ? "要重新登录" : "—") : account.quotaCaption ?? "—")
+                    Text(antigravity ? (refused ? "要重新登录" : "—") : account.quotaCaptionShort ?? "—")
                         .font(.system(size: 10)).foregroundStyle(Palette.ink3).lineLimit(1)
                 }
             }
