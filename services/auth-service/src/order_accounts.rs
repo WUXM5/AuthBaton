@@ -753,8 +753,8 @@ impl Accounts {
                 .map(|t| t + auto_order::dwell(provider))
                 .filter(|&at| at > time);
             let left = &ranked[position];
-            let unread =
-                observation.is_none() || self.quota.automation_observation(&t.id, time).is_none();
+            let unread = observation.is_none()
+                || self.above_line(&t.id, floor(&t.id), false, time) != Some(true);
             let reason = format!(
                 "保留备用额度，{} 的周额度还剩 {}",
                 account.label,
@@ -780,11 +780,7 @@ impl Accounts {
         let mut target = None;
         for s in &ranked[..position] {
             let line = floor(&s.id);
-            let fable_left = !fable
-                || self
-                    .quota
-                    .fable_remaining(&s.id, time)
-                    .is_none_or(|f| f > line);
+            let fable_left = !fable || self.quota.order_fable(&s.id, time).is_none_or(|f| f > line);
             if s.tier != 0 || !fable_left {
                 continue;
             }
@@ -851,7 +847,8 @@ impl Accounts {
             .filter(|&t| t > time)
         {
             (Some("stay"), Some(stay))
-        } else if observation.is_none() || self.quota.automation_observation(&t.id, time).is_none()
+        } else if observation.is_none()
+            || self.above_line(&t.id, floor(&t.id), false, time) != Some(true)
         {
             (Some("reading"), None)
         } else if provider == "codex" && self.strategy_switch_blocker(current).is_some() {

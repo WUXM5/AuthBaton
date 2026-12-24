@@ -2113,7 +2113,8 @@ impl Accounts {
                 crate::claude_desktop_relay::RelayEvent::Observed {
                     account_id,
                     model,
-                    primary_used,
+                    used,
+                    at,
                     limited,
                 } => {
                     let time = now();
@@ -2126,9 +2127,16 @@ impl Accounts {
                     {
                         self.fable_used(time);
                     }
-                    if (limited || primary_used.is_some_and(|u| u >= 90.0))
-                        && time >= self.claude_mod.last_query + 30
-                    {
+                    // The API's own numbers for the account the request went out on: the strategy
+                    // goes by them as by a query, and no query has to chase them.
+                    if let (Some(used), Ok(index)) = (used, self.index(&account_id)) {
+                        self.quota.observe_response(&account_id, used, at);
+                        if self.quota_wakes_strategy(&self.db.accounts[index]) {
+                            self.automation.next_check = 0;
+                        }
+                    }
+                    // A limit may be another one, Fable's, which only a query reads.
+                    if limited && time >= self.claude_mod.last_query + 30 {
                         self.claude_mod.last_query = time;
                         self.quota.request(&account_id, time);
                     }
@@ -2229,15 +2237,17 @@ impl Accounts {
             self.relay_pending_switch = Some(id.into());
             return;
         }
-        if let Some(current) = self
-            .signed_in("claude")
-            .filter(|a| self.manual_code(a))
-            .cloned()
-        {
-            let _ = self.return_to_code_queue(&current, id);
-        } else {
-            let _ = self.activate_native(id);
-        }
+        let current = self.signed_in("claude").cloned();
+        let _ = match current {
+            Some(a) if self.manual_code(&a) => self.return_to_code_queue(&a, id),
+            Some(a) if a.id != id => match self.left_at_line(&a) {
+                // It ran out in the middle of a request. That ends its episode as a switch at the
+                // line does: no card is spent on the account just left.
+                Some(remaining) => self.switch_claude(&a, id, remaining, None),
+                None => self.activate_native(id),
+            },
+            _ => self.activate_native(id),
+        };
     }
     /// An account the Code relay may use: one of this Mac's in good standing, or an external row
     /// in the relay that its source lends now.
@@ -2373,7 +2383,7 @@ impl Accounts {
             .filter(|id| {
                 self.rule(id).is_some_and(|r| {
                     self.quota
-                        .fable_remaining(id, now())
+                        .order_fable(id, now())
                         .is_some_and(|left| left <= f64::from(r.below))
                 })
             })
@@ -2566,9 +2576,38 @@ impl Accounts {
             return Err("此账号的认证状态待处理，暂不能查询额度");
         }
         if self.quota_paused().is_some() {
-            return Err("AuthBaton 有待处理的问题（数据库故障或换号恢复），暂不能查询额度");
+            return Err(QUOTA_PAUSED);
+        }
+        if self.quota.limited(id, now()) {
+            return Err("额度接口限流了，暂时查不了，稍后会自动重试");
         }
         self.quota.request(id, now());
+        Ok(())
+    }
+    /// A person asked for every account of `provider` to be read again.
+    pub fn refresh_quota(&mut self, provider: &str) -> Result<()> {
+        self.maintenance_at.set(None);
+        if !matches!(provider, "codex" | "claude") {
+            return Err("此账号尚不支持独立额度查询");
+        }
+        if self.quota_paused().is_some() {
+            return Err(QUOTA_PAUSED);
+        }
+        let ids: Vec<String> = self
+            .db
+            .accounts
+            .iter()
+            .filter(|a| {
+                a.provider == provider
+                    && quota_eligible(a)
+                    && self.external_unreadable(&a.id).is_none()
+                    && self.transfer_guard(&a.id, false).is_ok()
+            })
+            .map(|a| a.id.clone())
+            .collect();
+        for id in ids {
+            self.quota.refresh(&id, now());
+        }
         Ok(())
     }
     /// All participating rules use the same burn-based pacing. A manual
@@ -2602,12 +2641,19 @@ impl Accounts {
     fn finish_quota(&mut self) {
         self.quota.poll(now());
         // The way to each provider, as its quota queries found it (11-29).
-        for (id, state) in self.quota.take_finished() {
+        for query in self.quota.take_finished() {
             self.maintenance_at.set(None);
-            let Ok(index) = self.index(&id) else {
+            let Ok(index) = self.index(&query.id) else {
                 continue;
             };
             let provider = &self.db.accounts[index].provider;
+            // A limit is only seen in how often queries went out: each leaves a line.
+            self.append_log(
+                "quota-log",
+                &json!({"at":now(),"account":query.id,"tool":provider,"state":query.state,
+                    "asked":query.asked,"wait":query.wait,"retry_after":query.retry_after}),
+            );
+            let crate::quota::Finished { id, state, .. } = query;
             match state {
                 "ready" => self.netwatch.reached(provider, now()),
                 "retry" => self.netwatch.suspect(provider, now()),
@@ -2677,6 +2723,7 @@ impl Accounts {
         }
     }
 }
+const QUOTA_PAUSED: &str = "AuthBaton 有待处理的问题（数据库故障或换号恢复），暂不能查询额度";
 fn quota_eligible(a: &Account) -> bool {
     matches!(a.provider.as_str(), "codex" | "claude")
         && a.pending_profile.is_none()

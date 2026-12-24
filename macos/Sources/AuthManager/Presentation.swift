@@ -152,13 +152,22 @@ extension ManagedAccount {
     // A transfer says so on the card itself (its footer, or the box with 放弃 / 重试).
     var quietState: Bool { (["delegated", "healthy", "saved"].contains(ownState) && checkLabel == nil && !needsAction) || cloud?.transfer != nil }
 
+    // Why asking for the quota again does nothing for now, and when it is asked for by itself.
+    var limitedNote: String? {
+        usage?.limitedUntil.map { until in
+            "查询被限流，" + (until > Date.now.timeIntervalSince1970 ? When.text(until) : "马上") + "重试"
+        }
+    }
+
     // Short status for the quota line; stale or unknown quota is muted, not alarming.
     var quotaCaption: String? {
         guard let usage else { return "还没查额度" }
         switch usage.state {
-        case "ready": return nil
+        // The numbers go on with the model's responses; cards and Fable wait for the query.
+        case "ready": return limitedNote
         case "pending": return "正在查额度"
         case "expired": return "等续期后再查"
+        case "rate_limited": return limitedNote ?? "查询被限流"
         default: return usage.windows.isEmpty ? "额度暂不可查" : "显示上次结果"
         }
     }
@@ -519,7 +528,7 @@ extension AccountDirectory {
     // and an account waits while it moves to the centre or back.
     func resetBlocked(_ account: ManagedAccount, busy accountBusy: Bool) -> Bool {
         accountBusy || busy || recoveryNeeded || maintenanceRunning != true || account.usage?.refreshing == true || account.transferRunning
-            || account.usage?.state != "ready" || account.reset?.unresolved == true || account.nextReset == nil
+            || account.usage?.state != "ready" || account.limitedNote != nil || account.reset?.unresolved == true || account.nextReset == nil
     }
 
     // Everything that needs a hand, once each: the badge, the menu bar and the accounts page count these.

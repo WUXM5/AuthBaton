@@ -1746,3 +1746,250 @@ fn a_stopped_request_tells_what_the_queue_holds() {
     read(&mut m, "c", (100.0, Some(2)), (10.0, Some(20)));
     assert_eq!(note(&m), "队列里另外 2 个账号额度都已见底。");
 }
+
+// 12-24: an account went to 100% while its last query still said 6% left. The usage endpoint had
+// limited the queries for 15 minutes, and the responses that said 99% only asked for another one.
+
+fn limited_get(_: &str, _: Option<&str>, _: Option<&Value>, _: bool) -> Result<(u16, Value)> {
+    Ok((429, json!({"error":{"type":"rate_limit_error"}})))
+}
+/// A query answered ten seconds ago, so that a response of this second is the later one.
+fn earlier(m: &mut Accounts, id: &str, five: f64) {
+    let time = now();
+    m.quota.record_reading(
+        id,
+        (five, Some(time + 2 * H)),
+        (88.0, Some(time + 100 * H)),
+        None,
+        None,
+        time - 10,
+    );
+}
+/// b signed in with 6% of its five hours left and queries limited, a fresh; both at 1%.
+fn limited_case(f: &Fixture, order: Order) -> Accounts {
+    let mut m = code_case(f, 40.0);
+    relay(
+        &mut m,
+        false,
+        true,
+        vec![rule("b", order, 1), rule("a", Order::SwitchOnly, 1)],
+    );
+    read(&mut m, "a", (0.0, Some(4)), (74.0, Some(120)));
+    earlier(&mut m, "b", 94.0);
+    look(&mut m, true);
+    let b = m.bundle(&m.db.accounts[m.index("b").unwrap()]).unwrap();
+    m.quota.claude_transport = Some(limited_get);
+    m.quota.start_claude(
+        "b",
+        crate::quota::ClaudeAccess::from_bundle(&b),
+        Some(1.0),
+        now(),
+    );
+    m.quota.stop(now());
+    m.finish_quota();
+    m
+}
+fn response(m: &mut Accounts, status: u16, five: f64, week: f64) {
+    m.claude_desktop_relay.exchange(
+        "/v1/outcome",
+        &json!({"id":"b","status":status,"model":"claude-opus-5-6","ms":0,"rl_5h":five,"rl_7d":week}),
+    );
+    m.poll_claude_desktop_relay();
+}
+
+#[test]
+fn a_model_response_at_the_line_moves_the_login_while_queries_are_limited() {
+    let f = Fixture::new();
+    let mut m = limited_case(&f, Order::SwitchOnly);
+    assert!(m.quota.limited("b", now()));
+    m.automation.next_check = now() + 60;
+    response(&mut m, 200, 0.98, 0.88);
+    assert!(m.automation.next_check > now());
+    m.automation_tick();
+    assert_eq!(signed_in(&m, "claude"), "b");
+    // Above 90% it no longer asks for a query with every response.
+    assert!(!m.quota.requested("b"));
+    response(&mut m, 200, 0.99, 0.88);
+    m.automation_tick();
+    assert_eq!(signed_in(&m, "claude"), "a");
+    assert_eq!(m.db.automation.latches["b"].threshold, 1);
+}
+
+#[test]
+fn a_model_response_cannot_reopen_an_episode_or_pass_over_a_card_being_read() {
+    let f = Fixture::new();
+    let mut m = limited_case(&f, Order::ResetFirst);
+    // After a reset only a query tells whether the account is still at its line.
+    m.db.automation.latches.insert(
+        "b".into(),
+        crate::automation::Latch {
+            request_id: "r".into(),
+            created_at: now() - 1,
+            threshold: 1,
+            kind: crate::automation::LatchKind::Reset,
+        },
+    );
+    response(&mut m, 200, 1.0, 0.88);
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "b");
+    assert!(m.db.automation.latches.contains_key("b"));
+    m.db.automation.latches.clear();
+    // The query that lists b's cards is out.
+    let b = m.bundle(&m.db.accounts[m.index("b").unwrap()]).unwrap();
+    m.quota.start_claude(
+        "b",
+        crate::quota::ClaudeAccess::from_bundle(&b),
+        Some(1.0),
+        now(),
+    );
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "b");
+    m.quota.stop(now());
+    // It could not be read: the other account takes over.
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "a");
+}
+
+#[test]
+fn an_account_left_in_the_middle_of_a_request_ends_its_episode_and_spends_no_card() {
+    let f = Fixture::new();
+    let mut m = limited_case(&f, Order::SwitchFirst);
+    // The Code tab's request on b was refused and went through on a.
+    m.claude_desktop_relay.exchange(
+        "/v1/outcome",
+        &json!({"id":"b","status":429,"rl_status":"rejected","ms":0,"rl_5h":1.0,"rl_7d":0.88}),
+    );
+    m.claude_desktop_relay.exchange(
+        "/v1/outcome",
+        &json!({"id":"a","status":200,"switched":true,"ms":0,"rl_5h":0.0,"rl_7d":0.74}),
+    );
+    m.poll_claude_desktop_relay();
+    assert_eq!(signed_in(&m, "claude"), "a");
+    let latch = &m.db.automation.latches["b"];
+    assert_eq!(
+        (latch.kind, latch.threshold),
+        (crate::automation::LatchKind::Switch, 1)
+    );
+    // Its card is readable again: the strategy leaves it alone.
+    m.quota.record_reading(
+        "b",
+        (100.0, Some(now() + H)),
+        (88.0, Some(now() + 100 * H)),
+        None,
+        Some(&grant(json!(["five_hour", "seven_day"]), None)),
+        now(),
+    );
+    tick(&mut m);
+    assert!(m.reset_job.is_none() && m.db.reset_attempts.is_empty());
+    // One whose rule is a card first keeps that, though the login has moved on.
+    let f = Fixture::new();
+    let mut m = limited_case(&f, Order::ResetFirst);
+    let b = m.db.accounts[m.index("b").unwrap()].clone();
+    m.quota.observe_response("b", [100.0, 88.0], now());
+    assert!(m.left_at_line(&b).is_none());
+}
+
+#[test]
+fn a_latched_account_is_no_place_to_go_on_the_word_of_a_response() {
+    let f = Fixture::new();
+    let mut m = limited_case(&f, Order::SwitchOnly);
+    let target = |m: &Accounts| m.strategy_snapshot()["next_claude"].clone();
+    assert_eq!(target(&m), "a");
+    earlier(&mut m, "a", 100.0);
+    m.db.automation.latches.insert(
+        "a".into(),
+        crate::automation::Latch {
+            request_id: "s".into(),
+            created_at: now() - 5,
+            threshold: 1,
+            kind: crate::automation::LatchKind::Switch,
+        },
+    );
+    m.quota.observe_response("a", [0.0, 74.0], now());
+    assert!(target(&m).is_null());
+    // Nor on the word of a query from before it was left, which still showed something.
+    earlier(&mut m, "a", 94.0);
+    assert!(target(&m).is_null());
+    read(&mut m, "a", (0.0, Some(4)), (74.0, Some(120)));
+    assert_eq!(target(&m), "a");
+}
+
+#[test]
+fn a_card_used_while_the_code_tab_went_on_elsewhere_brings_it_back() {
+    fn claim(
+        _: &crate::claude_resets::Access,
+        request: &crate::claude_resets::Request,
+    ) -> Result<(u16, Value)> {
+        Ok((
+            200,
+            match request {
+                crate::claude_resets::Request::Status => {
+                    grant(json!(["five_hour", "seven_day"]), None)
+                }
+                _ => json!({"result":"reset"}),
+            },
+        ))
+    }
+    let f = Fixture::new();
+    let mut m = limited_case(&f, Order::ResetFirst);
+    m.claude_reset_transport = Some(claim);
+    let card = grant(json!(["five_hour", "seven_day"]), None);
+    let time = now();
+    m.quota.record_reading(
+        "b",
+        (100.0, Some(time + 2 * H)),
+        (88.0, Some(time + 100 * H)),
+        None,
+        Some(&card),
+        time,
+    );
+    tick(&mut m);
+    assert!(m.reset_job.is_some());
+    // Refused on b meanwhile, the request went through on a.
+    for outcome in [
+        json!({"id":"b","status":429,"rl_status":"rejected","ms":0,"rl_5h":1.0,"rl_7d":0.88}),
+        json!({"id":"a","status":200,"switched":true,"ms":0,"rl_5h":0.0,"rl_7d":0.74}),
+    ] {
+        m.claude_desktop_relay.exchange("/v1/outcome", &outcome);
+    }
+    m.poll_claude_desktop_relay();
+    assert_eq!(m.claude_desktop_relay.leased_id().as_deref(), Some("a"));
+    m.finish_reset();
+    m.poll_claude_desktop_relay();
+    assert_eq!(m.db.reset_attempts.len(), 1);
+    assert_eq!(signed_in(&m, "claude"), "b");
+    assert_eq!(m.claude_desktop_relay.leased_id().as_deref(), Some("b"));
+}
+
+#[test]
+fn only_a_limited_response_asks_for_a_query() {
+    let f = Fixture::new();
+    let mut m = limited_case(&f, Order::SwitchOnly);
+    earlier(&mut m, "b", 90.0);
+    m.claude_mod.last_query = 0;
+    // Its own numbers are enough: a query with every response is what got the queries limited.
+    response(&mut m, 200, 0.95, 0.88);
+    assert!(!m.quota.requested("b"));
+    // Refused with quota left, as when Fable's week is spent: only a query reads that one.
+    response(&mut m, 429, 0.95, 0.88);
+    assert!(m.quota.requested("b"));
+}
+
+#[test]
+fn a_person_asking_again_gets_a_query_or_the_reason_there_is_none() {
+    let f = Fixture::new();
+    let mut m = limited_case(&f, Order::SwitchOnly);
+    assert!(m.request_quota(Some("b")).unwrap_err().contains("限流"));
+    // Whatever is due, as opening a page asks: nothing is.
+    m.request_quota(None).unwrap();
+    assert!(!m.quota.requested("a") && !m.quota.is_running("a"));
+    // The refresh button asks for each account that can be asked.
+    m.refresh_quota("claude").unwrap();
+    assert!(m.quota.requested("a") && !m.quota.requested("b"));
+    let log = fs::read_to_string(f.root.join("quota-log.jsonl")).unwrap();
+    let line: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(line["account"], "b");
+    assert_eq!(line["state"], "rate_limited");
+    assert_eq!(line["wait"], 900);
+    assert_eq!(line["asked"], false);
+}

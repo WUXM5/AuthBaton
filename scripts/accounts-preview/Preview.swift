@@ -59,6 +59,7 @@ import Vision
     func restart() async { calls.append("restart {}") }
     func checkQuota(id: String? = nil) async { calls.append("accounts.quota \(id ?? "all")") }
     func refreshQuotaIfNeeded() async {}
+    func refreshQuota(_ provider: String? = nil) async { calls.append("accounts.quota \(provider ?? "both")") }
     // Auto order's two records (12-01) on top: a switch back, and a switch that kept a card.
     var historyOrder = false
     func resetHistory(accountID: String?, before: String? = nil) async throws -> ResetHistoryPage {
@@ -4182,56 +4183,56 @@ extension NSWindow {
         select(.accounts)
         UserDefaults.standard.set("0.37.3", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.53.2", "记的版本更旧：开着的窗口弹出更新说明")
+        check.visible("已更新到 0.53.3", "记的版本更旧：开着的窗口弹出更新说明")
         // OCR reads 级 as 級 now and then.
         check.visible("从 0.37.3", "副标题写从哪版升级")
         // Check the exact title in the release notes and its distinctive text on screen.
-        check.expect(Changelog.notes.first?.items.first?.title == "两个账号不再来回切换"
-                     && Driver.visible("两个账号不再来回切换"), "列出这一版的条目")
+        check.expect(Changelog.notes.first?.items.first?.title == "额度用完前就换号"
+                     && Driver.visible("额度用完前就换号"), "列出这一版的条目")
         // OCR drops the 的 in 跳过的 now and then.
-        check.visible("41 个版本（0.53.1、0.53.0", "中间的版本收成一行")
+        check.visible("42 个版本（0.53.2、0.53.1", "中间的版本收成一行")
         check.expect(!Driver.visible("0.41.4 · 12月4日", wait: 0.3), "跳过的版本默认收着")
         // The entire summary is a button. OCR can miss the small chevron label.
-        Driver.press("41 个版本（0.53.1、0.53.0")
-        check.visible("0.53.1 · 12月22日", "展开后列出跳过的版本")
+        Driver.press("42 个版本（0.53.2、0.53.1")
+        check.visible("0.53.2 · 12月22日", "展开后列出跳过的版本")
         check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3" && model.pending != nil, "弹出时还不算看过")
         // The window closed with it still up: not seen, and back the next time the window is opened.
         model.windowGone()
         check.expect(model.shown == nil && model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3",
                      "没关掉就关了窗口：不算看过")
         model.windowAppeared()
-        check.visible("已更新到 0.53.2", "下次打开窗口再弹")
+        check.visible("已更新到 0.53.3", "下次打开窗口再弹")
         gotIt()
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil, "「知道了」关掉")
-        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.53.2" && model.pending == nil, "关掉才记为看过")
+        check.expect(UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.53.3" && model.pending == nil, "关掉才记为看过")
         model.launch()
         check.expect(model.pending == nil && model.shown == nil, "同一版本再打开不弹")
-        UserDefaults.standard.set("0.53.1", forKey: ChangelogModel.seenKey)
+        UserDefaults.standard.set("0.53.2", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("从 0.53.1", "从上一版升级")
+        check.visible("从 0.53.2", "从上一版升级")
         check.expect(!Driver.visible("之前跳过", wait: 0.3), "没有跳过的版本时不写那一行")
         Driver.escape(main)
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.53.2", "Esc 关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.53.3", "Esc 关掉，记为看过")
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
         model.launch()
-        check.visible("已更新到 0.53.2", "再升一次又弹")
+        check.visible("已更新到 0.53.3", "再升一次又弹")
         Driver.settle()
         let bounds = main.contentView!.bounds
         Driver.click(main, NSPoint(x: bounds.maxX - 60, y: bounds.midY))
         check.expect(!Driver.visible("已更新到", wait: 0.5) && model.shown == nil && model.pending == nil
-                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.53.2", "点外面关掉，记为看过")
+                     && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.53.3", "点外面关掉，记为看过")
         UserDefaults.standard.set("0.99.0", forKey: ChangelogModel.seenKey)
         model.launch()
         check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.99.0",
                      "降级不弹，也不改记下的版本")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: false)
-        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.53.2",
+        check.expect(model.pending == nil && model.shown == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.53.3",
                      "全新安装只记下版本、不弹")
         UserDefaults.standard.removeObject(forKey: ChangelogModel.seenKey)
         model.firstSight(existing: true)
-        check.visible("已更新到 0.53.2", "老用户第一次装上带更新说明的版本：当成升级弹出")
+        check.visible("已更新到 0.53.3", "老用户第一次装上带更新说明的版本：当成升级弹出")
         check.expect(!Driver.visible("从 0.", wait: 0.3), "副标题不写从哪版升级")
         gotIt()
         // An update relaunching AuthBaton on its own: the window coming up with it does not count.
@@ -4277,12 +4278,12 @@ extension NSWindow {
         model.launch()
         var opened = 0
         var panel = open(MenuBarPanel(openWindow: { opened += 1 }), size: NSSize(width: 306, height: 700))
-        check.visible("已更新到 0.53.2", "面板里写已更新到哪版")
+        check.visible("已更新到 0.53.3", "面板里写已更新到哪版")
         Driver.press("看看变了什么")
         check.expect(opened == 1 && model.shown == .update(from: "0.37.3"), "点了打开主窗口并弹出更新说明")
         check.expect(model.pending != nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.37.3", "弹框还没关时不算看过")
         model.close()
-        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.53.2", "关掉弹框记为看过")
+        check.expect(model.pending == nil && UserDefaults.standard.string(forKey: ChangelogModel.seenKey) == "0.53.3", "关掉弹框记为看过")
         check.expect(!Driver.visible("看看变了什么", wait: 0.5), "面板里的提示消失")
         panel.orderOut(nil)
         UserDefaults.standard.set("0.38.2", forKey: ChangelogModel.seenKey)
@@ -4303,10 +4304,10 @@ extension NSWindow {
         let versionSuffix = String(Changelog.notes[0].version.dropFirst())
         check.visible(versionSuffix, "侧栏左下角写当前版本")
         Driver.press(versionSuffix)
-        check.visible("0.53.2 · 12月22日", "打开全部更新记录，每一版写版本和日期")
-        check.visible("0.53.1 · 12月22日", "上一版也在")
+        check.visible("0.53.3 · 12月24日", "打开全部更新记录，每一版写版本和日期")
+        check.visible("0.53.2 · 12月22日", "上一版也在")
         Driver.press("关闭", .exact)
-        check.expect(!Driver.visible("0.53.2 · 12月22日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
+        check.expect(!Driver.visible("0.53.3 · 12月24日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
     }
     section(63, "无感换号插件要更新（12-02）：开着无感换号、装的插件比 App 带的旧时，Claude 页顶上一条醒目提示带「更新插件」，点了发 code_relay_install confirm:true；算一件要处理的事，菜单栏点名、指向 Claude 页；插件是新的就不提") {
         Fixture.load("coderelayupdate", into: state)
@@ -4875,6 +4876,63 @@ extension NSWindow {
         check.expect(text.contains("周额度") && text.contains("回满") && !text.contains("5小时") && !text.contains("fable")
                      && !text.contains("自动跳过"), "周额度剩 1%、见底线 3% 时，额度栏只显示周额度回满时间")
         check.expect(entry.cli?.weekSpent == nil && entry.cli?.mutedWeek == false, "周额度还有余额，保留账号原有配色")
+    }
+    section(88, "刷新按钮和额度限流（12-24）：右上角刷新按工具去查每个号；被限流的号在卡片、菜单里写多久后重试，不能再点；详情页的刷新只查这一个号") {
+        // Growing keeps the top edge: put the lower left corner back, or it runs off a small display.
+        let corner = main.frame.origin
+        main.setContentSize(NSSize(width: 1020, height: 980))
+        main.setFrameOrigin(corner)
+        defer { main.setContentSize(NSSize(width: 1020, height: 765)) }
+        Fixture.load("inuse", into: state)
+        select(.claude)
+        state.calls.removeAll()
+        // The pill reads how old the numbers are.
+        if let pill = Driver.hits("分钟前").first ?? Driver.hits("刚刚").first { Driver.click(pill.window, pill.center) }
+        for _ in 0..<10 where state.calls.isEmpty { Driver.settle(0.2) }
+        check.expect(state.calls.contains("accounts.quota claude"), "Claude 页右上角刷新查 Claude 的号")
+        if !state.calls.contains("accounts.quota claude") { print("    发出：\(state.calls)；可见：\(Driver.text().joined(separator: " | ").prefix(500))") }
+
+        var data = Fixture.directory("inuse")
+        let until = Date.now.timeIntervalSince1970 + 9 * 60 + 40
+        data["accounts"] = (data["accounts"] as! [[String: Any]]).map { row in
+            guard row["id"] as? String == "c-b2", var usage = row["usage"] as? [String: Any] else { return row }
+            usage["state"] = "rate_limited"
+            usage["limited_until"] = until
+            var row = row
+            row["usage"] = usage
+            return row
+        }
+        state.directory = try! Fixture.decoder.decode(AccountDirectory.self, from: JSONSerialization.data(withJSONObject: data))
+        Driver.settle(0.4)
+        context("beta-2", choose: nil)
+        let items = Driver.lastMenu
+        check.expect(items.contains { $0.title == "查询被限流，9 分钟后重试" && !$0.enabled } && !items.contains { $0.title == "查询额度" },
+                     "菜单里「查询额度」换成多久后重试，点不了")
+        if !items.contains(where: { $0.title.contains("限流") }) { print("    菜单：\(items.map(\.title))") }
+        AppNavigation.shared.claudeDetail = "c-b2"
+        Driver.settle(0.6)
+        check.visible("9分钟后重试", "详情页卡片写查询被限流、多久后重试")
+        // Model responses keep the numbers going meanwhile: the reason stays, and a card has to wait.
+        data["accounts"] = (data["accounts"] as! [[String: Any]]).map { row in
+            guard row["id"] as? String == "c-b2", var usage = row["usage"] as? [String: Any] else { return row }
+            usage["state"] = "ready"
+            var row = row
+            row["usage"] = usage
+            return row
+        }
+        state.directory = try! Fixture.decoder.decode(AccountDirectory.self, from: JSONSerialization.data(withJSONObject: data))
+        Driver.settle(0.4)
+        check.visible("9分钟后重试", "额度靠模型回复更新时，仍写查询被限流")
+        let limited = state.directory!.accounts.first { $0.id == "c-b2" }!
+        check.expect(limited.nextReset != nil && state.directory!.resetBlocked(limited, busy: false), "查询被限流时不能用重置卡")
+        AppNavigation.shared.claudeDetail = "c-b1"
+        Driver.settle(0.6)
+        state.calls.removeAll()
+        if let pill = Driver.hits("分钟前").first ?? Driver.hits("刚刚").first { Driver.click(pill.window, pill.center) }
+        for _ in 0..<10 where state.calls.isEmpty { Driver.settle(0.2) }
+        check.expect(state.calls == ["accounts.quota c-b1"], "详情页的刷新只查这一个号")
+        if state.calls != ["accounts.quota c-b1"] { print("    发出：\(state.calls)") }
+        AppNavigation.shared.claudeDetail = nil
     }
     section(79, "接力队列动效：原地展开、中途收起、切换排列和缩放窗口都不改变接力规则") {
         main.setContentSize(NSSize(width: 1020, height: 1300))

@@ -1248,6 +1248,9 @@ fn a_manual_claude_reset_spends_the_next_grant_without_the_view_naming_it() {
     let grant = m.next_grant("c", None).unwrap();
     m.reset_quota("c", &grant, "manual-claude-1", true).unwrap();
     m.finish_reset();
+    // An answer to a request sent before the card was used tells the old numbers.
+    m.quota.observe_response("c", [99.0, 40.0], now() - 1);
+    assert!(m.quota.automation_observation("c", now()).is_none());
     let attempt = m.db.reset_attempts.last().unwrap();
     assert_eq!(
         (attempt.credit_id.as_str(), attempt.outcome),

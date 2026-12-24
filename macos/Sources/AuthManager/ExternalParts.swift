@@ -664,10 +664,10 @@ struct ExternalMenuItems: View {
         if account.provider == "claude", external.inRelay {
             Button("账号详情") { AppNavigation.shared.claudeDetail = account.id }
         }
-        Button(querying ? "正在查询额度…" : "查询额度") {
+        Button(querying ? "正在查询额度…" : account.limitedNote ?? "查询额度") {
             Task { if ag { await service.antigravity("refresh", account: account.id) } else { await service.checkQuota(id: account.id) } }
         }
-        .disabled(querying || external.blocked || !held)
+        .disabled(querying || external.blocked || !held || account.limitedNote != nil)
         if external.allowsSwitch, held { relayMembershipItem(account.id, directory, service) }
         Button("执行记录") { open(.history(account.id)) }
         Divider()

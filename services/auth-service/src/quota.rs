@@ -19,6 +19,10 @@ const CACHE_TTL: u64 = 600;
 /// Shortest wait for an account nearing its strategy line. Going lower risks the usage
 /// endpoint's rate limit, which stops queries for 15 minutes.
 const MIN_INTERVAL: u64 = 30;
+/// The wait after Claude's usage endpoint limits its queries without naming one (or naming zero),
+/// and the longest one it may ask for.
+const LIMITED: u64 = 900;
+const LIMITED_MAX: u64 = 3600;
 /// Readings this old no longer shape the burn rate; long enough that whole-percent steps average out.
 const LOOKBACK: u64 = 600;
 /// A card this close to lapsing is spent by the strategy without waiting for the line.
@@ -117,6 +121,8 @@ struct Outcome {
     credits: CreditReadings,
     reset_credits: Option<crate::resets::Credits>,
     claude_resets: Option<crate::claude_resets::Status>,
+    /// The Retry-After of a limited query, as it came.
+    retry_after: Option<u64>,
 }
 impl Outcome {
     fn failure(state: &'static str, message: &'static str) -> Self {
@@ -128,6 +134,7 @@ impl Outcome {
             credits: CreditReadings::default(),
             reset_credits: None,
             claude_resets: None,
+            retry_after: None,
         }
     }
 }
@@ -297,9 +304,10 @@ impl ClaudeAccess {
         })
     }
 }
+/// `get` sends the usage GET with this access: the status, the body and the Retry-After.
 fn query_claude(
     access: ClaudeAccess,
-    transport: crate::maintenance::Transport,
+    get: impl FnOnce(&str) -> Result<(u16, Value, Option<u64>)>,
     time: u64,
 ) -> Outcome {
     if access.expires_at.is_some_and(|expiry| expiry <= time) {
@@ -308,13 +316,8 @@ fn query_claude(
             "Access 已到期，等认证更新后再查；额度查询不会续期",
         );
     }
-    match transport(
-        crate::claude_resets::USAGE_URL,
-        Some(&access.token),
-        None,
-        true,
-    ) {
-        Ok((200, body)) => match claude_windows(&body) {
+    match get(&access.token) {
+        Ok((200, body, _)) => match claude_windows(&body) {
             Ok(windows) => Outcome {
                 state: "ready",
                 message: "额度已检查",
@@ -323,16 +326,21 @@ fn query_claude(
                 credits: CreditReadings::default(),
                 reset_credits: None,
                 claude_resets: Some(crate::claude_resets::parse(&body)),
+                retry_after: None,
             },
             Err(_) => Outcome::failure("unavailable", "未返回有效额度，缺失窗口不算零用量"),
         },
-        Ok((401, _)) => Outcome::failure(
+        Ok((401, ..)) => Outcome::failure(
             "unauthorized",
             "额度接口未接受现有凭据；请检查认证，本次未续期",
         ),
-        Ok((403, _)) => Outcome::failure("forbidden", "额度接口无访问权限；未将登录判为失效"),
-        Ok((429, _)) => Outcome {
-            delay: 900,
+        Ok((403, ..)) => Outcome::failure("forbidden", "额度接口无访问权限；未将登录判为失效"),
+        // Never sooner than an ordinary query would be.
+        Ok((429, _, retry_after)) => Outcome {
+            delay: retry_after
+                .filter(|&wait| wait > 0)
+                .map_or(LIMITED, |wait| wait.clamp(INTERVAL, LIMITED_MAX)),
+            retry_after,
             ..Outcome::failure("rate_limited", "额度查询被限流，稍后自动重试")
         },
         _ => Outcome::failure("retry", "额度服务暂不可用，稍后重试"),
@@ -374,6 +382,7 @@ fn query(access: Access, transport: Transport, time: u64) -> Outcome {
                     credits,
                     reset_credits,
                     claude_resets: None,
+                    retry_after: None,
                 }
             }
             401 => Outcome::failure(
@@ -383,6 +392,7 @@ fn query(access: Access, transport: Transport, time: u64) -> Outcome {
             403 => Outcome::failure("forbidden", "额度接口暂不允许访问，未将账号判为失效"),
             429 => Outcome {
                 delay: response.retry_after.unwrap_or(900).max(900),
+                retry_after: response.retry_after,
                 ..Outcome::failure("rate_limited", "额度查询被限流，稍后自动重试")
             },
             _ => Outcome::failure("retry", "额度服务暂不可用，稍后自动重试"),
@@ -399,6 +409,16 @@ enum CreditCheck {
     Verified,
 }
 
+/// What the last response to a model request said of a Claude account's two core windows. It is
+/// as good as a query for them, and says nothing of anything else a query reads (Fable, cards).
+#[derive(Clone, Copy)]
+struct Live {
+    /// When that request was sent.
+    at: u64,
+    /// Used percent of the five-hour and the seven-day window.
+    used: [f64; 2],
+}
+
 #[derive(Clone, Serialize)]
 pub struct Snapshot {
     state: &'static str,
@@ -407,11 +427,16 @@ pub struct Snapshot {
     checked_at: Option<u64>,
     attempted_at: Option<u64>,
     next_update: u64,
+    /// The endpoint limits this account's queries until then.
+    limited_until: Option<u64>,
     refreshing: bool,
     /// Asked for by the user and waiting for the scheduler; reported as refreshing so the UI
     /// does not fall back to idle between the request and the job start.
     #[serde(skip)]
     queued: bool,
+    /// The query under way was asked for, not only due.
+    #[serde(skip)]
+    asked: bool,
     /// The relay line for this account when its query starts.
     #[serde(skip)]
     line: Option<f64>,
@@ -419,6 +444,12 @@ pub struct Snapshot {
     /// or Claude's five-hour/weekly windows, respectively.
     #[serde(skip)]
     readings: [Vec<(u64, f64)>; 2],
+    #[serde(skip)]
+    live: Option<Live>,
+    /// A card was used on the account then: a request sent earlier may still answer with the
+    /// numbers from before.
+    #[serde(skip)]
+    live_after: u64,
     #[serde(skip)]
     credits: CreditReadings,
     #[serde(skip)]
@@ -435,10 +466,14 @@ impl Default for Snapshot {
             checked_at: None,
             attempted_at: None,
             next_update: 0,
+            limited_until: None,
             refreshing: false,
             queued: false,
+            asked: false,
             line: None,
             readings: Default::default(),
+            live: None,
+            live_after: 0,
             credits: CreditReadings::default(),
             credit_check: CreditCheck::Idle,
             reset_credits: None,
@@ -447,6 +482,29 @@ impl Default for Snapshot {
     }
 }
 impl Snapshot {
+    /// The core windows as a model response later than the last successful query gave them. A
+    /// response names no reset time: the query's holds until it passes.
+    fn live_windows(&self) -> Option<(u64, Vec<Window>)> {
+        let live = self
+            .live
+            .filter(|live| self.checked_at.is_none_or(|checked| live.at > checked))?;
+        let windows = ["5 小时窗口", "7 天窗口"]
+            .into_iter()
+            .zip(live.used)
+            .map(|(label, used_percent)| {
+                let known = core_windows(&self.windows)
+                    .find(|w| w.label == label && w.resets_at.is_some_and(|at| at > live.at));
+                Window {
+                    label: label.into(),
+                    used_percent,
+                    resets_at: known.and_then(|w| w.resets_at),
+                    resets_at_iso: known.and_then(|w| w.resets_at_iso.clone()),
+                    ..Window::default()
+                }
+            })
+            .collect();
+        Some((live.at, windows))
+    }
     /// Remaining percent of the Fable week, where the account reports one.
     fn fable_left(&self) -> Option<f64> {
         self.windows
@@ -522,12 +580,22 @@ fn claude_kind(window: &Window) -> Option<&'static str> {
         _ => None,
     }
 }
+/// How a query ended, for the scheduler and the quota log.
+pub struct Finished {
+    pub id: String,
+    pub state: &'static str,
+    /// It was asked for (a person, a session at its limit, a switch), not only due.
+    pub asked: bool,
+    /// Seconds until the next one, and the Retry-After that came with a limit.
+    pub wait: u64,
+    pub retry_after: Option<u64>,
+}
 #[derive(Default)]
 pub struct Runtime {
     entries: HashMap<String, Snapshot>,
     job: Option<(String, JoinHandle<Outcome>)>,
-    /// Queries that finished since the scheduler last looked: the account and its state.
-    finished: Vec<(String, &'static str)>,
+    /// Queries that finished since the scheduler last looked.
+    finished: Vec<Finished>,
     #[cfg(test)]
     pub transport: Option<Transport>,
     #[cfg(test)]
@@ -569,7 +637,54 @@ impl Runtime {
         }
     }
 
+    /// A response to a model request sent at `at` on this Claude account named the used percent of
+    /// its five-hour and seven-day windows.
+    pub fn observe_response(&mut self, id: &str, used: [f64; 2], at: u64) {
+        let entry = self.entries.entry(id.to_owned()).or_default();
+        if at <= entry.live_after || entry.live.is_some_and(|live| live.at > at) {
+            return;
+        }
+        // Requests of the same second answer in any order; use only grows within a window.
+        let used = match entry.live {
+            Some(live) if live.at == at => [used[0].max(live.used[0]), used[1].max(live.used[1])],
+            _ => used,
+        };
+        entry.live = Some(Live { at, used });
+    }
+    /// A card was just used on this account: nothing told of it so far holds any more.
+    pub fn restart(&mut self, id: &str, time: u64) {
+        let entry = Snapshot {
+            live_after: time,
+            ..Snapshot::default()
+        };
+        self.entries.insert(id.into(), entry);
+    }
+    /// What the strategy goes by: the later of the last query and the last model response.
     pub fn automation_observation(
+        &self,
+        id: &str,
+        time: u64,
+    ) -> Option<crate::automation::Observation> {
+        self.live_observation(id, time)
+            .or_else(|| self.queried_observation(id, time))
+    }
+    fn live_observation(&self, id: &str, time: u64) -> Option<crate::automation::Observation> {
+        let (checked_at, windows) = self.entries.get(id)?.live_windows()?;
+        let observation = crate::automation::Observation {
+            remaining: windows
+                .iter()
+                .map(|w| (100.0 - w.used_percent).clamp(0.0, 100.0))
+                .reduce(f64::min)?,
+            checked_at,
+            expires_at: windows
+                .iter()
+                .filter_map(|w| w.resets_at)
+                .min()
+                .unwrap_or(checked_at + INTERVAL),
+        };
+        observation.fresh(time).then_some(observation)
+    }
+    pub fn queried_observation(
         &self,
         id: &str,
         time: u64,
@@ -601,10 +716,14 @@ impl Runtime {
             .filter(|&at| at <= time && time - at <= 300)?;
         entry.fable_left()
     }
-    /// The same from the reading the queue is ranked by (`order_reading`).
+    /// The same from the last successful query within the hour, as the queue is ranked by. A Fable
+    /// week only runs down until it resets: an older reading at a line is still at it.
     pub fn order_fable(&self, id: &str, time: u64) -> Option<f64> {
-        self.order_reading(id, time)?;
-        self.entries.get(id)?.fable_left()
+        let entry = self.entries.get(id)?;
+        entry
+            .checked_at
+            .filter(|&t| t <= time && time - t <= 3600)?;
+        entry.fable_left()
     }
     /// No query of `id` has ended since the service started.
     pub fn unread(&self, id: &str) -> bool {
@@ -614,12 +733,14 @@ impl Runtime {
     /// relay queue orders accounts by them. Older or missing readings order nothing.
     pub fn order_reading(&self, id: &str, time: u64) -> Option<crate::auto_order::Reading> {
         let entry = self.entries.get(id)?;
-        let checked_at = entry
-            .checked_at
-            .filter(|&t| t <= time && time - t <= 3600)?;
+        let live = entry.live_windows();
+        let (checked_at, windows) = match &live {
+            Some((at, windows)) => (Some(*at), windows),
+            None => (entry.checked_at, &entry.windows),
+        };
+        let checked_at = checked_at.filter(|&t| t <= time && time - t <= 3600)?;
         let window = |labels: [&str; 2], slot: &str| {
-            entry
-                .windows
+            windows
                 .iter()
                 .find(|w| {
                     w.scope.is_none()
@@ -646,6 +767,16 @@ impl Runtime {
             Some(status) => status.claimable(time).map(|c| c.kind),
             None => entry.reset_credits.as_ref().map(|_| "full"),
         }
+    }
+    /// The account's cards are about to be read again: the query is out, or was due moments ago.
+    pub fn cards_awaited(&self, id: &str, time: u64) -> bool {
+        self.is_running(id)
+            || self.entries.get(id).is_some_and(|entry| {
+                entry.state == "ready"
+                    && entry.checked_at.is_some_and(|t| {
+                        (INTERVAL + 1..=INTERVAL + 60).contains(&time.saturating_sub(t))
+                    })
+            })
     }
     /// A successful query of the last interval that nothing is refreshing.
     fn fresh(&self, id: &str, time: u64) -> Option<&Snapshot> {
@@ -693,6 +824,7 @@ impl Runtime {
     /// skips stays queued but is not shown as running.
     pub fn snapshot(&self, id: &str, time: u64, schedulable: bool) -> Snapshot {
         let mut snapshot = self.entries.get(id).cloned().unwrap_or_default();
+        snapshot.limited_until = self.limited(id, time).then_some(snapshot.next_update);
         let stale = snapshot
             .checked_at
             .is_some_and(|checked| time.saturating_sub(checked) > CACHE_TTL);
@@ -705,6 +837,25 @@ impl Runtime {
             snapshot.state = "stale";
             snapshot.message = "额度缓存已过期，等待重新查询";
         }
+        // The numbers of a later model response stand in for the query's, whatever became of the
+        // queries since; the rest of what a query reads keeps its own age.
+        let live = self
+            .entries
+            .get(id)
+            .and_then(Snapshot::live_windows)
+            .filter(|(at, _)| time.saturating_sub(*at) <= CACHE_TTL);
+        if let Some((at, mut windows)) = live {
+            windows.extend(
+                snapshot
+                    .windows
+                    .drain(..)
+                    .filter(|w| w.scope.is_some() || w.kind.is_some()),
+            );
+            snapshot.windows = windows;
+            snapshot.checked_at = Some(at);
+            snapshot.state = "ready";
+            snapshot.message = "额度已更新";
+        }
         snapshot.refreshing |= snapshot.queued && schedulable;
         snapshot
     }
@@ -713,12 +864,28 @@ impl Runtime {
         if entry.refreshing {
             // The query in flight may predate what the caller just changed; run once more after.
             entry.queued = true;
-        } else if entry.state != "rate_limited" {
+        } else if entry.state != "rate_limited" || entry.next_update <= time {
             entry.next_update = entry
                 .attempted_at
                 .map_or(time, |last| time.max(last.saturating_add(10)));
             entry.queued = true;
         }
+    }
+    /// A person asked for everything on a page. An account queried within the last 30 seconds has
+    /// nothing newer to tell, and asking again would only bring the endpoint's limit closer.
+    pub fn refresh(&mut self, id: &str, time: u64) {
+        if self
+            .attempted(id)
+            .is_none_or(|last| time.saturating_sub(last) >= MIN_INTERVAL)
+        {
+            self.request(id, time);
+        }
+    }
+    /// The usage endpoint limited this account's queries; until the wait is over none is sent.
+    pub fn limited(&self, id: &str, time: u64) -> bool {
+        self.entries.get(id).is_some_and(|entry| {
+            entry.state == "rate_limited" && !entry.refreshing && time < entry.next_update
+        })
     }
     /// Expiry of a Codex credit or Claude grant that a fresh successful query still offers.
     pub fn credit(&self, id: &str, credit_id: &str, time: u64) -> Option<Option<String>> {
@@ -791,7 +958,7 @@ impl Runtime {
     fn admit<A>(&mut self, id: &str, access: Result<A>, line: Option<f64>, time: u64) -> Option<A> {
         let entry = self.entries.entry(id.into()).or_default();
         entry.attempted_at = Some(time);
-        entry.queued = false;
+        entry.asked = std::mem::take(&mut entry.queued);
         entry.line = line;
         let Ok(access) = access else {
             self.complete(
@@ -830,20 +997,34 @@ impl Runtime {
             return;
         };
         #[cfg(test)]
-        let transport = self
-            .claude_transport
-            .unwrap_or(|_, _, _, _| Err("test transport not configured"));
+        let get = {
+            let transport = self
+                .claude_transport
+                .unwrap_or(|_, _, _, _| Err("test transport not configured"));
+            move |token: &str| {
+                transport(crate::claude_resets::USAGE_URL, Some(token), None, true)
+                    .map(|(status, body)| (status, body, None))
+            }
+        };
         #[cfg(not(test))]
-        let transport = crate::maintenance::http;
+        let get = |token: &str| {
+            crate::maintenance::http_retry(crate::claude_resets::USAGE_URL, Some(token), None, true)
+        };
         self.job = Some((
             id.into(),
-            std::thread::spawn(move || query_claude(access, transport, time)),
+            std::thread::spawn(move || query_claude(access, get, time)),
         ));
     }
     fn complete(&mut self, id: &str, outcome: Outcome, time: u64) {
         let entry = self.entries.entry(id.into()).or_default();
+        // The numbers are from when the query went out: a response sent, or an episode begun, while
+        // it was out is the later one.
+        let sent = entry
+            .attempted_at
+            .filter(|_| entry.refreshing)
+            .unwrap_or(time);
         if outcome.state == "ready" {
-            entry.checked_at = Some(time);
+            entry.checked_at = Some(sent);
             entry.windows = outcome.windows;
             let mut credits = outcome.credits;
             credits.merge(&entry.credits, entry.attempted_at.unwrap_or(time));
@@ -863,12 +1044,17 @@ impl Runtime {
         }
         entry.state = outcome.state;
         entry.message = outcome.message;
-        let delay = if entry.state == "ready" {
-            entry.pace(time).min(REFRESH)
+        // Model responses already tell how close the line is: the query keeps its ordinary pace
+        // then, for what only it reads.
+        let live = entry
+            .live
+            .is_some_and(|live| time.saturating_sub(live.at) <= INTERVAL);
+        entry.next_update = if entry.state == "ready" {
+            let pace = entry.pace(time);
+            sent.saturating_add(if live { REFRESH } else { pace.min(REFRESH) })
         } else {
-            outcome.delay
+            time.saturating_add(outcome.delay)
         };
-        entry.next_update = time.saturating_add(delay);
         if entry.queued && entry.state != "rate_limited" {
             entry.next_update = entry
                 .attempted_at
@@ -888,12 +1074,20 @@ impl Runtime {
             let outcome = job
                 .join()
                 .unwrap_or_else(|_| Outcome::failure("retry", "额度查询中断，稍后重试"));
-            self.finished.push((id.clone(), outcome.state));
+            let (state, retry_after) = (outcome.state, outcome.retry_after);
             self.complete(&id, outcome, time);
+            let entry = &self.entries[&id];
+            self.finished.push(Finished {
+                state,
+                asked: entry.asked,
+                wait: entry.next_update.saturating_sub(time),
+                retry_after,
+                id,
+            });
         }
     }
     /// Queries that finished since the last call, whoever polled them.
-    pub fn take_finished(&mut self) -> Vec<(String, &'static str)> {
+    pub fn take_finished(&mut self) -> Vec<Finished> {
         std::mem::take(&mut self.finished)
     }
     pub fn stop(&mut self, time: u64) {
@@ -971,6 +1165,7 @@ impl Runtime {
             credits: CreditReadings::default(),
             reset_credits: None,
             claude_resets: None,
+            retry_after: None,
         };
         self.complete(id, outcome, time);
     }
@@ -1015,6 +1210,7 @@ impl Runtime {
             claude_resets: resets
                 .filter(|r| r.get("credits").is_none())
                 .map(crate::claude_resets::parse),
+            retry_after: None,
         };
         self.complete(id, outcome, time);
     }
@@ -1088,6 +1284,7 @@ mod tests {
                 credits: CreditReadings::default(),
                 reset_credits: None,
                 claude_resets: None,
+                retry_after: None,
             };
             runtime.complete("a", outcome, 100);
             runtime.warmup_reading("a").unwrap()
@@ -1112,17 +1309,9 @@ mod tests {
     }
     #[test]
     fn independent_claude_query_only_uses_get_access_and_hides_auth_errors() {
-        fn read_only(
-            url: &str,
-            token: Option<&str>,
-            body: Option<&Value>,
-            usage: bool,
-        ) -> Result<(u16, Value)> {
-            assert_eq!(url, crate::claude_resets::USAGE_URL);
-            assert_eq!(token, Some("SYNTHETIC_ACCESS"));
-            assert!(body.is_none());
-            assert!(usage);
-            Ok((401, json!({"secret":"SYNTHETIC_DO_NOT_EXPOSE"})))
+        fn read_only(token: &str) -> Result<(u16, Value, Option<u64>)> {
+            assert_eq!(token, "SYNTHETIC_ACCESS");
+            Ok((401, json!({"secret":"SYNTHETIC_DO_NOT_EXPOSE"}), None))
         }
         let outcome = query_claude(
             ClaudeAccess {
@@ -1139,7 +1328,7 @@ mod tests {
                 token: "SYNTHETIC_ACCESS".into(),
                 expires_at: Some(100),
             },
-            |_, _, _, _| panic!("expired token must not call network"),
+            |_| panic!("expired token must not call network"),
             100,
         );
         assert_eq!(outcome.state, "expired");
@@ -1157,6 +1346,7 @@ mod tests {
             claude_resets: Some(crate::claude_resets::parse(
                 &json!({"cedar_ember":{"eligible":true,"grants":[{"resets_left":2}]}}),
             )),
+            retry_after: None,
         };
         let mut runtime = Runtime::default();
         runtime.complete("a", success(), 100);
@@ -1304,6 +1494,7 @@ mod tests {
                     ..Window::default()
                 }],
                 delay: INTERVAL,
+                retry_after: None,
             },
             100,
         );
@@ -1350,6 +1541,176 @@ mod tests {
         assert!(!runtime.due("a", 1029));
     }
 
+    #[test]
+    fn a_limited_claude_query_waits_as_long_as_the_endpoint_asks_within_bounds() {
+        let wait = |retry_after| {
+            let access = ClaudeAccess {
+                token: "SYNTHETIC_ACCESS".into(),
+                expires_at: None,
+            };
+            query_claude(access, |_| Ok((429, Value::Null, retry_after)), 1).delay
+        };
+        // Zero and none are what it sends while it goes on limiting.
+        assert_eq!([wait(None), wait(Some(0))], [LIMITED; 2]);
+        assert_eq!(wait(Some(20)), INTERVAL);
+        assert_eq!(wait(Some(420)), 420);
+        assert_eq!(wait(Some(86400)), LIMITED_MAX);
+    }
+
+    #[test]
+    fn a_later_model_response_stands_in_for_the_query_until_the_next_one() {
+        let mut runtime = Runtime::default();
+        let left = |r: &Runtime, time| r.automation_observation("a", time).map(|o| o.remaining);
+        runtime.record_reading(
+            "a",
+            (94., Some(9000)),
+            (88., Some(90000)),
+            Some(3.),
+            None,
+            1000,
+        );
+        // Sent before the query was answered: the query knows better.
+        runtime.observe_response("a", [0., 0.], 999);
+        assert_eq!(left(&runtime, 1000), Some(6.));
+        runtime.observe_response("a", [97., 88.], 1040);
+        // One sent earlier that is answered later changes nothing.
+        runtime.observe_response("a", [95., 88.], 1030);
+        assert_eq!(left(&runtime, 1045), Some(3.));
+        // The query is limited; responses go on telling.
+        let limited = Outcome {
+            delay: 900,
+            ..Outcome::failure("rate_limited", "synthetic")
+        };
+        runtime.complete("a", limited, 1050);
+        runtime.observe_response("a", [99., 88.], 1060);
+        assert_eq!(left(&runtime, 1061), Some(1.));
+        assert!(runtime.queried_observation("a", 1061).is_none());
+        assert!(runtime.limited("a", 1061));
+        let shown = serde_json::to_value(runtime.snapshot("a", 1061, true)).unwrap();
+        assert_eq!(
+            (&shown["state"], &shown["checked_at"]),
+            (&json!("ready"), &json!(1060))
+        );
+        // The reset times and the Fable week are the query's.
+        assert_eq!(shown["limited_until"], 1950);
+        assert_eq!(shown["windows"].as_array().unwrap().len(), 3);
+        assert_eq!(shown["windows"][0]["used_percent"], 99.);
+        assert_eq!(shown["windows"][0]["resets_at"], 9000);
+        assert_eq!(shown["windows"][2]["scope"], "Fable");
+        let order = runtime.order_reading("a", 1061).unwrap();
+        assert_eq!(
+            (order.checked_at, order.five.unwrap().remaining),
+            (1060, 1.)
+        );
+        // Nobody uses the account any more: the reading ages like a query's.
+        assert!(left(&runtime, 1361).is_none());
+        assert_eq!(runtime.snapshot("a", 1700, true).state, "rate_limited");
+        // Past its reset the window is a new one, whose own reset the next query names.
+        runtime.observe_response("a", [1., 88.], 9010);
+        assert_eq!(left(&runtime, 9011), Some(12.));
+        let order = runtime.order_reading("a", 9011).unwrap();
+        assert_eq!(order.five.unwrap().resets_at, None);
+        assert_eq!(order.week.unwrap().resets_at, Some(90000));
+        // A response that started in the old window says nothing once it is over.
+        let mut runtime = Runtime::default();
+        runtime.record_reading("a", (94., Some(9000)), (88., Some(90000)), None, None, 8800);
+        runtime.observe_response("a", [99., 88.], 8999);
+        assert_eq!(left(&runtime, 8999), Some(1.));
+        assert!(left(&runtime, 9001).is_none());
+    }
+
+    #[test]
+    fn an_account_whose_responses_tell_its_use_is_queried_at_the_ordinary_pace() {
+        let paced = |live: Option<u64>| {
+            let mut runtime = Runtime::default();
+            runtime.entries.entry("a".into()).or_default().line = Some(1.);
+            runtime.record_reading("a", (80., None), (50., None), None, None, 1000);
+            if let Some(at) = live {
+                runtime.observe_response("a", [94., 50.], at);
+            }
+            runtime.record_reading("a", (95., None), (50., None), None, None, 1300);
+            runtime.entries["a"].next_update - 1300
+        };
+        assert_eq!(paced(None), 40);
+        assert_eq!(paced(Some(1290)), REFRESH);
+        // Responses that stopped long ago leave the pace to the queries.
+        assert_eq!(paced(Some(999)), 40);
+    }
+
+    #[test]
+    fn a_page_refresh_leaves_out_what_was_just_read_and_what_is_limited() {
+        let mut runtime = Runtime::default();
+        runtime.complete("a", reading(50.), 1000);
+        runtime.entries.get_mut("a").unwrap().attempted_at = Some(1000);
+        runtime.refresh("a", 1029);
+        assert!(!runtime.requested("a"));
+        runtime.refresh("a", 1030);
+        assert!(runtime.requested("a") && runtime.due("a", 1030));
+        let limited = Outcome {
+            delay: 900,
+            ..Outcome::failure("rate_limited", "synthetic")
+        };
+        runtime.complete("a", limited, 1031);
+        runtime.refresh("a", 1500);
+        assert!(!runtime.requested("a") && runtime.limited("a", 1500));
+        // The wait is over, though nothing has asked yet.
+        runtime.refresh("a", 1931);
+        assert!(runtime.requested("a") && !runtime.limited("a", 1931));
+    }
+
+    #[test]
+    fn answers_to_requests_from_before_a_card_or_of_one_second_never_set_the_account_back() {
+        let mut runtime = Runtime::default();
+        let left = |r: &Runtime, time| r.automation_observation("a", time).map(|o| o.remaining);
+        // Sent in the same second, answered the other way round.
+        runtime.observe_response("a", [99., 50.], 1000);
+        runtime.observe_response("a", [98., 50.], 1000);
+        assert_eq!(left(&runtime, 1001), Some(1.));
+        runtime.restart("a", 1010);
+        assert!(runtime.unread("a"));
+        for sent in [1005, 1010] {
+            runtime.observe_response("a", [99., 50.], sent);
+            assert!(left(&runtime, 1012).is_none());
+        }
+        runtime.observe_response("a", [1., 50.], 1011);
+        assert_eq!(left(&runtime, 1012), Some(50.));
+        // A query answered in that second knows at least as much.
+        runtime.record_reading("a", (3., None), (50., None), Some(100.), None, 1011);
+        assert!(runtime.live_observation("a", 1012).is_none());
+        // Responses keep the core windows current, not what is known of Fable.
+        runtime.observe_response("a", [4., 50.], 4700);
+        assert!(runtime.order_reading("a", 4701).is_some());
+        assert!(runtime.order_fable("a", 4701).is_none());
+        assert_eq!(runtime.order_fable("a", 4600), Some(0.));
+    }
+
+    #[test]
+    fn cards_are_awaited_while_their_query_is_out_or_just_due_and_not_for_ever() {
+        let mut runtime = Runtime::default();
+        runtime.complete("a", reading(99.), 1000);
+        assert!(!runtime.cards_awaited("a", 1300));
+        assert!(runtime.cards_awaited("a", 1301) && runtime.cards_awaited("a", 1360));
+        assert!(!runtime.cards_awaited("a", 1361));
+        runtime.complete("a", Outcome::failure("retry", "offline"), 1310);
+        assert!(!runtime.cards_awaited("a", 1311));
+    }
+
+    #[test]
+    fn a_response_sent_while_a_query_is_out_is_the_later_reading() {
+        let mut runtime = Runtime::default();
+        runtime.admit("a", Ok(()), None, 1000);
+        runtime.observe_response("a", [99., 50.], 1001);
+        runtime.complete("a", reading(94.), 1004);
+        let left = |r: &Runtime| r.automation_observation("a", 1005).map(|o| o.remaining);
+        assert_eq!(left(&runtime), Some(1.));
+        // Its numbers date from when it went out, and so does the next one.
+        assert_eq!(
+            runtime.queried_observation("a", 1005).unwrap().checked_at,
+            1000
+        );
+        assert_eq!(runtime.entries["a"].next_update, 1000 + REFRESH);
+    }
+
     fn reading(used: f64) -> Outcome {
         Outcome {
             state: "ready",
@@ -1362,6 +1723,7 @@ mod tests {
             credits: CreditReadings::default(),
             reset_credits: None,
             claude_resets: None,
+            retry_after: None,
         }
     }
 

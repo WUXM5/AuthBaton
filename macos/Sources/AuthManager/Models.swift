@@ -671,6 +671,9 @@ struct QuotaStatus: Decodable, Equatable, Sendable {
     let resetCredits: QuotaResetCredits?
     let claudeResets: ClaudeResetStatus?
     var codexCredits: CodexUsageCredits? = nil
+    // The usage endpoint limits this account's queries until then. The numbers may still be current: model
+    // responses tell them too.
+    var limitedUntil: Double? = nil
 }
 struct CodexUsageCredits: Decodable, Equatable, Sendable {
     enum State: String, Decodable, Sendable { case available, empty, restricted }

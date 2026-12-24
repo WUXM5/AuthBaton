@@ -39,7 +39,8 @@ final class ServiceController: ObservableObject {
     @Published private(set) var accountBusy = false
     @Published private(set) var quotaRequests: Set<String> = []
     @Published private(set) var quotaErrors: [String: String] = [:]
-    private var quotaSweepPending = false
+    // Requests for more than one account under way: "" for whatever is due, or a tool.
+    private var quotaSweeps: Set<String> = []
     private var directoryTask: Task<Void, Never>?
     private var process: Process?
     private var lifetimePipe: Pipe?
@@ -376,9 +377,17 @@ final class ServiceController: ObservableObject {
         }
     }
 
+    // Whatever is due, when a page opens or the app comes forward.
     func refreshQuotaIfNeeded() async {
         guard isConnected else { return }
         await checkQuota()
+    }
+
+    // A person pressed refresh: every account of the tool (of both, without one) is asked for again. The service
+    // leaves out those it queried within the last 30 seconds and those the endpoint limits for now.
+    func refreshQuota(_ provider: String? = nil) async {
+        guard isConnected else { return }
+        for tool in provider.map({ [$0] }) ?? ["codex", "claude"] { await checkQuota(provider: tool) }
     }
 
     // Reads who the CLIs' default sign-ins belong to, for 「导入」 to show and name the account after.
@@ -398,21 +407,20 @@ final class ServiceController: ObservableObject {
         }
     }
 
-    func checkQuota(id: String? = nil) async {
+    func checkQuota(id: String? = nil, provider: String? = nil) async {
         if let id {
             guard quotaRequests.insert(id).inserted else { return }
         } else {
-            guard !quotaSweepPending else { return }
-            quotaSweepPending = true
+            guard quotaSweeps.insert(provider ?? "").inserted else { return }
         }
         defer {
             if let id { quotaRequests.remove(id) }
-            else { quotaSweepPending = false }
+            else { quotaSweeps.remove(provider ?? "") }
         }
         let path = socketPath
         do {
             let result = try await Task.detached {
-                try IPCClient.accounts(method: "accounts.quota", params: LoginParams(id: id), socketPath: path)
+                try IPCClient.accounts(method: "accounts.quota", params: LoginParams(provider: provider, id: id), socketPath: path)
             }.value
             if let next = result.directory { directory = next }
             if let id {

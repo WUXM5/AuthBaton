@@ -155,7 +155,7 @@ enum IPCClient {
     }
 
     static func accounts(method: String = "accounts.list", params: LoginParams? = nil, socketPath: String) throws -> AccountResult {
-        try fixture.accounts(method: method, id: params?.id, params: params)
+        try fixture.accounts(method: method, id: params?.id ?? (method == "accounts.quota" ? params?.provider : nil), params: params)
     }
 
     static func snapshot(socketPath: String) throws -> Snapshot {
@@ -354,7 +354,12 @@ enum Stub {
         await controller.refreshQuotaIfNeeded()
         precondition(IPCClient.fixture.count(sweepKey) == 1)
         precondition(controller.quotaRequests.isEmpty && !controller.accountBusy)
+        // A person's refresh asks for the accounts themselves, also while a page's own sweep is under way.
+        let pressed = Task { await controller.refreshQuota("claude") }
+        await waitForCall("accounts.quota:claude")
         IPCClient.fixture.release()
+        await pressed.value
+        precondition(IPCClient.fixture.count("accounts.quota:codex") == 0)
         await sweep.value
         precondition(controller.directoryError == nil)
         precondition(controller.accountError == existingAccountError)

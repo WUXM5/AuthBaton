@@ -273,7 +273,7 @@ struct ClaudeHomePage: View {
                 RefreshPill(checkedAt: entries.compactMap { $0.cli?.usage?.checkedAt }.max(), busy: service.isRefreshing) {
                     Task {
                         await service.refresh()
-                        await service.refreshQuotaIfNeeded()
+                        await service.refreshQuota("claude")
                     }
                 }
                 .fixedSize()

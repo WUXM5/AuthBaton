@@ -244,6 +244,9 @@ impl Accounts {
                 kind: "reset",
                 label: account.label.clone(),
             });
+            // The Code tab may have gone on with another account while the card was being used.
+            self.relay_pending_switch = None;
+            self.claude_desktop_relay.refilled(&id);
         }
         let unspent = matches!(outcome, ResetOutcome::NotSent | ResetOutcome::NoCredit);
         if let Some(latch) = self.db.automation.latches.get_mut(&id)
@@ -267,7 +270,7 @@ impl Accounts {
             self.notice = Some(message.into());
         }
         // The POST outcome is durable before querying again. Failed reads never redeem again.
-        self.quota.forget(&id);
+        self.quota.restart(&id, now());
     }
 
     pub fn reset_history(

@@ -175,7 +175,10 @@ pub enum RelayEvent {
     Observed {
         account_id: String,
         model: Option<String>,
-        primary_used: Option<f64>,
+        /// Used percent of the five-hour and the seven-day window, from the response's headers.
+        used: Option<[f64; 2]>,
+        /// When the request was sent.
+        at: u64,
         limited: bool,
     },
     Unauthorized {
@@ -736,6 +739,19 @@ impl Runtime {
         }
         state.following = Some(id.into());
         Some(NativeFollow(ctx.clone()))
+    }
+
+    /// A card was used on `id`: it is no longer out of quota, and requests that moved on from it
+    /// meanwhile come back.
+    pub fn refilled(&self, id: &str) {
+        let Some(ctx) = &self.ctx else {
+            return;
+        };
+        let mut state = ctx.state.write().unwrap();
+        state.cooldowns.remove(id);
+        if state.active.as_ref().is_some_and(|a| a.id == id) {
+            state.override_active = None;
+        }
     }
 
     /// A lease is waiting for the token that replaces a refused one.
@@ -1727,8 +1743,7 @@ fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) -> bool {
     {
         let mut state = ctx.state.write().unwrap();
         let handoff = if let Some(ticket) = outcome.probe {
-            // The same 90% usage level that triggers a quota refresh in Accounts. When both
-            // windows are below it a single successful probe is sufficient.
+            // When both windows are below 90% a single successful probe is sufficient.
             let headroom = outcome.rl_5h.is_some()
                 && outcome.rl_7d.is_some()
                 && primary_used.is_some_and(|used| used < 90.0);
@@ -1790,10 +1805,16 @@ fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) -> bool {
             account_id: outcome.id.clone(),
         });
     } else if primary_used.is_some() || outcome.status == 429 || model.is_some() {
+        let percent = |used: f64| (used * 100.0).clamp(0.0, 100.0);
         ctx.push_event(RelayEvent::Observed {
             account_id: outcome.id.clone(),
             model: model.clone(),
-            primary_used: primary_used.or_else(|| (outcome.status == 429).then_some(100.0)),
+            // One window alone does not tell how much the account has left.
+            used: outcome
+                .rl_5h
+                .zip(outcome.rl_7d)
+                .map(|(five, week)| [percent(five), percent(week)]),
+            at: unix_secs().saturating_sub(outcome.ms.unwrap_or(0).div_ceil(1000)),
             limited: outcome.status == 429,
         });
     }

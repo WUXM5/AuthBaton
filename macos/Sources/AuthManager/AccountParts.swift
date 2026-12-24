@@ -460,7 +460,8 @@ struct AccountMenuItems: View {
 
 @MainActor @ViewBuilder func quotaRefreshItem(_ account: ManagedAccount, _ service: ServiceController) -> some View {
     let querying = service.quotaRequests.contains(account.id) || account.usage?.refreshing == true
-    Button(querying ? "正在查询额度…" : "查询额度") { Task { await service.checkQuota(id: account.id) } }.disabled(querying)
+    Button(querying ? "正在查询额度…" : account.limitedNote ?? "查询额度") { Task { await service.checkQuota(id: account.id) } }
+        .disabled(querying || account.limitedNote != nil)
 }
 
 // For an account the centre renews, logging in again updates the centre's login.

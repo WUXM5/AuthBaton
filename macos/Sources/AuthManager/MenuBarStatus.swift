@@ -244,7 +244,7 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
         let service = ServiceController.shared
         Task {
             await service.refresh()
-            await service.refreshQuotaIfNeeded()
+            await service.refreshQuota()
         }
     }
 

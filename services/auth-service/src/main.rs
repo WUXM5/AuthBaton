@@ -320,7 +320,11 @@ fn response(
                         manager.forget_strategy(params.confirm == Some(true))?
                     }
                     "accounts.clients" => manager.refresh_clients()?,
-                    "accounts.quota" => manager.request_quota(params.id.as_deref())?,
+                    // One account, every account of a tool, or whatever is due.
+                    "accounts.quota" => match (params.id.as_deref(), params.provider.as_deref()) {
+                        (None, Some(provider)) => manager.refresh_quota(provider)?,
+                        (id, _) => manager.request_quota(id)?,
+                    },
                     "accounts.warmup" => manager.configure_warmup(
                         params.id.as_deref().ok_or("缺少账号标识")?,
                         params.enabled.ok_or("缺少预热开关")?,
