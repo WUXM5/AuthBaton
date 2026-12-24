@@ -159,6 +159,14 @@ extension ManagedAccount {
         }
     }
 
+    // The quota could not be asked for over this connection, and when it is tried again by itself.
+    var connectionNote: String {
+        let seconds = (usage?.retryAt ?? 0) - Date.now.timeIntervalSince1970
+        // The page draws again every ten seconds, so the count goes in tens.
+        let when = seconds <= 0 ? "马上" : seconds < 60 ? "\(Int((seconds / 10).rounded(.up)) * 10) 秒后" : When.text(usage!.retryAt!)
+        return "网络连接失败，" + when + "重试"
+    }
+
     // Short status for the quota line; stale or unknown quota is muted, not alarming.
     var quotaCaption: String? {
         guard let usage else { return "还没查额度" }
@@ -168,9 +176,13 @@ extension ManagedAccount {
         case "pending": return "正在查额度"
         case "expired": return "等续期后再查"
         case "rate_limited": return limitedNote ?? "查询被限流"
+        case "forbidden": return connectionNote
         default: return usage.windows.isEmpty ? "额度暂不可查" : "显示上次结果"
         }
     }
+
+    // The menu bar's panel has no room for when it is tried again.
+    var quotaCaptionShort: String? { quotaCaption.map { String($0.prefix { $0 != "，" }) } }
 
     var codexResetCards: [QuotaResetCredit] {
         (usage?.resetCredits?.details ?? []).filter(\.available)

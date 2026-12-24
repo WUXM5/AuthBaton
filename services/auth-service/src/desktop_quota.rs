@@ -87,10 +87,12 @@ struct AccountRow {
     message: &'static str,
     checked_at: Option<u64>,
     windows: Vec<Window>,
-    /// Ciphertext hash at the last 401/403, so a desktop refresh can be tried again.
+    /// Ciphertext hash at the last 401, so a desktop refresh can be tried again.
     blocked_hash: Option<[u8; 32]>,
     retry_at: Option<Instant>,
     unauthorized: bool,
+    /// Queries answered 403 in a row.
+    refused: u32,
 }
 
 struct State {
@@ -527,6 +529,11 @@ fn run_job(job: Job, shared: &Shared, fetch: Fetch) {
             row.checked_at = Some(unix_secs());
             // Only a refusal's wait is cut short by a new cache; the other waits run their time.
             row.unauthorized = matches!(outcome, Query::Unauthorized);
+            row.refused = if matches!(outcome, Query::Refused) {
+                row.refused + 1
+            } else {
+                0
+            };
             match outcome {
                 Query::Ready(windows) => {
                     row.state = "ready";
@@ -550,6 +557,13 @@ fn run_job(job: Job, shared: &Shared, fetch: Fetch) {
                     row.blocked_hash = hash;
                     row.retry_at = Some(now + UNAUTHORIZED_WAIT);
                     state.due.insert(account, now + UNAUTHORIZED_WAIT);
+                }
+                Query::Refused => {
+                    let wait = Duration::from_secs(quota::refused_wait(row.refused));
+                    row.state = "error";
+                    row.message = "网络连接失败，稍后自动重试";
+                    row.retry_at = Some(now + wait);
+                    state.due.insert(account, now + wait);
                 }
                 Query::Limited => {
                     row.state = "limited";
@@ -580,6 +594,8 @@ enum Query {
     Ready(Vec<Window>),
     NoToken,
     Unauthorized,
+    /// A 403: where the request came from is not let in, whoever it is for (`quota::refused_wait`).
+    Refused,
     Limited,
     Error(&'static str),
 }
@@ -610,7 +626,8 @@ fn query_file(
             Ok(windows) => Query::Ready(windows),
             Err(_) => Query::Error("没有读到额度窗口"),
         },
-        Ok((401 | 403, _)) => Query::Unauthorized,
+        Ok((401, _)) => Query::Unauthorized,
+        Ok((403, _)) => Query::Refused,
         Ok((429, _)) => Query::Limited,
         Ok(_) => Query::Error("额度暂时读不到"),
         Err(message) => Query::Error(message),
@@ -852,6 +869,7 @@ impl AccountRow {
             blocked_hash: None,
             retry_at: None,
             unauthorized: false,
+            refused: 0,
         }
     }
 }
@@ -1358,8 +1376,13 @@ mod tests {
 
     #[test]
     fn a_new_cache_after_a_refusal_is_tried_once_then_waits() {
-        // What the try of the new cache meets: a rate limit, an endpoint that cannot be reached.
-        for (status, url, state) in [(429, USAGE_URL, "limited"), (200, "unreachable", "error")] {
+        // What the try of the new cache meets: a rate limit, a way out that is not let in, an
+        // endpoint that cannot be reached.
+        for (status, url, state) in [
+            (429, USAGE_URL, "limited"),
+            (403, USAGE_URL, "error"),
+            (200, "unreachable", "error"),
+        ] {
             let mut quota = Quota::testing();
             quota.set_enabled(true);
             let key = derive_key(b"synthetic-safe-storage").unwrap();
@@ -1407,6 +1430,11 @@ mod tests {
             let field = quota.account_field(&candidate, false).unwrap();
             assert_eq!(field["state"], state);
             assert_eq!(TEST_CALLS.load(Ordering::SeqCst), 2, "{state}");
+            // A 403 is not the login's doing: half a minute, not six hours.
+            if status == 403 {
+                let again = quota.shared.state.lock().unwrap().rows[account].retry_at;
+                assert!(again.unwrap() <= Instant::now() + Duration::from_secs(30));
+            }
             let _ = fs::remove_dir_all(&root);
         }
     }
