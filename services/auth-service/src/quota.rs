@@ -32,8 +32,6 @@ pub fn refused_wait(times: u32) -> u64 {
 const REFUSED: &str = "网络连接失败，稍后自动重试";
 /// Readings this old no longer shape the burn rate; long enough that whole-percent steps average out.
 const LOOKBACK: u64 = 600;
-/// A card this close to lapsing is spent by the strategy without waiting for the line.
-pub const EXPIRY_LEAD: u64 = 1800;
 
 #[derive(Clone, Default, Serialize)]
 pub struct Window {
@@ -812,27 +810,28 @@ impl Runtime {
         if let Some(status) = &entry.claude_resets {
             return status.claimable(time).map(|c| c.grant_id.clone());
         }
-        let credits = entry.reset_credits.as_ref()?;
-        if credits.available_count == 0 {
-            return None;
-        }
-        credits
-            .details
-            .as_ref()?
-            .iter()
-            .filter(|c| c.available())
-            .filter_map(|c| {
-                let expiry = crate::resets::parse_expiry(c.expires_at.as_deref()?)?;
-                (expiry > time + 30).then_some((expiry, c.id.clone()))
-            })
-            .min_by_key(|c| c.0)
-            .map(|c| c.1)
+        entry.reset_credits.as_ref()?.earliest(time).map(|c| c.1)
     }
-    /// The card `automatic_credit` would spend, when it lapses within `EXPIRY_LEAD` seconds.
-    pub fn expiring_credit(&self, id: &str, time: u64) -> Option<String> {
-        let credit = self.automatic_credit(id, time)?;
-        let expiry = crate::resets::parse_expiry(&self.credit(id, &credit, time)??)?;
-        (expiry <= time + EXPIRY_LEAD).then_some(credit)
+    /// The card `automatic_credit` would spend and when it lapses, from the last successful query
+    /// within the hour: the queue keeps its order while the next one is out.
+    pub fn next_card(&self, id: &str, time: u64) -> Option<crate::card_timing::Card> {
+        let entry = self.entries.get(id)?;
+        entry
+            .checked_at
+            .filter(|&t| t <= time && time - t <= 3600)?;
+        let (lapses_at, kind) = match &entry.claude_resets {
+            Some(status) => {
+                let next = status.claimable(time)?;
+                let end = crate::resets::parse_expiry(next.ends_at.as_deref()?)?;
+                (end, next.kind)
+            }
+            None => (entry.reset_credits.as_ref()?.earliest(time)?.0, "full"),
+        };
+        Some(crate::card_timing::Card {
+            lapses_at,
+            five: matches!(kind, "session" | "full"),
+            week: matches!(kind, "weekly" | "full"),
+        })
     }
     /// `schedulable`: whether the scheduler would pick this account now. A request for one it
     /// skips stays queued but is not shown as running.

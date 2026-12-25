@@ -1653,8 +1653,14 @@ fn the_fable_week_moves_the_claude_login_only_while_claude_code_uses_fable() {
     assert_eq!(m.strategy_action(&m.db.accounts[2], &depleted), crate::automation::Action::None);
     assert!(m.automation.account_messages["e"].contains("额度充足"));
     m.claude_mod.fable_at = None;
-    // Claude's queue follows the weeks by default: d has more week to use before the same reset, so
-    // it comes first; in the person's order c does.
+    // Claude's queue follows the weeks by default. c's card lapses a day before the weeks reset, so
+    // c comes first while its rule spends cards.
+    assert_eq!(
+        m.strategy_action(&m.db.accounts[2], &depleted),
+        crate::automation::Action::Switch("c".into())
+    );
+    // Without the card d has more week to use before the same reset; in the person's order c leads.
+    m.db.automation.config.accounts[0].order = Order::SwitchOnly;
     assert_eq!(
         m.strategy_action(&m.db.accounts[2], &depleted),
         crate::automation::Action::Switch("d".into())

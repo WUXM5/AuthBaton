@@ -73,7 +73,8 @@ enum RelayRules {
         }
         if !switching.isEmpty { points.append("见底换号时，从第 1 位往下找第一个没见底、能换的同类账号。" + switching.joined(separator: "；") + "。") }
         if joined.contains(where: \.order.resets) {
-            points.append("设成先重置、先换号或只重置的账号会自动用掉重置卡，不逐次弹窗：见底时用；卡离到期不到 30 分钟、额度用过时也会用。"
+            points.append("设成先重置、先换号或只重置的账号会自动用掉重置卡，不逐次弹窗：见底时用；卡离到期不到 30 分钟、额度用过时也会用。卡快到期时，见底会先用卡、不换号。"
+                          + (joined.contains { $0.order.resets && tool($0.id) == "codex" } ? "快到期的 Codex 卡如果用了反而少额度，就让它过期。" : "")
                           + (joined.contains { $0.order.resets && tool($0.id) == "claude" } ? "Claude 账号用的是官方排的下一张，不能选类别。" : ""))
         } else {
             points.append("没有账号会自动用重置卡。")
@@ -396,9 +397,9 @@ enum RelayOrderCopy {
             return "根据 Gemini 额度的消耗速度和重置时间，优先使用富余时间更少的账号。见底时才按队列换号。"
         }
         if provider == "claude" {
-            return early + "通常优先用富余时间少的账号。备用容量不足且周额度来得及用完时，优先用周余量多的账号。"
+            return early + "通常优先用富余时间少的账号，重置卡快到期也算。备用容量不足且周额度来得及用完时，优先用周余量多的账号。"
         }
-        return "根据消耗速度和重置时间，优先使用富余时间更少的账号。"
+        return "根据消耗速度、重置时间和重置卡到期时间，优先使用富余时间更少的账号。"
             + "只有在 Codex 没有任务运行时，才可能在见底前换号。"
     }
 
@@ -502,8 +503,10 @@ struct RelayOrderNotes: View {
         let text: String
         if let first = urgent.first {
             let week = first.primaryWindows.first(where: \.isWeek)
-            let resets = queue.accounts.first { $0.id == first.id }?.weekResetsAt
-                .flatMap { When.due(Date(timeIntervalSince1970: $0)) }.map { " \($0.clockText("重置"))，" } ?? ""
+            let place = queue.accounts.first { $0.id == first.id }
+            let resets = (place?.cardLapsesAt ?? place?.weekResetsAt)
+                .flatMap { When.due(Date(timeIntervalSince1970: $0)) }
+                .map { place?.cardLapsesAt == nil ? " \($0.clockText("重置"))，" : "重置卡 \($0.clockText("到期"))，" } ?? ""
             let who = urgent.count > 1 ? "\(first.displayName) 等 \(urgent.count) 个账号的周额度"
                 : "\(first.displayName) 周额度" + (week.map { "还剩 \($0.remaining)%，" } ?? "") + resets
             text = who + "富余时间紧张。" + resume

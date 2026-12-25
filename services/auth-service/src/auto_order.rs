@@ -73,6 +73,20 @@ pub struct Window {
     pub remaining: f64,
     pub resets_at: Option<u64>,
 }
+impl Window {
+    /// The window as it stands now: one whose reset time has passed is full again, whatever the
+    /// reading said.
+    pub fn at(self, now: u64) -> Window {
+        if self.resets_at.is_some_and(|t| t <= now) {
+            Window {
+                remaining: 100.0,
+                resets_at: None,
+            }
+        } else {
+            self
+        }
+    }
+}
 /// A successful quota reading of the five-hour and seven-day windows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reading {
@@ -169,6 +183,16 @@ pub struct Pace {
     pub k: f64,
     pub r: f64,
 }
+impl Pace {
+    /// Week percent above its line an account can use in one five-hour window.
+    fn window(self, floor: f64) -> f64 {
+        (self.k * (100.0 - floor)).min(5.0 * self.r).max(1.0)
+    }
+    /// The same per hour of the clock, over days: a person is awake for part of them.
+    pub fn hourly(self, floor: f64) -> f64 {
+        self.window(floor) / 5.0 * AWAKE
+    }
+}
 /// Paces of one tool's accounts: each account's own readings, smoothed toward the defaults and, for r,
 /// toward the tool's average while the account has little use of its own.
 pub fn paces(rates: &HashMap<String, Rates>, ids: &[String], today: u64) -> HashMap<String, Pace> {
@@ -208,6 +232,16 @@ pub struct Input {
     /// The week reset an earlier reading named, for a reading that lacks one.
     pub week_cache: Option<u64>,
 }
+impl Input {
+    /// When the week resets, from the reading or else the time an earlier one named.
+    pub fn week_reset(&self, now: u64) -> Option<u64> {
+        let week = self.reading?.week?.at(now);
+        week.resets_at.or_else(|| {
+            self.week_cache
+                .filter(|&t| t > now && week.remaining < 99.5)
+        })
+    }
+}
 /// Why an account sits where it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
@@ -236,6 +270,9 @@ pub struct Scored {
     /// When the five-hour window resets; a cooling account waits for it in its place.
     pub refill_at: Option<u64>,
     pub cooling: bool,
+    /// When a card on the account lapses, while that comes before its week resets and the queue
+    /// goes by it: `slack` and `t7d` are then up to the card, `week_resets_at` is still the week's.
+    pub card_lapses_at: Option<u64>,
 }
 fn hours(from: u64, to: u64) -> f64 {
     to.saturating_sub(from) as f64 / 3600.0
@@ -280,6 +317,7 @@ fn score(input: &Input, now: u64) -> Scored {
         five_left: None,
         refill_at: None,
         cooling: false,
+        card_lapses_at: None,
     };
     let Some(reading) = input.reading else {
         if !input.ready {
@@ -287,23 +325,9 @@ fn score(input: &Input, now: u64) -> Scored {
         }
         return s;
     };
-    // A window whose reset time has passed is full again, whatever the reading said.
-    let passed = |w: Window| {
-        if w.resets_at.is_some_and(|t| t <= now) {
-            Window {
-                remaining: 100.0,
-                resets_at: None,
-            }
-        } else {
-            w
-        }
-    };
-    let five = reading.five.map(passed);
-    let week = reading.week.map(passed);
-    let week_at = week.and_then(|w| {
-        w.resets_at
-            .or_else(|| input.week_cache.filter(|&t| t > now && w.remaining < 99.5))
-    });
+    let five = reading.five.map(|w| w.at(now));
+    let week = reading.week.map(|w| w.at(now));
+    let week_at = input.week_reset(now);
     s.week_left = week.map(|w| w.remaining);
     s.five_left = five.map(|w| w.remaining);
     s.week_resets_at = week_at;
@@ -336,7 +360,7 @@ fn score(input: &Input, now: u64) -> Scored {
         return s;
     };
     let Pace { k, r } = input.pace;
-    let w_eff = (k * (100.0 - floor)).min(5.0 * r).max(1.0);
+    let w_eff = input.pace.window(floor);
     let (w_now, blocked) = match (u5h, t5h) {
         (Some(u5h), Some(t5h)) => {
             let w_now = u7d.min(k * u5h).min(r * t5h);
@@ -463,13 +487,21 @@ impl Scored {
     pub fn reason(&self, now: u64) -> String {
         match self.why {
             Why::Slack => {
-                let week = format!(
+                let mut week = format!(
                     "周额度还剩 {}，{}，按历史消耗速度预计 {}后到见底线，{}",
                     percent(self.week_left.unwrap_or(0.0)),
-                    when("", self.week_resets_at.unwrap_or(now), now, "重置"),
+                    // Only a card can place a week that has not started.
+                    self.week_resets_at
+                        .map_or("还没开始计时".into(), |at| when("", at, now, "重置")),
                     span_hours(self.need.unwrap_or(0.0)),
                     self.slack_text(),
                 );
+                if let Some(at) = self.card_lapses_at {
+                    week = format!(
+                        "{}，按它到期的时间排。{week}",
+                        when("重置卡", at, now, "到期")
+                    );
+                }
                 if self.cooling {
                     format!("5 小时额度见底，等待回满。{week}")
                 } else {
@@ -487,8 +519,12 @@ impl Scored {
             Why::FiveAfterWeek => "5 小时额度见底，周额度重置前不会回满".into(),
         }
     }
-    /// "周额度明天 14:00 重置", as the record and the hover write the week reset.
+    /// "周额度明天 14:00 重置", as the record and the hover write the week reset, or
+    /// "重置卡明天 14:00 到期" where the queue goes by the card.
     pub fn week_due(&self, now: u64) -> String {
+        if let Some(at) = self.card_lapses_at {
+            return when("重置卡", at, now, "到期");
+        }
         when("周额度", self.week_resets_at.unwrap_or(now), now, "重置")
     }
 }

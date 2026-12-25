@@ -464,6 +464,8 @@ struct QueueStatus: Decodable, Equatable, Sendable {
     struct Place: Decodable, Equatable, Sendable {
         let id: String
         var weekResetsAt: Double? = nil
+        // Only while the queue goes by a card that lapses before the week resets.
+        var cardLapsesAt: Double? = nil
         // One sentence on why it sits there, for the row's hover.
         let reason: String
         // "up" or "down" on an account the last reordering moved.
@@ -805,7 +807,7 @@ struct ResetHistoryEntry: Decodable, Identifiable, Sendable {
     let message: String
     let trigger: Trigger?
     let retry: Bool
-    struct Trigger: Decodable, Sendable { let remainingPercent: Double; let thresholdPercent: Int; let expiring: Bool? }
+    struct Trigger: Decodable, Sendable { let remainingPercent: Double; let thresholdPercent: Int; let expiring: Bool?; let early: Bool? }
     var sourceLabel: String {
         switch source { case "automatic": "自动"; case "manual": "手动"; default: "旧记录 · 来源未知" }
     }

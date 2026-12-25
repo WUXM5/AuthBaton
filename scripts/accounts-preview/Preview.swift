@@ -65,7 +65,7 @@ import Vision
     func resetHistory(accountID: String?, before: String? = nil) async throws -> ResetHistoryPage {
         let page = try Fixture.decoder.decode(ResetHistoryPage.self, from: Data(#"{"entries":[{"id":"s-3:0","account_id":"synthetic-p","account_label":"Codex · 个人","source":"automatic","started_at":1790265600,"finished_at":1790265602,"outcome":"reset","message":"已用 1 张重置卡，将重新查询用量和剩余张数","trigger":{"remaining_percent":63.0,"threshold_percent":2,"expiring":true},"retry":false},{"id":"s-1:0","account_id":"synthetic-p","account_label":"Codex · 个人","source":"automatic","started_at":1790179200,"finished_at":1790179202,"outcome":"reset","message":"已用 1 张重置卡，将重新查询用量和剩余张数","trigger":{"remaining_percent":1.2,"threshold_percent":2},"retry":false},{"id":"s-2:0","account_id":"synthetic-p","account_label":"Codex · 个人","source":"legacy","started_at":1790089000,"finished_at":null,"outcome":"reset","message":"旧版本的记录没保存来源和结果时间","trigger":null,"retry":false}],"next_cursor":null,"total":3}"#.utf8))
         guard historyOrder else { return page }
-        let order = try Fixture.decoder.decode(ResetHistoryPage.self, from: Data(#"{"entries":[{"id":"s-5:0","account_id":"c-a","account_label":"a***@team.dev","source":"automatic","started_at":1790389804,"finished_at":1790389806,"outcome":"switch_back","message":"换回 a***@team.dev：周额度明天 14:00 重置，还剩 45%","trigger":null,"retry":false,"provider":"claude"},{"id":"s-4:0","account_id":"synthetic-p","account_label":"Codex · 12345678（个人）","source":"automatic","started_at":1790349322,"finished_at":1790349324,"outcome":"card_kept","message":"没用重置卡：周额度明天 11:00 自然重置，换到 Codex · nova","trigger":null,"retry":false,"provider":"codex"}],"next_cursor":null,"total":2}"#.utf8))
+        let order = try Fixture.decoder.decode(ResetHistoryPage.self, from: Data(#"{"entries":[{"id":"s-6:0","account_id":"c-b1","account_label":"beta-1","source":"automatic","started_at":1790393404,"finished_at":1790393406,"outcome":"reset","message":"已用 1 张重置卡，将重新查询用量和剩余张数","trigger":{"remaining_percent":2.0,"threshold_percent":3,"early":true},"retry":false},{"id":"s-5:0","account_id":"c-a","account_label":"a***@team.dev","source":"automatic","started_at":1790389804,"finished_at":1790389806,"outcome":"switch_back","message":"换回 a***@team.dev：周额度明天 14:00 重置，还剩 45%","trigger":null,"retry":false,"provider":"claude"},{"id":"s-4:0","account_id":"synthetic-p","account_label":"Codex · 12345678（个人）","source":"automatic","started_at":1790349322,"finished_at":1790349324,"outcome":"card_kept","message":"没用重置卡：周额度明天 11:00 自然重置，换到 Codex · nova","trigger":null,"retry":false,"provider":"codex"}],"next_cursor":null,"total":3}"#.utf8))
         return ResetHistoryPage(entries: order.entries + page.entries, nextCursor: nil, total: page.total + order.total)
     }
     func clearLogin() { login = nil; loginTarget = nil; loginError = nil }
@@ -240,12 +240,13 @@ enum Fixture {
     // Claude's queue as the service ranks it in auto order (12-01, Gemini 稿 PendingGemOrderQueue). "order": ranked by the
     // weeks, a*** first with its five hours used up, beta-2 moved up and next, beta-3 (in use) moved down; "orderback":
     // a*** refilled, the queue waiting out the shortest stay to switch back to it ("orderbackother": across Teams); "orderhold": the person's order held;
-    // "orderurgent": held, with little slack left for a***; "ordernotice": the one-time notice; "orderrulesoff":
+    // "orderurgent": held, with little slack left for a*** ("orderurgentcard": for its card's lapse); "ordernotice": the one-time notice; "orderrulesoff":
     // Claude's relay off (its confirmation adds auto order).
     static func order(_ data: inout [String: Any], _ scenario: String, now: Double) {
         let format = ISO8601DateFormatter()
         func at(_ seconds: Double) -> String { format.string(from: Date(timeIntervalSince1970: now + seconds)) }
-        let held = scenario == "orderhold" || scenario == "orderurgent"
+        let urgent = scenario.hasPrefix("orderurgent")
+        let held = scenario == "orderhold" || urgent
         let back = scenario.hasPrefix("orderback")
         let cooling = !held && !back
         // Five hours left and back in, week left and reset in, slack in hours.
@@ -289,12 +290,13 @@ enum Fixture {
                 place["week_resets_at"] = now + read.weekIn
                 place["slack_hours"] = read.slack
                 place["refill_at"] = now + read.fiveIn
+                if scenario == "orderurgentcard", id == "c-a" { place["card_lapses_at"] = now + 3 * 3600 }
             }
             return place
         }
         var queue: [String: Any] = ["on": true, "notice": scenario == "ordernotice", "accounts": places, "moved_at": now - 120,
-                                    "urgent": scenario == "orderurgent" ? ["c-a"] : [String]()]
-        if held { queue["hold_until"] = now + (scenario == "orderurgent" ? 6.25 : 9.7) * 3600 }
+                                    "urgent": urgent ? ["c-a"] : [String]()]
+        if held { queue["hold_until"] = now + (urgent ? 6.25 : 9.7) * 3600 }
         let why = "a***@team.dev 的周额度明天 14:00 重置，还剩 48%，富余约 2 小时"
         if back {
             // orderbackother: a*** in another organisation than beta-3.
@@ -2990,9 +2992,11 @@ extension NSWindow {
         text = RelayRules.confirmation([rule("claude-a", .resetFirst), rule("codex-a", .switchOnly)], tool: tool).joined()
         check.expect(text.contains("会自动用掉重置卡") && text.contains("官方排的下一张") && !text.contains("没有账号会自动用重置卡"),
                      "有 Claude 账号会重置：写明会用卡、用的是官方排的下一张")
+        check.expect(text.contains("卡快到期时，见底会先用卡、不换号") && !text.contains("快到期的 Codex 卡"), "写明快到期的卡见底先用；Codex 只换号时不提 Codex 的卡")
         text = RelayRules.confirmation([rule("codex-a", .resetOnly), rule("claude-a", .switchOnly, on: false)], tool: tool).joined()
         check.expect(text.contains("会自动用掉重置卡") && !text.contains("官方") && !text.contains("换号按接力顺序") && !text.contains("Fable"),
                      "只有 Codex 只重置：不提换号、Claude 的卡和 Fable")
+        check.expect(text.contains("快到期的 Codex 卡如果用了反而少额度，就让它过期"), "Codex 会用卡：写明亏本时不用")
         text = RelayRules.confirmation([rule("claude-a", .resetOnly, on: false)], tool: tool).joined()
         check.expect(text.contains("现在没有账号参与") && !text.contains("见底线"), "没有账号参与：只说现在什么都不会自动做")
         // The same answer from the service is not news: the directory is published only when it changes.
@@ -3834,7 +3838,7 @@ extension NSWindow {
         check.expect(sameRow("第2位", "beta-2") && sameRow("第3位", "beta-3") && sameRow("第4位", "beta-1"), "队列行按服务顺序：beta-2 第 2 位，beta-3 第 3 位，beta-1 第 4 位")
         check.expect(Driver.count("第3位") >= 2, "在用卡底下也写第 3 位（和队列一致）")
         check.expect(RelayOrderCopy.title == "按周额度富余时间自动排序"
-                     && RelayOrderCopy.explanation("claude") == "当前账号未见底也可能提前切换。通常优先用富余时间少的账号。备用容量不足且周额度来得及用完时，优先用周余量多的账号。手动调整后保持 10 小时。",
+                     && RelayOrderCopy.explanation("claude") == "当前账号未见底也可能提前切换。通常优先用富余时间少的账号，重置卡快到期也算。备用容量不足且周额度来得及用完时，优先用周余量多的账号。手动调整后保持 10 小时。",
                      "Claude 排序标题和完整说明")
         check.expect(RelayOrderCopy.explanation("antigravity").contains("见底时才按队列换号")
                      && !RelayOrderCopy.explanation("antigravity").contains("提前"), "Gemini 仅在见底时接力")
@@ -4022,6 +4026,9 @@ extension NSWindow {
         Fixture.load("orderurgent", into: state)
         check.visible("富余时间紧张", "有号富余时间紧张：同一条变琥珀点名")
         check.visible("还剩48%", "点名的号写周额度还剩多少")
+        Fixture.load("orderurgentcard", into: state)
+        check.expect(Driver.visible("到期，富余时间紧张") && !Driver.visible("重置，富余时间紧张", wait: 0.3), "按重置卡排的号写卡几点到期，不写周重置")
+        Fixture.load("orderurgent", into: state)
         print("  → 撤销拖动连保持一起撤回")
         let directory = state.directory!
         let before = directory.relayRules("claude").map(\.id)
@@ -4073,6 +4080,7 @@ extension NSWindow {
         check.expect(Driver.visible("已换回") && Driver.visible("已换号"), "两种新结果有标签")
         check.expect(Driver.visible("原因") && Driver.visible("换回a***@team.dev") && Driver.visible("没用重置卡"), "消息行叫「原因」，写服务给的话")
         check.expect(!Driver.visible("未提交", wait: 0.3), "不再显示成「未提交」")
+        check.visible("已见底，重置卡快到期", "见底时先用快到期的卡：触发原因写清楚")
         Driver.press("完成", .exact)
     }
     section(57, "菜单栏（12-01 Gemini 稿）：保持期间富余时间紧张的账号并进「N 件事要处理」；没保持时不点名；换号列表跟队列顺序") {

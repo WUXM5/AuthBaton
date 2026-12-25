@@ -524,6 +524,175 @@ fn at_the_line_a_card_whose_window_resets_soon_is_kept_and_the_login_moves_inste
     );
 }
 
+/// The week resets in `week` hours with `used` percent used; the full card lapses in `card` seconds.
+fn read_card(m: &mut Accounts, id: &str, (used, week): (f64, u64), card: u64) {
+    let ends = super::desktop_boundary_tests::iso(now() + card);
+    let resets = if m
+        .db
+        .accounts
+        .iter()
+        .any(|a| a.id == id && a.provider == "codex")
+    {
+        json!({"available_count":2,"credits":[
+            {"id":"card-1","reset_type":"codex_rate_limits","status":"available","expires_at":ends},
+            {"id":"card-2","reset_type":"codex_rate_limits","status":"available","expires_at":ends}]})
+    } else {
+        let mut full = grant(json!(["five_hour", "seven_day"]), None);
+        full["cedar_ember"]["grants"][0]["ends_at"] = json!(ends);
+        full
+    };
+    m.quota.record_reading(
+        id,
+        (0.0, None),
+        (used, Some(now() + week * H)),
+        None,
+        Some(&resets),
+        now(),
+    );
+}
+
+#[test]
+fn a_card_that_lapses_before_the_week_resets_places_its_account_and_draws_the_login_back() {
+    let case = |order: Order, card: u64| {
+        let f = Fixture::new();
+        let mut m = f.manager();
+        claude_accounts(&f, &mut m, &[("c", "org-1"), ("d", "org-1")]);
+        relay(
+            &mut m,
+            false,
+            true,
+            rules(&[("c", Order::SwitchOnly), ("d", order)]),
+        );
+        read(&mut m, "c", (10.0, Some(3)), (10.0, Some(140)));
+        read_card(&mut m, "d", (10.0, 150), card);
+        (f, m)
+    };
+    let first = |m: &Accounts| queue(m, "claude")["accounts"][0].clone();
+    // d's week resets last, but its card lapses in 20 hours: what d has left by then is wiped out.
+    let (_f, mut m) = case(Order::SwitchFirst, 20 * H);
+    let d = first(&m);
+    assert_eq!(d["id"], "d");
+    assert_eq!(d["slack_hours"], 0.0);
+    // The week's own reset stays what the page shows as such.
+    let week = d["week_resets_at"].as_u64().unwrap();
+    let card = d["card_lapses_at"].as_u64().unwrap();
+    assert!(week.abs_diff(now() + 150 * H) < 5 && card.abs_diff(now() + 20 * H) < 5);
+    let reason = d["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("重置卡") && reason.contains("到期，按它到期的时间排。周额度还剩 90%")
+    );
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "d");
+    assert!(m.automation.message.contains("换回 d：重置卡"));
+    assert!(m.db.reset_attempts.is_empty());
+    // A card the rules will not use, and one that outlives the week, place nothing.
+    for (order, card) in [(Order::SwitchOnly, 20 * H), (Order::SwitchFirst, 200 * H)] {
+        let (_f, mut m) = case(order, card);
+        assert_eq!(first(&m)["id"], "c");
+        assert!(queue(&m, "claude")["accounts"][1]["card_lapses_at"].is_null());
+        tick(&mut m);
+        assert_eq!(signed_in(&m, "claude"), "c");
+    }
+}
+
+#[test]
+fn at_the_week_line_a_card_that_lapses_before_the_reset_is_used_instead_of_switching() {
+    fn claim(
+        _: &crate::claude_resets::Access,
+        request: &crate::claude_resets::Request,
+    ) -> Result<(u16, Value)> {
+        Ok(match request {
+            crate::claude_resets::Request::Status => {
+                let mut full = grant(json!(["five_hour", "seven_day"]), None);
+                full["cedar_ember"]["grants"][0]["ends_at"] =
+                    json!(super::desktop_boundary_tests::iso(now() + 20 * H));
+                (200, full)
+            }
+            crate::claude_resets::Request::Claim { .. } => (200, json!({"result":"reset"})),
+        })
+    }
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(&f, &mut m, &[("c", "org-1"), ("d", "org-1")]);
+    relay(
+        &mut m,
+        false,
+        true,
+        rules(&[("c", Order::SwitchFirst), ("d", Order::SwitchOnly)]),
+    );
+    m.claude_reset_transport = Some(claim);
+    read(&mut m, "d", (0.0, None), (10.0, Some(150)));
+    read_card(&mut m, "c", (98.0, 100), 20 * H);
+    tick(&mut m);
+    assert!(m.reset_job.is_some());
+    assert_eq!(signed_in(&m, "claude"), "c");
+    assert!(m.automation.account_messages["c"].contains("重置卡快到期"));
+    m.finish_reset();
+    let trigger = m.db.reset_attempts[0].executions[0]
+        .trigger
+        .clone()
+        .unwrap();
+    assert!(trigger.early && !trigger.expiring);
+    assert_eq!(
+        m.db.reset_attempts[0].outcome,
+        crate::resets::Outcome::Reset
+    );
+    // A reading that still shows the line spends no second card in the same episode: 先换号 moves on.
+    read_card(&mut m, "c", (98.0, 100), 20 * H);
+    tick(&mut m);
+    assert!(m.reset_job.is_none() && m.db.reset_attempts.len() == 1);
+    assert_eq!(signed_in(&m, "claude"), "d");
+    // A card with a whole week still ahead of it waits, as before: the login moves.
+    let f = Fixture::new();
+    let mut m = f.manager();
+    claude_accounts(&f, &mut m, &[("c", "org-1"), ("d", "org-1")]);
+    relay(
+        &mut m,
+        false,
+        true,
+        rules(&[("c", Order::SwitchFirst), ("d", Order::SwitchOnly)]),
+    );
+    read(&mut m, "d", (0.0, None), (10.0, Some(150)));
+    read_card(&mut m, "c", (98.0, 100), 300 * H);
+    tick(&mut m);
+    assert!(m.reset_job.is_none() && m.db.reset_attempts.is_empty());
+    assert_eq!(signed_in(&m, "claude"), "d");
+}
+
+#[test]
+fn a_lapsing_codex_card_is_let_go_when_putting_off_the_week_costs_more_than_it_gives() {
+    fn consume(
+        _: &crate::codex_api::Access,
+        request: &crate::codex_api::Request,
+    ) -> Result<crate::codex_api::Response> {
+        assert!(matches!(request, crate::codex_api::Request::Consume { .. }));
+        Ok(crate::codex_api::Response {
+            status: 200,
+            retry_after: None,
+            body: json!({"code":"reset"}),
+        })
+    }
+    let f = Fixture::new();
+    let mut m = codex_pair(&f, Order::SwitchFirst);
+    m.reset_transport = Some(consume);
+    read(&mut m, "b", (0.0, None), (10.0, Some(150)));
+    // Half the week left and a day to its reset: a new week would put that reset off by six days.
+    read_card(&mut m, "a", (50.0, 24), 1200);
+    tick(&mut m);
+    assert!(m.reset_job.is_none() && m.db.reset_attempts.is_empty());
+    assert!(m.automation.account_messages["a"].contains("推迟到 7 天后"));
+    // Six days to go and as much used: it gives back more than it costs.
+    read_card(&mut m, "a", (50.0, 144), 1200);
+    tick(&mut m);
+    assert!(m.reset_job.is_some());
+    m.finish_reset();
+    let trigger = m.db.reset_attempts[0].executions[0]
+        .trigger
+        .clone()
+        .unwrap();
+    assert!(trigger.expiring && !trigger.early);
+}
+
 #[test]
 fn codex_desktop_credit_hold_blocks_an_early_switch_back_on_an_older_get() {
     let f = Fixture::new();
