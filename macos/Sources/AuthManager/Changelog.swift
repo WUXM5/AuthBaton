@@ -21,6 +21,16 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.53.5", month: 12, day: 25, items: [
+            .init(title: "排序会看重置卡到期时间",
+                  detail: "卡比周额度更早到期时，自动排序会先用这个账号，免得用卡时剩下的额度作废。"),
+            .init(title: "见底时先用快到期的重置卡",
+                  detail: "卡等下去也不会更有用时，账号一见底就用卡，不换号。每次见底仍最多用一张。"),
+            .init(title: "Codex 用卡不划算时不自动用",
+                  detail: "Codex 用卡会把周重置推到 7 天后。快到期的卡如果用了反而少额度，就让它过期，并写明原因。"),
+            .init(title: "「只换号」的账号不变",
+                  detail: "这些账号仍然不会自动用重置卡，也不按卡的到期时间排序。"),
+        ]),
         ReleaseNote(version: "0.53.4", month: 12, day: 24, items: [
             .init(title: "额度查询失败后更快恢复",
                   detail: "重启电脑或代理线路不稳时，额度查询可能会失败。现在约 30 秒后就自动重试，不用再等 5 分钟。"),
