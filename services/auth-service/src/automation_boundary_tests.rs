@@ -512,6 +512,7 @@ fn v4_strategy_migration_preserves_order_thresholds_and_reset_recovery() {
             crate::automation::Latch {
                 request_id: "unchanged-reset-request".into(),
                 created_at: now(),
+                since: now(),
                 threshold: 2,
                 kind: LatchKind::Reset,
             },
@@ -861,6 +862,7 @@ fn restart_clears_only_proven_unsent_legacy_latches() {
             crate::automation::Latch {
                 request_id: id.into(),
                 created_at: now(),
+                since: now(),
                 threshold: 2,
                 kind: LatchKind::Reset,
             },
@@ -884,6 +886,7 @@ fn restart_clears_only_proven_unsent_legacy_latches() {
         crate::automation::Latch {
             request_id: "batch".into(),
             created_at: now(),
+            since: now(),
             threshold: 2,
             kind: LatchKind::Switch,
         },
