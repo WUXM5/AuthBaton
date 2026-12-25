@@ -2,8 +2,9 @@
 //! 10-hour hold, switching back before the signed-in account is at its line, keeping a card whose
 //! window resets soon anyway, and what the queue shows. The arithmetic is in `crate::auto_order`.
 use super::*;
-use crate::auto_order::{self, Input, Scored};
+use crate::auto_order::{self, Input, Pace, Scored, Window};
 use crate::automation::{Config, Order, Reason, Record, Reserve, Rule};
+use crate::card_timing;
 use crate::claude_capacity::{self, Capacity, Demand, Protection};
 
 struct Plan {
@@ -64,9 +65,8 @@ impl Accounts {
     pub(super) fn order_active(&self, provider: &str) -> bool {
         self.db.automation.auto_order.on(provider) && !self.holding(provider)
     }
-    /// Start with weekly slack. A standby only adds capacity on a route that can actually use it.
-    fn order_plan(&self, provider: &str, fable: bool, allowed: &dyn Fn(&Account) -> bool) -> Plan {
-        let time = now();
+    /// How fast each of one tool's accounts burns its week.
+    pub(super) fn order_paces(&self, provider: &str, time: u64) -> HashMap<String, Pace> {
         let ids: Vec<String> = self
             .db
             .accounts
@@ -74,28 +74,59 @@ impl Accounts {
             .filter(|a| a.provider == provider)
             .map(|a| a.id.clone())
             .collect();
-        let paces = auto_order::paces(&self.db.automation.rates, &ids, time / 86400);
+        auto_order::paces(&self.db.automation.rates, &ids, time / 86400)
+    }
+    pub(super) fn order_input(&self, rule: &Rule, pace: Pace, ready: bool, time: u64) -> Input {
+        Input {
+            id: rule.id.clone(),
+            floor: f64::from(rule.below),
+            ready,
+            reading: self.quota.order_reading(&rule.id, time),
+            pace,
+            week_cache: self
+                .db
+                .automation
+                .rates
+                .get(&rule.id)
+                .and_then(|r| r.week_reset),
+        }
+    }
+    /// Start with weekly slack. A standby only adds capacity on a route that can actually use it.
+    fn order_plan(&self, provider: &str, fable: bool, allowed: &dyn Fn(&Account) -> bool) -> Plan {
+        let time = now();
+        let paces = self.order_paces(provider, time);
+        // Accounts whose card ends the week for the queue: when it lapses, and the week's own reset.
+        let mut cards = HashMap::new();
         let inputs: Vec<Input> = self
             .tool_rules(&self.db.automation.config, provider)
             .into_iter()
             .filter_map(|rule| {
                 let account = self.db.accounts.iter().find(|a| a.id == rule.id)?;
-                Some(Input {
-                    id: rule.id.clone(),
-                    floor: f64::from(rule.below),
-                    ready: self.strategy_account_ready(account) && allowed(account),
-                    reading: self.quota.order_reading(&rule.id, time),
-                    pace: paces[&rule.id],
-                    week_cache: self
-                        .db
-                        .automation
-                        .rates
-                        .get(&rule.id)
-                        .and_then(|r| r.week_reset),
-                })
+                let ready = self.strategy_account_ready(account) && allowed(account);
+                let mut input = self.order_input(rule, paces[&rule.id], ready, time);
+                if self.db.automation.config.enabled.on(provider)
+                    && rule.order.resets()
+                    && let Some(card) = self.quota.next_card(&rule.id, time)
+                    && let Some(end) =
+                        card_timing::deadline(&input, provider == "codex", card, time)
+                {
+                    cards.insert(rule.id.clone(), (card.lapses_at, input.week_reset(time)));
+                    let week = input.reading.as_mut()?.week.as_mut()?;
+                    *week = Window {
+                        resets_at: Some(end),
+                        ..week.at(time)
+                    };
+                }
+                Some(input)
             })
             .collect();
         let mut ranked = auto_order::rank(&inputs, time);
+        for score in &mut ranked {
+            if let Some((lapses_at, reset)) = cards.get(&score.id) {
+                score.card_lapses_at = Some(*lapses_at);
+                score.week_resets_at = *reset;
+            }
+        }
         let protection = if provider == "claude"
             && ranked.len() > 1
             && self.db.automation.config.enabled.claude
@@ -978,6 +1009,7 @@ impl Accounts {
                 }
                 Some(json!({"id":id,"position":index+1,"tier":s.tier,
                     "slack_hours":s.slack.map(|v|(v*10.0).round()/10.0),"week_resets_at":s.week_resets_at,
+                    "card_lapses_at":s.card_lapses_at,
                     "reason":reason,"move":self.automation.moves.get(id),
                     "cooling":s.cooling,"refill_at":s.refill_at}))
             })
