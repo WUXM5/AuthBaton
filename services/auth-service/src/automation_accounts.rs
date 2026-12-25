@@ -560,13 +560,21 @@ impl Accounts {
         self.db.automation.latches.get(id).is_some_and(|latch| {
             self.db.reset_attempts.iter().any(|a| {
                 a.account_id == id
-                    && a.created_at >= latch.created_at
-                    && matches!(
+                    && a.created_at >= latch.since
+                    && !matches!(
                         a.outcome,
-                        crate::resets::Outcome::Reset | crate::resets::Outcome::AlreadyRedeemed
+                        crate::resets::Outcome::NotSent | crate::resets::Outcome::NoCredit
                     )
             })
         })
+    }
+    /// When the account's present low-quota episode began; now, if it begins here.
+    fn episode_since(&self, id: &str) -> u64 {
+        self.db
+            .automation
+            .latches
+            .get(id)
+            .map_or_else(now, |latch| latch.since)
     }
     fn manual_code_exhausted(
         &self,
@@ -862,7 +870,8 @@ impl Accounts {
                 account.id.clone(),
                 Latch {
                     request_id: request_id.clone(),
-                    created_at: now(),
+                    created_at: started_at,
+                    since: started_at,
                     threshold,
                     kind: LatchKind::Reset,
                 },
@@ -969,12 +978,14 @@ impl Accounts {
         kept: Option<String>,
     ) -> Result<()> {
         let threshold = self.rule(&current.id).unwrap().below;
+        let since = self.episode_since(&current.id);
         // Same episode rule as a desktop switch: the source must not spend a reset right after.
         let earlier = self.db.automation.latches.insert(
             current.id.clone(),
             Latch {
                 request_id: random_id()?,
                 created_at: now(),
+                since,
                 threshold,
                 kind: LatchKind::Switch,
             },
@@ -1247,11 +1258,13 @@ impl Accounts {
             // Switching away ends the source's episode: without this latch the now non-current
             // source would still be depleted and could spend a reset right after the switch.
             let threshold = self.rule(&source).unwrap().below;
+            let since = self.episode_since(&source);
             let earlier = self.db.automation.latches.insert(
                 source,
                 Latch {
                     request_id: id,
                     created_at: now(),
+                    since,
                     threshold,
                     kind: LatchKind::Switch,
                 },

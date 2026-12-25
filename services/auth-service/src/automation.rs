@@ -225,6 +225,10 @@ pub struct Latch {
     /// The reset request, or the switch batch that handled the episode.
     pub request_id: String,
     pub created_at: u64,
+    /// When the episode began. `created_at` moves on as a reset finishes or the login leaves; this
+    /// stays. A latch saved before it was kept says 0: any card may have been spent in its episode.
+    #[serde(default)]
+    pub since: u64,
     pub threshold: u8,
     #[serde(default)]
     pub kind: LatchKind,

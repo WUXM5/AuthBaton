@@ -637,11 +637,18 @@ fn at_the_week_line_a_card_that_lapses_before_the_reset_is_used_instead_of_switc
         m.db.reset_attempts[0].outcome,
         crate::resets::Outcome::Reset
     );
-    // A reading that still shows the line spends no second card in the same episode: 先换号 moves on.
-    read_card(&mut m, "c", (98.0, 100), 20 * H);
-    tick(&mut m);
-    assert!(m.reset_job.is_none() && m.db.reset_attempts.len() == 1);
-    assert_eq!(signed_in(&m, "claude"), "d");
+    // A real claim takes seconds: it was asked for before the latch's own time, which moves on when
+    // it finishes.
+    m.db.reset_attempts[0].created_at -= 4;
+    m.db.automation.latches.get_mut("c").unwrap().since -= 4;
+    // Readings that still show the line spend no second card in the same episode: 先换号 moves on,
+    // and the account it left does not spend one either.
+    for _ in 0..2 {
+        read_card(&mut m, "c", (98.0, 100), 20 * H);
+        tick(&mut m);
+        assert!(m.reset_job.is_none() && m.db.reset_attempts.len() == 1);
+        assert_eq!(signed_in(&m, "claude"), "d");
+    }
     // A card with a whole week still ahead of it waits, as before: the login moves.
     let f = Fixture::new();
     let mut m = f.manager();
@@ -1994,6 +2001,7 @@ fn a_model_response_cannot_reopen_an_episode_or_pass_over_a_card_being_read() {
         crate::automation::Latch {
             request_id: "r".into(),
             created_at: now() - 1,
+            since: now() - 1,
             threshold: 1,
             kind: crate::automation::LatchKind::Reset,
         },
@@ -2070,6 +2078,7 @@ fn a_latched_account_is_no_place_to_go_on_the_word_of_a_response() {
         crate::automation::Latch {
             request_id: "s".into(),
             created_at: now() - 5,
+            since: now() - 5,
             threshold: 1,
             kind: crate::automation::LatchKind::Switch,
         },
