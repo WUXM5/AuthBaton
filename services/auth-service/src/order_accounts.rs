@@ -105,7 +105,6 @@ impl Accounts {
                 let ready = self.strategy_account_ready(account) && allowed(account);
                 let mut input = self.order_input(rule, paces[&rule.id], ready, time);
                 if self.db.automation.config.enabled.on(provider)
-                    && rule.order.resets()
                     && let Some(card) = self.quota.next_card(&rule.id, time)
                     && let Some(end) =
                         card_timing::deadline(&input, provider == "codex", card, time)

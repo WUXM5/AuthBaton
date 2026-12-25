@@ -16,6 +16,7 @@ pub enum Order {
     SwitchOnly,
 }
 impl Order {
+    /// Spends a card because the account is at its line. One about to lapse is spent under any order.
     pub fn resets(self) -> bool {
         self != Order::SwitchOnly
     }

@@ -569,30 +569,31 @@ fn a_card_that_lapses_before_the_week_resets_places_its_account_and_draws_the_lo
     };
     let first = |m: &Accounts| queue(m, "claude")["accounts"][0].clone();
     // d's week resets last, but its card lapses in 20 hours: what d has left by then is wiped out.
-    let (_f, mut m) = case(Order::SwitchFirst, 20 * H);
-    let d = first(&m);
-    assert_eq!(d["id"], "d");
-    assert_eq!(d["slack_hours"], 0.0);
-    // The week's own reset stays what the page shows as such.
-    let week = d["week_resets_at"].as_u64().unwrap();
-    let card = d["card_lapses_at"].as_u64().unwrap();
-    assert!(week.abs_diff(now() + 150 * H) < 5 && card.abs_diff(now() + 20 * H) < 5);
-    let reason = d["reason"].as_str().unwrap();
-    assert!(
-        reason.starts_with("重置卡") && reason.contains("到期，按它到期的时间排。周额度还剩 90%")
-    );
-    tick(&mut m);
-    assert_eq!(signed_in(&m, "claude"), "d");
-    assert!(m.automation.message.contains("换回 d：重置卡"));
-    assert!(m.db.reset_attempts.is_empty());
-    // A card the rules will not use, and one that outlives the week, place nothing.
-    for (order, card) in [(Order::SwitchOnly, 20 * H), (Order::SwitchFirst, 200 * H)] {
-        let (_f, mut m) = case(order, card);
-        assert_eq!(first(&m)["id"], "c");
-        assert!(queue(&m, "claude")["accounts"][1]["card_lapses_at"].is_null());
+    for order in [Order::SwitchFirst, Order::SwitchOnly] {
+        let (_f, mut m) = case(order, 20 * H);
+        let d = first(&m);
+        assert_eq!(d["id"], "d");
+        assert_eq!(d["slack_hours"], 0.0);
+        // The week's own reset stays what the page shows as such.
+        let week = d["week_resets_at"].as_u64().unwrap();
+        let card = d["card_lapses_at"].as_u64().unwrap();
+        assert!(week.abs_diff(now() + 150 * H) < 5 && card.abs_diff(now() + 20 * H) < 5);
+        let reason = d["reason"].as_str().unwrap();
+        assert!(
+            reason.starts_with("重置卡")
+                && reason.contains("到期，按它到期的时间排。周额度还剩 90%")
+        );
         tick(&mut m);
-        assert_eq!(signed_in(&m, "claude"), "c");
+        assert_eq!(signed_in(&m, "claude"), "d");
+        assert!(m.automation.message.contains("换回 d：重置卡"));
+        assert!(m.db.reset_attempts.is_empty());
     }
+    // A card that outlives the week places nothing.
+    let (_f, mut m) = case(Order::SwitchFirst, 200 * H);
+    assert_eq!(first(&m)["id"], "c");
+    assert!(queue(&m, "claude")["accounts"][1]["card_lapses_at"].is_null());
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "c");
 }
 
 #[test]
@@ -611,59 +612,63 @@ fn at_the_week_line_a_card_that_lapses_before_the_reset_is_used_instead_of_switc
             crate::claude_resets::Request::Claim { .. } => (200, json!({"result":"reset"})),
         })
     }
-    let f = Fixture::new();
-    let mut m = f.manager();
-    claude_accounts(&f, &mut m, &[("c", "org-1"), ("d", "org-1")]);
-    relay(
-        &mut m,
-        false,
-        true,
-        rules(&[("c", Order::SwitchFirst), ("d", Order::SwitchOnly)]),
-    );
-    m.claude_reset_transport = Some(claim);
-    read(&mut m, "d", (0.0, None), (10.0, Some(150)));
-    read_card(&mut m, "c", (98.0, 100), 20 * H);
-    tick(&mut m);
-    assert!(m.reset_job.is_some());
-    assert_eq!(signed_in(&m, "claude"), "c");
-    assert!(m.automation.account_messages["c"].contains("重置卡快到期"));
-    m.finish_reset();
-    let trigger = m.db.reset_attempts[0].executions[0]
-        .trigger
-        .clone()
-        .unwrap();
-    assert!(trigger.early && !trigger.expiring);
-    assert_eq!(
-        m.db.reset_attempts[0].outcome,
-        crate::resets::Outcome::Reset
-    );
-    // A real claim takes seconds: it was asked for before the latch's own time, which moves on when
-    // it finishes.
-    m.db.reset_attempts[0].created_at -= 4;
-    m.db.automation.latches.get_mut("c").unwrap().since -= 4;
-    // Readings that still show the line spend no second card in the same episode: 先换号 moves on,
-    // and the account it left does not spend one either.
-    for _ in 0..2 {
+    for order in [Order::SwitchFirst, Order::SwitchOnly] {
+        let f = Fixture::new();
+        let mut m = f.manager();
+        claude_accounts(&f, &mut m, &[("c", "org-1"), ("d", "org-1")]);
+        relay(
+            &mut m,
+            false,
+            true,
+            rules(&[("c", order), ("d", Order::SwitchOnly)]),
+        );
+        m.claude_reset_transport = Some(claim);
+        read(&mut m, "d", (0.0, None), (10.0, Some(150)));
         read_card(&mut m, "c", (98.0, 100), 20 * H);
         tick(&mut m);
-        assert!(m.reset_job.is_none() && m.db.reset_attempts.len() == 1);
-        assert_eq!(signed_in(&m, "claude"), "d");
+        assert!(m.reset_job.is_some());
+        assert_eq!(signed_in(&m, "claude"), "c");
+        assert!(m.automation.account_messages["c"].contains("重置卡快到期"));
+        m.finish_reset();
+        let trigger = m.db.reset_attempts[0].executions[0]
+            .trigger
+            .clone()
+            .unwrap();
+        assert!(trigger.early && !trigger.expiring);
+        assert_eq!(
+            m.db.reset_attempts[0].outcome,
+            crate::resets::Outcome::Reset
+        );
+        // A real claim takes seconds: it was asked for before the latch's own time, which moves on when
+        // it finishes.
+        m.db.reset_attempts[0].created_at -= 4;
+        m.db.automation.latches.get_mut("c").unwrap().since -= 4;
+        // Readings that still show the line spend no second card in the same episode: the login moves on,
+        // and the account it left does not spend one either.
+        for _ in 0..2 {
+            read_card(&mut m, "c", (98.0, 100), 20 * H);
+            tick(&mut m);
+            assert!(m.reset_job.is_none() && m.db.reset_attempts.len() == 1);
+            assert_eq!(signed_in(&m, "claude"), "d");
+        }
     }
     // A card with a whole week still ahead of it waits, as before: the login moves.
-    let f = Fixture::new();
-    let mut m = f.manager();
-    claude_accounts(&f, &mut m, &[("c", "org-1"), ("d", "org-1")]);
-    relay(
-        &mut m,
-        false,
-        true,
-        rules(&[("c", Order::SwitchFirst), ("d", Order::SwitchOnly)]),
-    );
-    read(&mut m, "d", (0.0, None), (10.0, Some(150)));
-    read_card(&mut m, "c", (98.0, 100), 300 * H);
-    tick(&mut m);
-    assert!(m.reset_job.is_none() && m.db.reset_attempts.is_empty());
-    assert_eq!(signed_in(&m, "claude"), "d");
+    for order in [Order::SwitchFirst, Order::SwitchOnly] {
+        let f = Fixture::new();
+        let mut m = f.manager();
+        claude_accounts(&f, &mut m, &[("c", "org-1"), ("d", "org-1")]);
+        relay(
+            &mut m,
+            false,
+            true,
+            rules(&[("c", order), ("d", Order::SwitchOnly)]),
+        );
+        read(&mut m, "d", (0.0, None), (10.0, Some(150)));
+        read_card(&mut m, "c", (98.0, 100), 300 * H);
+        tick(&mut m);
+        assert!(m.reset_job.is_none() && m.db.reset_attempts.is_empty());
+        assert_eq!(signed_in(&m, "claude"), "d");
+    }
 }
 
 #[test]

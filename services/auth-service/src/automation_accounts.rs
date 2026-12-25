@@ -529,7 +529,7 @@ impl Accounts {
                 .fable_remaining(&account.id, now())
                 .is_some_and(|f| f <= f64::from(rule.below))
     }
-    /// A card a resetting rule would spend that is about to lapse, and what to do about it: within
+    /// A card that is about to lapse, and what to do about it under any rule, 只换号 too: within
     /// 30 minutes, or once the account is at its line and waiting would do no better, it is spent
     /// whatever the line or episode, since it is lost otherwise. Only once the account has used some
     /// quota: resetting untouched windows restores nothing.
@@ -538,9 +538,7 @@ impl Accounts {
         account: &Account,
         observation: &automation::Observation,
     ) -> Option<(String, Spend)> {
-        let rule = self
-            .rule(&account.id)
-            .filter(|r| r.participate && r.order.resets())?;
+        let rule = self.rule(&account.id).filter(|r| r.participate)?;
         if observation.remaining >= 100. {
             return None;
         }

@@ -1081,9 +1081,10 @@ fn a_batch_that_never_switched_keeps_the_episodes_reset_latch() {
 
 const GRANT: &str = "grant_launch";
 // The real shape: an idle five-hour window has no reset time, and utilization is not capped.
+/// The card outlives the week by a month: nothing calls for it before the line does.
 fn claude_usage(week_used: u64) -> Value {
     json!({"five_hour":{"utilization":0,"resets_at":null},
-        "seven_day":{"utilization":week_used,"resets_at":"2099-01-02T00:00:00Z"},
+        "seven_day":{"utilization":week_used,"resets_at":"2098-12-01T00:00:00Z"},
         "cedar_ember":{"eligible":true,"at_limit":false,"next_grant_id":GRANT,"grants":[{"id":GRANT,"label":"Synthetic launch",
             "resets_total":1,"resets_left":1,"usable_now":true,"paused":false,"use_requires_limit":false,
             "ends_at":"2099-01-01T00:00:00Z","clears":["five_hour","seven_day"]}]}})
@@ -1344,7 +1345,7 @@ fn depleted_claude_switches_in_place_beside_running_clients() {
         _: &crate::claude_resets::Access,
         _: &crate::claude_resets::Request,
     ) -> Result<(u16, Value)> {
-        panic!("switch-only must never touch Claude resets")
+        panic!("a switch-only rule must leave a card that is not about to lapse")
     }
     let f = Fixture::new();
     let mut m = f.manager();
@@ -1656,14 +1657,8 @@ fn the_fable_week_moves_the_claude_login_only_while_claude_code_uses_fable() {
     assert_eq!(m.strategy_action(&m.db.accounts[2], &depleted), crate::automation::Action::None);
     assert!(m.automation.account_messages["e"].contains("额度充足"));
     m.claude_mod.fable_at = None;
-    // Claude's queue follows the weeks by default. c's card lapses a day before the weeks reset, so
-    // c comes first while its rule spends cards.
-    assert_eq!(
-        m.strategy_action(&m.db.accounts[2], &depleted),
-        crate::automation::Action::Switch("c".into())
-    );
-    // Without the card d has more week to use before the same reset; in the person's order c leads.
-    m.db.automation.config.accounts[0].order = Order::SwitchOnly;
+    // Claude's queue follows the weeks by default: d has more week to use before the same reset, so
+    // it comes first; in the person's order c does.
     assert_eq!(
         m.strategy_action(&m.db.accounts[2], &depleted),
         crate::automation::Action::Switch("d".into())
@@ -1849,15 +1844,16 @@ fn a_card_lapsing_within_30_minutes_is_spent_above_the_line_once_quota_is_used()
         m.automation.next_check = 0;
         m.automation_tick();
     };
-    // Untouched windows have nothing to restore; more than 30 minutes left waits for the line;
-    // a switch-only account never spends a card.
-    tick(&mut m, lapsing_untouched, Order::ResetFirst);
-    tick(&mut m, lapsing_later, Order::ResetFirst);
-    tick(&mut m, lapsing_used, Order::SwitchOnly);
+    // Untouched windows have nothing to restore; more than 30 minutes left waits for the line.
+    for order in [Order::ResetFirst, Order::SwitchOnly] {
+        tick(&mut m, lapsing_untouched, order);
+        tick(&mut m, lapsing_later, order);
+    }
     assert!(m.reset_job.is_none() && m.db.reset_attempts.is_empty());
     assert!(m.automation.account_messages["a"].contains("额度充足"));
-    // 90% left, far above the 2% line, and the card lapses in 20 minutes: spend it now.
-    tick(&mut m, lapsing_used, Order::ResetFirst);
+    // 90% left, far above the 2% line, and the card lapses in 20 minutes: spend it now, under a
+    // switch-only rule too.
+    tick(&mut m, lapsing_used, Order::SwitchOnly);
     assert!(m.reset_job.is_some());
     assert!(m.automation.job.is_none() && m.db.automation.run.is_none());
     assert!(m.automation.account_messages["a"].contains("30 分钟内到期"));
