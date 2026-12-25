@@ -105,7 +105,7 @@ pub fn recovered(summary: &Summary, below: u8) -> bool {
 
 /// A card on this account to use now because it expires within `EXPIRY_LEAD`.
 pub fn expiring(account: &Account, summary: &Summary, now: u64) -> Option<String> {
-    if !account.rule.participate || !account.rule.order.resets() {
+    if !account.rule.participate {
         return None;
     }
     summary
@@ -386,7 +386,10 @@ mod tests {
         full.resets = s.resets.clone();
         assert_eq!(expiring(&a, &full, 1000), None);
         let switch_only = account("a", Order::SwitchOnly, 5);
-        assert_eq!(expiring(&switch_only, &s, 1000), None);
+        assert_eq!(expiring(&switch_only, &s, 1000).as_deref(), Some("soon"));
+        let mut out = switch_only;
+        out.rule.participate = false;
+        assert_eq!(expiring(&out, &s, 1000), None);
     }
 
     #[test]

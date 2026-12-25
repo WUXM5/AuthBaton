@@ -362,6 +362,7 @@ enum CodexStrategyOrder: String, Codable, CaseIterable, Identifiable, Sendable {
         case .switchOnly: "只换号"
         }
     }
+    // Spends a reset card at the line. One about to expire is spent under any order.
     var resets: Bool { self != .switchOnly }
     var switches: Bool { self != .resetOnly }
     var explanation: String {
@@ -369,7 +370,7 @@ enum CodexStrategyOrder: String, Codable, CaseIterable, Identifiable, Sendable {
         case .resetFirst: "见底时先用 1 张重置卡；没有卡，或重置后仍见底，再换号。"
         case .switchFirst: "见底时先换号；换不了（不在用、没有候选，或 Codex 桌面没连上），再用 1 张重置卡。"
         case .resetOnly: "见底时只用重置卡，不会从这个账号换走。"
-        case .switchOnly: "见底时只换号，不用重置卡。"
+        case .switchOnly: "见底时只换号；重置卡快到期时才会用。"
         }
     }
 }
@@ -381,7 +382,7 @@ struct CodexStrategyConfig: Decodable, Equatable, Sendable {
     var tool: String? = nil
     struct Rule: Decodable, Identifiable, Equatable, Sendable {
         let id: String
-        // New accounts have neither automatic reset cards nor a credit preference.
+        // New accounts spend a reset card only when it is about to expire, and have no credit preference.
         var order: CodexStrategyOrder = .switchOnly
         var participate: Bool
         var below: Int = 2
@@ -392,7 +393,7 @@ struct CodexStrategyConfig: Decodable, Equatable, Sendable {
             switch order {
             case .resetFirst: return "先用重置卡，再用积分，最后换号。"
             case .switchFirst: return "先用积分，再换号，换不了再用重置卡。"
-            case .switchOnly: return "用完积分再换号，不用重置卡。"
+            case .switchOnly: return "用完积分再换号；重置卡快到期时才会用。"
             case .resetOnly: return order.explanation
             }
         }

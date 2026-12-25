@@ -326,7 +326,7 @@ struct AgRelaySheet: View {
                 if on {
                     CheckItem(kind: .system, text: "在用的号 Gemini 额度到见底线时，按它的规则\(resets ? "用重置卡或换号" : "换号")。")
                     CheckItem(kind: .system, text: "只换到刚查过额度、Gemini 高于自己见底线的账号；换号前先把桌面的登录存回原账号。")
-                    if resets { CheckItem(kind: .system, text: "一轮见底最多用 1 张卡；30 分钟内到期、还能补回额度的卡会先用掉。") }
+                    CheckItem(kind: .system, text: "一轮见底最多用 1 张卡；30 分钟内到期、还能补回额度的卡会先用掉，「只换号」也一样。")
                     CheckItem(kind: .info, text: "Claude 与 GPT 模型的额度只显示，用完也不换号。")
                     CheckItem(kind: .info, text: "agy 在跑时不换号；需要重新登录或不参与的账号不会被换上。")
                 } else {

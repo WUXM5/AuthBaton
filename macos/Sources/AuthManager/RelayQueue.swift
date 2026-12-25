@@ -72,13 +72,10 @@ enum RelayRules {
             switching.append("Claude 直接换默认登录，运行中的会话约 30 秒内改用新账号，被额度打断的会话要在原会话按一次回车继续；从不自动换 Claude 桌面对话")
         }
         if !switching.isEmpty { points.append("见底换号时，从第 1 位往下找第一个没见底、能换的同类账号。" + switching.joined(separator: "；") + "。") }
-        if joined.contains(where: \.order.resets) {
-            points.append("设成先重置、先换号或只重置的账号会自动用掉重置卡，不逐次弹窗：见底时用；卡离到期不到 30 分钟、额度用过时也会用。卡快到期时，见底会先用卡、不换号。"
-                          + (joined.contains { $0.order.resets && tool($0.id) == "codex" } ? "快到期的 Codex 卡如果用了反而少额度，就让它过期。" : "")
-                          + (joined.contains { $0.order.resets && tool($0.id) == "claude" } ? "Claude 账号用的是官方排的下一张，不能选类别。" : ""))
-        } else {
-            points.append("没有账号会自动用重置卡。")
-        }
+        points.append((joined.contains(where: \.order.resets) ? "设成先重置、先换号或只重置的账号，见底时会自动用掉重置卡。" : "")
+                      + "重置卡快到期时，参与的账号都会自动用掉，「只换号」也一样：见底时先用卡、不换号；离到期不到 30 分钟、额度用过时也会用。都不逐次弹窗。"
+                      + (joined.contains { tool($0.id) == "codex" } ? "快到期的 Codex 卡如果用了反而少额度，就让它过期。" : "")
+                      + (joined.contains { tool($0.id) == "claude" } ? "Claude 账号用的是官方排的下一张，不能选类别。" : ""))
         if joined.contains(where: { $0.order.switches && tool($0.id) == "claude" }) {
             points.append("Claude Code 正在用 Fable 时，在用的 Claude 账号的 Fable 额度到了见底线也会换号，只换到 Fable 额度也高于见底线的账号。")
         }

@@ -28,8 +28,8 @@ enum Changelog {
                   detail: "卡等下去也不会更有用时，账号一见底就用卡，不换号。每次见底仍最多用一张。"),
             .init(title: "Codex 用卡不划算时不自动用",
                   detail: "Codex 用卡会把周重置推到 7 天后。快到期的卡如果用了反而少额度，就让它过期，并写明原因。"),
-            .init(title: "「只换号」的账号不变",
-                  detail: "这些账号仍然不会自动用重置卡，也不按卡的到期时间排序。"),
+            .init(title: "「只换号」也会用快到期的重置卡",
+                  detail: "平时见底仍然只换号。卡快到期、不用就作废时，才会自动用掉。Antigravity 也一样。"),
         ]),
         ReleaseNote(version: "0.53.4", month: 12, day: 24, items: [
             .init(title: "额度查询失败后更快恢复",

@@ -2986,13 +2986,13 @@ extension NSWindow {
         let tool: (String) -> String? = { $0.hasPrefix("claude") ? "claude" : "codex" }
         // The report this fix came from: one Claude account, 只换号.
         var text = RelayRules.confirmation([rule("claude-a", .switchOnly)], tool: tool).joined()
-        check.expect(text.contains("没有账号会自动用重置卡") && !text.contains("用掉") && !text.contains("官方"),
-                     "Claude 账号只换号：确认框只说不会用重置卡，不再说会用掉官方的卡")
+        check.expect(text.contains("「只换号」也一样") && text.contains("官方排的下一张") && !text.contains("见底时会自动用掉重置卡"),
+                     "Claude 账号只换号：确认框写明只在重置卡快到期时用、用的是官方排的下一张")
         check.expect(text.contains("Claude 直接换默认登录") && !text.contains("Codex"), "只有 Claude 换号时不提 Codex")
         text = RelayRules.confirmation([rule("claude-a", .resetFirst), rule("codex-a", .switchOnly)], tool: tool).joined()
-        check.expect(text.contains("会自动用掉重置卡") && text.contains("官方排的下一张") && !text.contains("没有账号会自动用重置卡"),
+        check.expect(text.contains("见底时会自动用掉重置卡") && text.contains("官方排的下一张"),
                      "有 Claude 账号会重置：写明会用卡、用的是官方排的下一张")
-        check.expect(text.contains("卡快到期时，见底会先用卡、不换号") && !text.contains("快到期的 Codex 卡"), "写明快到期的卡见底先用；Codex 只换号时不提 Codex 的卡")
+        check.expect(text.contains("见底时先用卡、不换号") && text.contains("快到期的 Codex 卡如果用了反而少额度"), "写明快到期的卡见底先用；Codex 只换号也写明亏本时不用")
         text = RelayRules.confirmation([rule("codex-a", .resetOnly), rule("claude-a", .switchOnly, on: false)], tool: tool).joined()
         check.expect(text.contains("会自动用掉重置卡") && !text.contains("官方") && !text.contains("换号按接力顺序") && !text.contains("Fable"),
                      "只有 Codex 只重置：不提换号、Claude 的卡和 Fable")
