@@ -1,5 +1,6 @@
 use super::*;
 use crate::automation::{self, Action, Job as AutoJob, Latch, LatchKind, Phase, Run, Task};
+use crate::card_timing::{self, Spend};
 
 /// Seconds a relay switch waits for the desktop poll to confirm the target (two polls and a retry).
 const SWITCH_WAIT: u64 = 60;
@@ -528,18 +529,44 @@ impl Accounts {
                 .fable_remaining(&account.id, now())
                 .is_some_and(|f| f <= f64::from(rule.below))
     }
-    /// A card a resetting rule would spend that lapses within 30 minutes. It is spent whatever
-    /// the line or episode, since it is lost otherwise, but only once the account has used some
+    /// A card a resetting rule would spend that is about to lapse, and what to do about it: within
+    /// 30 minutes, or once the account is at its line and waiting would do no better, it is spent
+    /// whatever the line or episode, since it is lost otherwise. Only once the account has used some
     /// quota: resetting untouched windows restores nothing.
-    fn expiring_credit(
+    fn card_due(
         &self,
         account: &Account,
         observation: &automation::Observation,
-    ) -> Option<String> {
-        let rule = self.rule(&account.id).filter(|r| r.participate)?;
-        (rule.order.resets() && observation.remaining < 100.)
-            .then(|| self.quota.expiring_credit(&account.id, now()))
-            .flatten()
+    ) -> Option<(String, Spend)> {
+        let rule = self
+            .rule(&account.id)
+            .filter(|r| r.participate && r.order.resets())?;
+        if observation.remaining >= 100. {
+            return None;
+        }
+        let time = now();
+        let credit = self.quota.automatic_credit(&account.id, time)?;
+        let card = self.quota.next_card(&account.id, time)?;
+        let pace = self.order_paces(&account.provider, time)[&account.id];
+        let input = self.order_input(rule, pace, true, time);
+        match card_timing::spend(&input, account.provider == "codex", card, time) {
+            Spend::Wait => None,
+            // One card an episode, unless the next is about to be lost.
+            Spend::Early if self.spent_this_episode(&account.id) => None,
+            due => Some((credit, due)),
+        }
+    }
+    fn spent_this_episode(&self, id: &str) -> bool {
+        self.db.automation.latches.get(id).is_some_and(|latch| {
+            self.db.reset_attempts.iter().any(|a| {
+                a.account_id == id
+                    && a.created_at >= latch.created_at
+                    && matches!(
+                        a.outcome,
+                        crate::resets::Outcome::Reset | crate::resets::Outcome::AlreadyRedeemed
+                    )
+            })
+        })
     }
     fn manual_code_exhausted(
         &self,
@@ -711,7 +738,8 @@ impl Accounts {
                     .insert(id, "等待最新额度或重置后重新查询".into());
                 continue;
             };
-            let expiring = self.expiring_credit(&account, &observation);
+            let due = self.card_due(&account, &observation);
+            let expiring = due.as_ref().filter(|(_, spend)| *spend != Spend::Lose);
             if !self.manual_code(&account)
                 && let Some(latch) = self.db.automation.latches.get(&id)
             {
@@ -735,8 +763,8 @@ impl Accounts {
                     continue;
                 }
             }
-            let (action, kept) = match &expiring {
-                Some(credit) => (Action::Reset(credit.clone()), None),
+            let (action, kept) = match expiring {
+                Some((credit, _)) => (Action::Reset(credit.clone()), None),
                 None => self.strategy_decision(&account, &observation),
             };
             let resetting = matches!(action, Action::Reset(_));
@@ -748,7 +776,11 @@ impl Accounts {
                     }) {
                         self.quota.verify_credits(&id, now());
                     }
-                    let message = self.strategy_waiting(&account, &observation);
+                    let message = if due.is_some() {
+                        "重置卡快到期，这次不用：用了会把周重置推迟到 7 天后，反而少了额度".into()
+                    } else {
+                        self.strategy_waiting(&account, &observation)
+                    };
                     self.automation.account_messages.insert(id, message);
                     continue;
                 }
@@ -756,7 +788,7 @@ impl Accounts {
                     &account,
                     &credit,
                     observation.remaining,
-                    expiring.is_some(),
+                    expiring.map(|(_, spend)| *spend),
                 ),
                 Action::Switch(target) if self.manual_code(&account) => {
                     self.return_to_code_queue(&account, &target)
@@ -818,7 +850,7 @@ impl Accounts {
         account: &Account,
         credit: &str,
         remaining: f64,
-        expiring: bool,
+        due: Option<Spend>,
     ) -> Result<()> {
         let request_id = random_id()?;
         let started_at = now();
@@ -840,7 +872,8 @@ impl Accounts {
         let trigger = crate::resets::Trigger {
             remaining_percent: remaining,
             threshold_percent: threshold,
-            expiring,
+            expiring: due == Some(Spend::Lapsing),
+            early: due == Some(Spend::Early),
         };
         if let Err(message) = self.reset_quota_with_trigger(
             &account.id,
@@ -881,10 +914,12 @@ impl Accounts {
             }
             return Err(message);
         }
-        self.automation.message = if expiring {
-            format!("{}：重置卡 30 分钟内到期，已自动使用", account.label)
-        } else {
-            format!("{}：已按确认规则提交自动重置", account.label)
+        self.automation.message = match due {
+            Some(Spend::Lapsing) => {
+                format!("{}：重置卡 30 分钟内到期，已自动使用", account.label)
+            }
+            Some(_) => format!("{}：已见底，重置卡快到期，已自动使用", account.label),
+            None => format!("{}：已按确认规则提交自动重置", account.label),
         };
         Ok(())
     }

@@ -159,6 +159,21 @@ impl Credits {
             .iter()
             .find(|credit| credit.id == id && credit.available())
     }
+    /// When the first usable card to lapse does, and its id; one with no known expiry never counts.
+    pub fn earliest(&self, time: u64) -> Option<(u64, String)> {
+        if self.available_count == 0 {
+            return None;
+        }
+        self.details
+            .as_ref()?
+            .iter()
+            .filter(|c| c.available())
+            .filter_map(|c| {
+                let expiry = parse_expiry(c.expires_at.as_deref()?)?;
+                (expiry > time + 30).then_some((expiry, c.id.clone()))
+            })
+            .min_by_key(|c| c.0)
+    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
@@ -195,6 +210,10 @@ pub struct Trigger {
     /// Spent because the card was about to lapse, not because the account reached its line.
     #[serde(default)]
     pub expiring: bool,
+    /// Spent at the line whatever the rule's order, because the card would lapse before it could
+    /// do better.
+    #[serde(default)]
+    pub early: bool,
 }
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

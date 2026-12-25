@@ -552,6 +552,7 @@ fn modes_allow_quota_to_all_cards_from_reset_and_switching_and_the_relay_only_at
         remaining_percent: 1.0,
         threshold_percent: 5,
         expiring: false,
+        early: false,
     };
     assert_eq!(
         m.reset_quota_with_trigger(&nova, "credit-1", "op-auto", true, Some(trigger)),
@@ -1268,6 +1269,7 @@ fn a_rule_may_spend_cards_of_a_switch_row_only_with_access_leased_for_it() {
         remaining_percent: 1.0,
         threshold_percent: 5,
         expiring: false,
+        early: false,
     };
     let uses = center.leased("use");
     m.reset_quota_with_trigger(&nova, "credit-1", "op-auto", true, Some(trigger))
