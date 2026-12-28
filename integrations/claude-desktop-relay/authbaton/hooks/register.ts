@@ -76,8 +76,13 @@ function parseFloatHeader(
 
 function isMessagesUrl(rawUrl: string): boolean {
   try {
-    // Intercept only /v1/messages (including ?beta=true); skip /v1/messages/count_tokens.
-    return new URL(rawUrl).pathname === '/v1/messages'
+    // Model requests go to /v1/messages (including ?beta=true) and, since Claude Code 2.1.352, some
+    // go to paths under it. count_tokens and batches are under it too and are left alone.
+    const path = new URL(rawUrl).pathname
+    if (path === '/v1/messages') {
+      return true
+    }
+    return path.startsWith('/v1/messages/') && !/^\/v1\/messages\/(count_tokens|batches)(\/|$)/.test(path)
   } catch {
     return false
   }

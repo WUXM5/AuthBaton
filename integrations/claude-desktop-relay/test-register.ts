@@ -52,8 +52,8 @@ function desk(
     },
     { origin: { plugin: 'engine' } },
   )
-  const send = (body = JSON.stringify({ model: 'claude-x', metadata: { user_id: UID(A) } })) =>
-    hook!($, { url: 'https://api.anthropic.com/v1/messages?beta=true', init: { method: 'POST', headers: { authorization: 'Bearer desk' }, body } }, next)
+  const send = (body = JSON.stringify({ model: 'claude-x', metadata: { user_id: UID(A) } }), path = '/v1/messages?beta=true') =>
+    hook!($, { url: `https://api.anthropic.com${path}`, init: { method: 'POST', headers: { authorization: 'Bearer desk' }, body } }, next)
   const outcomes = () => socket.filter(c => c.route === '/v1/outcome').map(c => c.body)
   const leased = () => socket.filter(c => c.route === '/v1/lease').map(c => c.body)
   return { send, api, outcomes, leased, notices }
@@ -260,8 +260,8 @@ function terminal(entry: string | undefined, statuses: number[], reachable = tru
     { origin: { plugin: 'engine' } },
   )
   const body = JSON.stringify({ model: 'claude-x', metadata: { user_id: UID(A) } })
-  const send = () =>
-    hook!($, { url: 'https://api.anthropic.com/v1/messages?beta=true', init: { method: 'POST', headers: { authorization: 'Bearer own' }, body } }, next)
+  const send = (path = '/v1/messages?beta=true') =>
+    hook!($, { url: `https://api.anthropic.com${path}`, init: { method: 'POST', headers: { authorization: 'Bearer own' }, body } }, next)
   return { send, order, socket, api, replies, body, answer: () => answer() }
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
@@ -310,4 +310,48 @@ test('a 401 in any other kind of session is not held', async () => {
     assert.equal(res.value?.status, 401)
     assert.deepEqual(t.order, ['sent'])
   }
+})
+
+// Claude Code 2.1.352 sends some model requests to paths under /v1/messages/ and does not list them;
+// the changelog asks to match the prefix. This one stands for any of them.
+const UNDER = '/v1/messages/threads/msg_1/messages?beta=true'
+
+test('a model request under /v1/messages/ goes out on the selected account', async () => {
+  const d = desk([lease('b', B, 'tok-b')], [200])
+  await d.send(undefined, UNDER)
+  assert.equal(d.api[0].authorization, 'Bearer tok-b')
+  assert.equal(JSON.parse(d.api[0].body).metadata.user_id, UID(B))
+  assert.deepEqual(d.outcomes().map(o => [o.id, o.status]), [['b', 200]])
+})
+
+test('a 429 under /v1/messages/ moves to the next account', async () => {
+  const d = desk([lease('a', A, 'tok-a', { has_fallback: true }), lease('b', B, 'tok-b')], [429, 200])
+  const res = await d.send(undefined, UNDER)
+  assert.equal(res.value?.status, 200)
+  assert.deepEqual(d.api.map(a => a.authorization), ['Bearer tok-a', 'Bearer tok-b'])
+})
+
+test('a 404 under /v1/messages/ goes back to Claude Code as it came', async () => {
+  const d = desk([lease('b', B, 'tok-b')], [404])
+  const res = await d.send(undefined, UNDER)
+  assert.equal(res.value?.status, 404)
+  assert.deepEqual(d.api.map(a => a.authorization), ['Bearer tok-b'])
+})
+
+test('token counting, batches and other paths are left alone', async () => {
+  for (const path of [
+    '/v1/messages/count_tokens?beta=true', '/v1/messages/batches', '/v1/messages/batches/b_1/results', '/v1/messages_other',
+  ]) {
+    const d = desk([lease('b', B, 'tok-b')], [200])
+    await d.send(undefined, path)
+    assert.deepEqual(d.api.map(a => a.authorization), ['Bearer desk'], path)
+    assert.equal(d.leased().length, 0, path)
+  }
+})
+
+test('a terminal 401 under /v1/messages/ is told to AuthBaton', async () => {
+  const t = terminal('cli', [401], false)
+  const res = await t.send(UNDER)
+  assert.equal(res, t.replies[0])
+  assert.deepEqual(t.order, ['sent', 'told'])
 })

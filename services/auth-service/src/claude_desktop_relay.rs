@@ -8,7 +8,8 @@
 //! - Requests stay on Claude Desktop's own built-in Bun engine (100% native BoringSSL TLS, HTTP,
 //!   proxy, and connection-pool fingerprint; 0 MB bundle bloat; tracks every Desktop upgrade).
 //! - Only when `CLAUDE_CODE_ENTRYPOINT === 'claude-desktop'`, the Mod intercepts engine
-//!   `POST /v1/messages` (skipping `/count_tokens`), leases a short-lived same-Team OAuth
+//!   `POST /v1/messages` and the model requests under it (skipping `/count_tokens` and
+//!   `/batches`), leases a short-lived same-Team OAuth
 //!   `access_token` (never `refresh_token`) + `account_uuid` over `<root>/claude-desktop-relay.sock`
 //!   (0600, same-UID, identical security boundary to `pi.sock`), swaps `Authorization` and
 //!   top-level `metadata.user_id.account_uuid` in place, and hands the request back to Claude's
