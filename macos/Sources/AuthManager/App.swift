@@ -58,6 +58,13 @@ struct AuthManagerApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1020, height: 660)
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") {
+                    AppNavigation.shared.show(.settings)
+                    delegate.reopenWindow?()
+                }
+                .keyboardShortcut(",")
+            }
             CommandGroup(after: .appInfo) {
                 if AppUpdater.enabled {
                     Button("检查更新…") { AppUpdater.shared.checkForUpdates() }

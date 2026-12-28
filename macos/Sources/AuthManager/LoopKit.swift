@@ -157,6 +157,8 @@ enum Glyph: Sendable {
     case antigravity, grok
     // 用量 (v0.45): three bars; a price tag for the price table; a question mark for usage no account was found for.
     case usage, tag, question
+    // 设置 (12-28): two sliders.
+    case sliders
 
     fileprivate var data: [String] {
         switch self {
@@ -191,6 +193,7 @@ enum Glyph: Sendable {
         // Claude Code in a terminal: a prompt and a cursor, no frame, so it never reads as the desktop's screen.
         case .terminal: ["M4 5.5l4.5 4.5L4 14.5", "M11 15h5.5"]
         case .close: ["M5.5 5.5l9 9M14.5 5.5l-9 9"]
+        case .sliders: ["M2.5 5.8h7.1M14.6 5.8h2.9", circle(12.1, 5.8, 2.5), "M2.5 14.2h2.9M10.4 14.2h7.1", circle(7.9, 14.2, 2.5)]
         // Claude 桌面's own 对话 icon: a big round bubble tailed bottom-left that opens where a small one sits bottom-right.
         case .chat: ["M14.71 9.64A6 6 0 1 0 3.89 12.04L3 15.4L7.4 14.43A6 6 0 0 0 9.84 14.51",
                      "M16.79 16.8L18.1 17.85L15.19 17.55A3.4 3.4 0 1 1 16.79 16.8Z"]
@@ -248,6 +251,24 @@ private struct GlyphShape: Shape {
         for part in glyph.data { path.addPath(SVGPath.parse(part)) }
         let scale = min(rect.width, rect.height) / 20
         return path.applying(CGAffineTransform(translationX: rect.minX, y: rect.minY).scaledBy(x: scale, y: scale))
+    }
+}
+
+extension Glyph {
+    // The same line icon for AppKit's menus and the menu bar, in a colour looked up when it is drawn.
+    @MainActor func image(size: CGFloat, color: NSColor) -> NSImage {
+        let path = GlyphShape(glyph: self).path(in: CGRect(x: 0, y: 0, width: size, height: size)).cgPath
+        let width = weight * size / 20
+        return NSImage(size: NSSize(width: size, height: size), flipped: true) { _ in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.addPath(path)
+            context.setStrokeColor(color.cgColor)
+            context.setLineWidth(width)
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
+            context.strokePath()
+            return true
+        }
     }
 }
 
