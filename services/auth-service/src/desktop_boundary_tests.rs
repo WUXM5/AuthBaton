@@ -1277,12 +1277,89 @@ fn only_a_live_matching_binding_may_answer_a_desktop_renewal() {
     assert!(rx.recv().unwrap().is_none());
     assert!(manager.job.is_none());
     manager.db.desktop.selected = Some("b".into());
+    // Beside another client the desktop still gets the newer token there is, but none is renewed.
     manager.desktop.other_clients = |_| true;
-    renewed(&mut manager, &fixture, "b");
+    let next = renewed(&mut manager, &fixture, "b");
     let reply = ask_refresh(&mut manager, "workspace-b", hash);
-    assert!(reply.recv().unwrap().is_none());
+    assert_eq!(
+        reply.try_recv().unwrap().unwrap()["accessToken"],
+        next.credential["tokens"]["access_token"]
+    );
+    let hash = crate::desktop::access_hash(&next).unwrap();
+    let reply = ask_refresh(&mut manager, "workspace-b", hash);
+    assert!(reply.try_recv().unwrap().is_none());
+    assert!(manager.job.is_none());
     assert_eq!(sent(&fixture), ["preflight", "apply"]);
 }
+
+#[test]
+fn the_dot_keeps_the_login_renewed_and_the_desktop_never_waits_for_it() {
+    let fixture = Fixture::new();
+    let (mut manager, _, b) = setup(&fixture);
+    manager.desktop.dot_running = || true;
+    manager.activate("b", true).unwrap();
+    finish(&mut manager);
+    assert_eq!(manager.db.desktop.selected.as_deref(), Some("b"));
+    // The Dot renews the login in use ahead of its expiry, so AuthBaton leaves that to it.
+    assert!(manager.desktop_managed() && !manager.desktop_owns("b"));
+    // It has written the default file; the Vault still holds the earlier login.
+    let next = bundle("b", 2, now() + 7200);
+    let file = manager.sources.codex_home.join("auth.json");
+    write_json(&file, &next.credential).unwrap();
+    let hash = crate::desktop::access_hash(&b).unwrap();
+    let auth = ask_refresh(&mut manager, "workspace-b", hash)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        auth["accessToken"],
+        next.credential["tokens"]["access_token"]
+    );
+    // The desktop was refused with the newest one: the Dot did not renew it, perhaps because it
+    // still runs on the account before the switch, so AuthBaton does. The second time the Dot
+    // renews it at the same moment, and AuthBaton's own request is refused.
+    let cli = fixture.root.join("renewing-codex.py");
+    fs::write(&cli, RENEWING_CODEX).unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    manager.codex = Some(cli);
+    let mut held = next;
+    for (generation, state) in [(3, "healthy"), (4, "retry")] {
+        if state == "retry" {
+            fs::write(fixture.root.join("already-used"), b"synthetic").unwrap();
+        }
+        let next = bundle("b", generation, now() + 7200);
+        write_json(&fixture.root.join("renewed.json"), &next.credential).unwrap();
+        let hash = crate::desktop::access_hash(&held).unwrap();
+        let reply = ask_refresh(&mut manager, "workspace-b", hash);
+        assert_eq!(desktop_log(&fixture).last().unwrap()["op"], "refresh_start");
+        finish_account_job(&mut manager);
+        manager.desktop_tick();
+        assert_eq!(
+            reply.try_recv().unwrap().unwrap()["accessToken"],
+            next.credential["tokens"]["access_token"]
+        );
+        // Signed out would stop every later check of a login that works.
+        assert_eq!(manager.db.accounts[1].state, state);
+        held = next;
+    }
+}
+
+const RENEWING_CODEX: &str = r#"#!/usr/bin/python3
+import json, os, pathlib, sys
+root = pathlib.Path(__file__).resolve().parent
+for line in sys.stdin:
+    request = json.loads(line)
+    if 'id' not in request:
+        continue
+    reply = {'id': request['id'], 'result': {}}
+    if request['method'] == 'account/read':
+        reply['result'] = {'account': {'type': 'chatgpt'}, 'requiresOpenaiAuth': True}
+        if request['params']['refreshToken']:
+            (pathlib.Path(os.environ['CODEX_HOME']) / 'auth.json').write_text((root / 'renewed.json').read_text())
+            if (root / 'already-used').exists():
+                reply = {'id': request['id'], 'error': {'code': -32600, 'message': 'refresh_token was already used'}}
+    print(json.dumps(reply), flush=True)
+"#;
 
 #[test]
 fn a_repeated_401_while_applying_reuses_one_generation_until_observed() {
