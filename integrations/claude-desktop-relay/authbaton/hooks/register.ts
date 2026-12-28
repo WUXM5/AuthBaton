@@ -74,18 +74,24 @@ function parseFloatHeader(
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
-function isMessagesUrl(rawUrl: string): boolean {
+// The kind of model request, or undefined for a request to leave alone. Model requests go to
+// /v1/messages (including ?beta=true) and, since Claude Code 2.1.352, some go to paths under it.
+// count_tokens and batches are under it too and are left alone. AuthBaton is told the kind and
+// never the path, which can hold a message id.
+function requestKind(rawUrl: string): 'messages' | 'thread' | 'other' | undefined {
+  let path: string
   try {
-    // Model requests go to /v1/messages (including ?beta=true) and, since Claude Code 2.1.352, some
-    // go to paths under it. count_tokens and batches are under it too and are left alone.
-    const path = new URL(rawUrl).pathname
-    if (path === '/v1/messages') {
-      return true
-    }
-    return path.startsWith('/v1/messages/') && !/^\/v1\/messages\/(count_tokens|batches)(\/|$)/.test(path)
+    path = new URL(rawUrl).pathname
   } catch {
-    return false
+    return undefined
   }
+  if (path === '/v1/messages') {
+    return 'messages'
+  }
+  if (!path.startsWith('/v1/messages/') || /^\/v1\/messages\/(count_tokens|batches)(\/|$)/.test(path)) {
+    return undefined
+  }
+  return path.startsWith('/v1/messages/threads/') ? 'thread' : 'other'
 }
 
 function skipWs(text: string, i: number): number {
@@ -444,7 +450,8 @@ export const register: Register = on => {
     if ((e.init?.method ?? 'GET').toUpperCase() !== 'POST') {
       return next(e)
     }
-    if (!isMessagesUrl(e.url)) {
+    const kind = requestKind(e.url)
+    if (!kind) {
       return next(e)
     }
     const entry = await resolveEntry(state, $)
@@ -536,6 +543,7 @@ export const register: Register = on => {
       const outcome = reportOutcome($, socketPath, {
         id: accountId,
         status,
+        kind,
         model,
         ms: elapsedMs,
         uid_rewritten: rewritten,

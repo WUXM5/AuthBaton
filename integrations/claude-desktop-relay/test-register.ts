@@ -312,16 +312,22 @@ test('a 401 in any other kind of session is not held', async () => {
   }
 })
 
-// Claude Code 2.1.352 sends some model requests to paths under /v1/messages/ and does not list them;
-// the changelog asks to match the prefix. This one stands for any of them.
+// The changelog of Claude Code 2.1.352 asks to match the /v1/messages prefix and lists no paths. The
+// 2.1.358 program holds two for model requests: this one, with a message id in it, and
+// evaluate_safeguards.
 const UNDER = '/v1/messages/threads/msg_1/messages?beta=true'
 
-test('a model request under /v1/messages/ goes out on the selected account', async () => {
-  const d = desk([lease('b', B, 'tok-b')], [200])
-  await d.send(undefined, UNDER)
-  assert.equal(d.api[0].authorization, 'Bearer tok-b')
-  assert.equal(JSON.parse(d.api[0].body).metadata.user_id, UID(B))
-  assert.deepEqual(d.outcomes().map(o => [o.id, o.status]), [['b', 200]])
+test('a model request under /v1/messages/ goes out on the selected account, and only its kind is told', async () => {
+  for (const [path, kind] of [
+    ['/v1/messages?beta=true', 'messages'], [UNDER, 'thread'], ['/v1/messages/evaluate_safeguards?beta=true', 'other'],
+  ]) {
+    const d = desk([lease('b', B, 'tok-b')], [200])
+    await d.send(undefined, path)
+    assert.equal(d.api[0].authorization, 'Bearer tok-b', path)
+    assert.equal(JSON.parse(d.api[0].body).metadata.user_id, UID(B), path)
+    assert.deepEqual(d.outcomes().map(o => [o.id, o.status, o.kind]), [['b', 200, kind]])
+    assert.ok(!JSON.stringify([d.leased(), d.outcomes()]).includes('msg_1'), path)
+  }
 })
 
 test('a 429 under /v1/messages/ moves to the next account', async () => {
