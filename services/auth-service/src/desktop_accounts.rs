@@ -74,6 +74,7 @@ impl Accounts {
             && self.db.desktop.selected.as_deref() == Some(id)
             && self.desktop_managed()
             && !self.desktop.has_other_clients()
+            && !(self.desktop.dot_running)()
     }
     // AuthManager supplies the desktop's login: the desktop is connected in external mode and
     // bound to the selected account. A successful probe alone also includes signed out.

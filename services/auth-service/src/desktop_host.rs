@@ -19,6 +19,9 @@ const APP: &str = "/Applications/ChatGPT.app";
 pub const DESKTOP: &str = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT";
 pub(super) const CLI: &str =
     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
+// The bundle's Spot is a link to this program.
+pub(super) const DOT: &str =
+    "/Applications/ChatGPT.app/Contents/Resources/Spot.app/Contents/MacOS/ChatGPT Dot";
 const REPL: &str = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl";
 const STATE: &str = "desktop-server.json";
 pub const MISSING: &str = "尚未连接专用服务，请等任务结束后重新打开 Codex 桌面";
@@ -55,6 +58,11 @@ pub fn executable(pid: u32, path: &str) -> bool {
     let n =
         unsafe { libc::proc_pidpath(pid as i32, bytes.as_mut_ptr().cast(), bytes.len() as u32) };
     n > 0 && bytes[..n as usize] == *path.as_bytes()
+}
+// An unreadable process list counts as running.
+#[cfg_attr(test, allow(dead_code))]
+pub fn dot_running() -> bool {
+    platform::matching_pids(|path| path == DOT.as_bytes()).is_none_or(|pids| !pids.is_empty())
 }
 fn socket_meta(path: &Path) -> Option<fs::Metadata> {
     use sha2::{Digest, Sha256};

@@ -241,6 +241,7 @@ pub struct Runtime {
     pub takeover_after: u64,
     pub bound: bool,
     pub other_clients: fn(Option<&desktop_host::Endpoint>) -> bool,
+    pub dot_running: fn() -> bool,
     pub relaunch: fn(&Path) -> Result<()>,
     pub turns_running: fn(&Path) -> Result<bool>,
     pub running: fn() -> Result<bool>,
@@ -284,6 +285,10 @@ impl Default for Runtime {
             applying: None,
             bound: false,
             other_clients: other_codex_clients,
+            #[cfg(not(test))]
+            dot_running: desktop_host::dot_running,
+            #[cfg(test)]
+            dot_running: || false,
             relaunch,
             turns_running,
             running: desktop_running,
@@ -749,6 +754,22 @@ fn desktop_executor(pid: u32, parent: u32, name: &str, desktop: u32) -> bool {
         .is_ok_and(|o| o.status.success() && executor_command(&String::from_utf8_lossy(&o.stdout)))
 }
 
+// The desktop's Dot keeps a Codex server of its own for as long as the desktop runs. Once the
+// default file belongs to another account, that server neither renews nor writes the login it
+// read, so it never stands in the way of a switch. It does renew the login in use ahead of its
+// expiry; `desktop_owns` leaves that to it.
+fn dot_server(
+    (pid, dot, name): (u32, u32, &str),
+    dot_parent: Option<u32>,
+    desktop: u32,
+    executable: impl Fn(u32, &str) -> bool,
+) -> bool {
+    name == desktop_host::CLI
+        && dot_parent == Some(desktop)
+        && executable(pid, name)
+        && executable(dot, desktop_host::DOT)
+}
+
 // This process snapshot is deliberately not described as an OS-wide refresh lock.
 pub fn other_codex_clients(owned: Option<&desktop_host::Endpoint>) -> bool {
     let Ok(output) = std::process::Command::new("/bin/ps")
@@ -760,8 +781,19 @@ pub fn other_codex_clients(owned: Option<&desktop_host::Endpoint>) -> bool {
     if !output.status.success() {
         return true;
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let rows: Vec<_> = text
+    independent_client(
+        &String::from_utf8_lossy(&output.stdout),
+        owned.map(|ep| (ep.server, ep.desktop)),
+        desktop_host::executable,
+    )
+}
+
+fn independent_client(
+    processes: &str,
+    owned: Option<(u32, u32)>,
+    executable: impl Fn(u32, &str) -> bool + Copy,
+) -> bool {
+    let rows: Vec<_> = processes
         .lines()
         .filter_map(|line| {
             let mut parts = line.trim().splitn(2, char::is_whitespace);
@@ -779,8 +811,11 @@ pub fn other_codex_clients(owned: Option<&desktop_host::Endpoint>) -> bool {
         if !crate::credentials::official_client("codex", name) {
             return false;
         }
-        if let Some(ep) = owned {
-            return *pid != ep.server && !desktop_executor(*pid, *parent, name, ep.desktop);
+        if let Some((server, desktop)) = owned {
+            let grandparent = rows.iter().find(|r| r.0 == *parent).map(|r| r.1);
+            return *pid != server
+                && !desktop_executor(*pid, *parent, name, desktop)
+                && !dot_server((*pid, *parent, name), grandparent, desktop, executable);
         }
         let mut p = *pid;
         for _ in 0..64 {
@@ -822,6 +857,35 @@ mod tests {
         }
         assert!(!desktop_executor(101, 123, cli, 456));
         assert!(!desktop_executor(101, 456, "/usr/local/bin/codex", 456));
+    }
+
+    #[test]
+    fn the_desktops_dot_server_is_not_an_independent_client() {
+        // The tree seen on 2026-12-19: the desktop, its Dot (listed by the bundle's link to it)
+        // and the Dot's server. The desktop's own server is launchd's.
+        let (cli, desktop) = (desktop_host::CLI, desktop_host::DESKTOP);
+        let dot = "/Applications/ChatGPT.app/Contents/Resources/Spot.app/Contents/MacOS/Spot";
+        let tree = format!(
+            "59870     1 {cli}\n59881     1 {desktop}\n60077 59881 {dot}\n60117 60077 {cli}\n"
+        );
+        let running = |pid: u32, path: &str| match pid {
+            59881 => path == desktop,
+            60077 | 70003 => path == desktop_host::DOT,
+            59870 | 60117 | 70001 => path == cli,
+            70002 => path == "/usr/local/bin/codex",
+            _ => false,
+        };
+        let independent = |more: &str| {
+            independent_client(&format!("{tree}{more}"), Some((59870, 59881)), running)
+        };
+        assert!(!independent(""));
+        // The same program started from a shell, by the desktop itself, after the Dot is gone or
+        // by the Dot of another desktop, and another codex under the Dot, are still independent.
+        assert!(independent(&format!("70001 501 {cli}\n")));
+        assert!(independent(&format!("70003 1 {dot}\n70001 70003 {cli}\n")));
+        assert!(independent(&format!("70001 59881 {cli}\n")));
+        assert!(independent(&format!("70001 60078 {cli}\n")));
+        assert!(independent("70002 60077 /usr/local/bin/codex\n"));
     }
 
     #[test]
