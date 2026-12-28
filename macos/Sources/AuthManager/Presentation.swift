@@ -33,9 +33,9 @@ extension ManagedAccount {
         [identityLine, plan?.uppercased()].compactMap { $0 }.joined(separator: " · ")
     }
 
-    // Only the locally maintained Code login has this deadline. External accounts renew at their source.
+    // The Code login in use here, whoever renews it. External accounts are signed in again at their source.
     var codeLoginDays: Int? {
-        guard provider == "claude", native, external == nil, !cloudRenewed,
+        guard provider == "claude", native, external == nil,
               loginNotice?.state == "soon", ["healthy", "saved", "delegated"].contains(ownState) else { return nil }
         return loginNotice?.days
     }
@@ -47,9 +47,8 @@ extension ManagedAccount {
         if external != nil { return state == "reauth" || external?.status == "needs_reauthorization" || loginNotice?.needsAttention == true }
         switch ownState {
         case "reauth", "attention", "unsaved", "backup_pending", "cloud_transfer": return true
-        // The cloud renews it; the local login dates behind the notice no longer apply.
         case "cloud_managed": return false
-        default: return !cloudRenewed && loginNotice?.needsAttention == true
+        default: return loginNotice?.needsAttention == true
         }
     }
 
@@ -126,7 +125,7 @@ extension ManagedAccount {
         default: break
         }
         // An external row's notice comes in its source's words, and only in its last 3 days.
-        if !cloudRenewed, let notice = loginNotice, notice.needsAttention {
+        if let notice = loginNotice, notice.needsAttention {
             return Health(tone: .attention, title: notice.state == "expired" ? "登录已到期" : "登录即将到期", detail: notice.message)
         }
         if cloudRenewed, ["uncertain", "verification_pending"].contains(cloud?.state ?? "") {
@@ -502,7 +501,7 @@ extension AccountDirectory {
         if account.recoverable { return .recover }
         // For an account the centre renews, 重新登录 updates the centre's login.
         if account.cloudTrouble != nil { return .relogin }
-        if account.state == "reauth" || (!account.cloudRenewed && account.loginNotice?.needsAttention == true) { return .relogin }
+        if account.state == "reauth" || account.loginNotice?.needsAttention == true { return .relogin }
         guard canSwitch(to: account) else { return .current }
         // An unanswered renewal may already have replaced the saved refresh token.
         return account.state == "uncertain" ? .wait : .switchTo
