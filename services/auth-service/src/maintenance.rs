@@ -228,7 +228,12 @@ impl Work {
             }
             Err(message) => {
                 outcome.message = message.into();
-                if message == "官方认证需要重新登录" {
+                if message == "官方认证需要重新登录" && outcome.refreshed && self.native.is_some()
+                {
+                    // The refusal is of the login the check started from. The desktop's Dot renewed
+                    // it first and wrote this newer one, which the next check looks at.
+                    outcome.message = "登录刚由其他 Codex 客户端续期，稍后重新检查".into();
+                } else if message == "官方认证需要重新登录" {
                     outcome.state = "reauth".into();
                 } else if message == "Codex 未返回可确认的订阅账号，已停止检查" {
                     outcome.state = "attention".into();
