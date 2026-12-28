@@ -23,6 +23,8 @@ const REPL: &str = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/no
 const STATE: &str = "desktop-server.json";
 pub const MISSING: &str = "尚未连接专用服务，请等任务结束后重新打开 Codex 桌面";
 const FAILED: &str = "无法启动 Codex 专用桌面服务";
+const SERVER_EXITED: &str = "Codex 专用桌面服务启动后退出了";
+const NOT_CONNECTED: &str = "ChatGPT 打开了，但 60 秒内没有连上专用服务，请再重新打开一次";
 const DIRECTORY: &str = "/private/tmp/authbaton-";
 const INPUT: &str = "launchd.stdin";
 const PLIST: &str = "server.plist";
@@ -314,21 +316,54 @@ pub fn start(root: &Path) -> Result<()> {
     let (send, received) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut line = String::new();
-        if BufReader::new(output).read_line(&mut line).is_ok()
-            && let Ok(endpoint) = serde_json::from_str::<Endpoint>(&line)
-        {
-            let _ = send.send(endpoint);
+        if BufReader::new(output).read_line(&mut line).is_ok() {
+            let _ = send.send(outcome(&line));
         }
         drop(send);
         let _ = child.wait();
     });
     let ep = received
-        .recv_timeout(Duration::from_secs(95))
-        .map_err(|_| FAILED)?;
+        .recv_timeout(Duration::from_secs(100))
+        .map_err(|_| FAILED)??;
     if !ep.live() {
         return Err(FAILED);
     }
     platform::write_json(&root.join(STATE), &serde_json::to_value(ep).unwrap())
+}
+
+// The host's one line: the session, or which of the known reasons ended the start.
+fn outcome(line: &str) -> Result<Endpoint> {
+    serde_json::from_str(line).map_err(|_| {
+        [SERVER_EXITED, NOT_CONNECTED]
+            .into_iter()
+            .find(|reason| *reason == line.trim_end())
+            .unwrap_or(FAILED)
+    })
+}
+
+// Waits for the desktop just opened to connect. While it starts it spawns its helpers, and each
+// one has the desktop's own path until its program replaces it: a scan that then sees two
+// desktops, or loses one, says nothing about the start and is made again.
+fn wait_for_desktop(
+    deadline: Instant,
+    alive: impl Fn() -> bool,
+    find: impl Fn() -> Result<crate::desktop::DesktopProcess>,
+    connected: impl Fn(u32) -> Option<Endpoint>,
+) -> Result<Endpoint> {
+    loop {
+        if !alive() {
+            return Err(SERVER_EXITED);
+        }
+        if let Ok(Some(instance)) = find()
+            && let Some(ep) = connected(instance.pid)
+        {
+            return Ok(ep);
+        }
+        if Instant::now() >= deadline {
+            return Err(NOT_CONNECTED);
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
 }
 
 unsafe extern "C" {
@@ -390,26 +425,22 @@ pub fn supervise(home: &Path, codex: &Path) -> Result<()> {
         ) {
             return Err(FAILED);
         }
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let ep = loop {
-            if Instant::now() >= deadline || !server.alive() {
-                return Err(FAILED);
-            }
-            if let Some(instance) = crate::desktop::desktop_process(None)? {
+        let ep = wait_for_desktop(
+            Instant::now() + Duration::from_secs(60),
+            || server.alive(),
+            || crate::desktop::desktop_process(None),
+            |desktop| {
                 let ep = Endpoint {
-                    desktop: instance.pid,
+                    desktop,
                     server: server.pid,
                     supervisor: std::process::id(),
                     nonce: nonce.clone(),
                     device: meta.dev(),
                     inode: meta.ino(),
                 };
-                if ep.live() {
-                    break ep;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(150));
-        };
+                ep.live().then_some(ep)
+            },
+        )?;
         let _ = writeln!(
             std::io::stdout().lock(),
             "{}",
@@ -424,12 +455,71 @@ pub fn supervise(home: &Path, codex: &Path) -> Result<()> {
     let _ = fs::remove_file(dir.join(PLIST));
     let _ = fs::remove_file(dir.join(INPUT));
     let _ = fs::remove_dir(&dir);
+    if let Err(reason) = run {
+        let _ = writeln!(std::io::stdout().lock(), "{reason}");
+    }
     run
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn endpoint(desktop: u32) -> Endpoint {
+        Endpoint {
+            desktop,
+            server: 2,
+            supervisor: 3,
+            nonce: "0".repeat(32),
+            device: 4,
+            inode: 5,
+        }
+    }
+
+    #[test]
+    fn an_unclear_scan_while_the_desktop_starts_does_not_end_the_wait() {
+        use std::cell::Cell;
+        let later = || Instant::now() + Duration::from_secs(30);
+        let instance = crate::desktop::DesktopInstance {
+            pid: 42,
+            started: std::time::SystemTime::now(),
+        };
+        // Not there yet, two processes with the desktop's path, then the desktop, first without
+        // its connection.
+        let scans = Cell::new(0);
+        let find = || {
+            scans.set(scans.get() + 1);
+            match scans.get() {
+                1 => Ok(None),
+                2 => Err("无法检查桌面进程"),
+                _ => Ok(Some(instance)),
+            }
+        };
+        let connected = |pid| (scans.get() >= 4).then(|| endpoint(pid));
+        let ep = wait_for_desktop(later(), || true, find, connected).unwrap();
+        assert_eq!((ep.desktop, scans.get()), (42, 4));
+        // A server that exits, or a desktop that never connects, still ends it, each with its reason.
+        let unclear = || Err("无法检查桌面进程");
+        assert_eq!(
+            wait_for_desktop(later(), || false, unclear, |_| None).err(),
+            Some(SERVER_EXITED)
+        );
+        assert_eq!(
+            wait_for_desktop(Instant::now(), || true, unclear, |_| None).err(),
+            Some(NOT_CONNECTED)
+        );
+    }
+
+    #[test]
+    fn the_hosts_line_is_the_session_or_a_known_reason() {
+        let line = format!("{}\n", serde_json::to_string(&endpoint(42)).unwrap());
+        assert_eq!(outcome(&line).unwrap().desktop, 42);
+        for reason in [SERVER_EXITED, NOT_CONNECTED, FAILED] {
+            assert_eq!(outcome(&format!("{reason}\n")).err(), Some(reason));
+        }
+        assert_eq!(outcome("").err(), Some(FAILED));
+        assert_eq!(outcome("anything else\n").err(), Some(FAILED));
+    }
 
     #[test]
     fn launchd_runs_the_bundled_binary_once_on_the_private_transport() {
