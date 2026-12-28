@@ -462,6 +462,15 @@ final class ServiceController: ObservableObject {
             : directory?.network?.watching == true ? .seconds(1) : .seconds(2)
     }
 
+    // Up to 0.53.5 a fresh install's first folder was made by usage-service, readable by others. auth-service refuses
+    // such a folder and never changes one, so those installs could not connect until it is closed here.
+    static func makePrivate(_ folder: String) {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: folder),
+              attributes[.type] as? FileAttributeType == .typeDirectory,
+              let mode = attributes[.posixPermissions] as? Int, mode & 0o077 != 0 else { return }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+    }
+
     private func launchService() throws -> Process {
         guard let directory = Bundle.main.executableURL?.deletingLastPathComponent() else {
             throw ServiceError.missingExecutable
@@ -470,6 +479,7 @@ final class ServiceController: ObservableObject {
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw ServiceError.missingExecutable
         }
+        Self.makePrivate((socketPath as NSString).deletingLastPathComponent)
         let child = Process()
         child.executableURL = executable
         child.arguments = ["serve", "--socket", socketPath, "--managed"]
