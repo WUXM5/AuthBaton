@@ -653,6 +653,31 @@ fn cloud_rows_never_enter_a_renewal_path() {
 }
 
 #[test]
+fn a_cloud_rows_login_deadline_is_the_one_the_cloud_keeps() {
+    let f = Fixture::new();
+    let mut m = paired(&f);
+    let full = bundle("alice", "SYNTHETIC-cloud", now() + 3600);
+    add_cloud_row(&mut m, "nova", "cloud-nova", &full, "");
+    // Kept from before the move to the cloud: out of date once the cloud signs in again.
+    m.db.accounts[0]
+        .metadata
+        .as_mut()
+        .unwrap()
+        .refresh_expires_at = Some(now() - 86400);
+    for (deadline, state) in [
+        (json!(now() + 20 * 86400), "normal"),
+        (json!(now() + 2 * 86400), "soon"),
+        (json!(now() - 60), "expired"),
+        (Value::Null, "unknown"),
+    ] {
+        m.cloud.config.accounts[0]["refresh_expires_at"] = deadline.clone();
+        let row = m.snapshot()["accounts"][0].clone();
+        assert_eq!(row["refresh_expires_at"], deadline);
+        assert_eq!(row["login_notice"]["state"], state);
+    }
+}
+
+#[test]
 fn switching_claude_to_a_cloud_row_writes_access_only_and_switching_away_keeps_no_copy() {
     let f = Fixture::new();
     let mut m = paired(&f);

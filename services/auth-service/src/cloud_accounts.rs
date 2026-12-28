@@ -149,6 +149,19 @@ impl Accounts {
     pub fn cloud_snapshot(&self) -> Value {
         self.cloud.snapshot()
     }
+    /// An account as its login dates are shown. The access leased for a row the cloud renews carries no
+    /// deadline, and one kept from before the move is out of date: the cloud's own record is the one.
+    pub(super) fn login_metadata(&self, account: &Account) -> Option<Metadata> {
+        let mut metadata = account.metadata.clone()?;
+        if let Some(b) = self.cloud_binding(&account.id) {
+            metadata.refresh_expires_at = b
+                .cloud_id
+                .as_deref()
+                .and_then(|id| self.cloud.account(id))
+                .and_then(|a| a["refresh_expires_at"].as_u64());
+        }
+        Some(metadata)
+    }
     /// What the account card shows about the cloud; null for a row this Mac renews.
     pub(super) fn cloud_view(&self, account: &Account) -> Value {
         let Some(b) = self.cloud.config.bindings.get(&account.id) else {

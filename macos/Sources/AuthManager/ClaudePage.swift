@@ -466,7 +466,8 @@ private struct ClaudeSide: View {
     // The centre renews this account: no switch to turn, only when it renewed and when it renews next.
     private var cloudRenewal: some View {
         let cloud = account.cloud
-        let stamps: [Stamp] = [("最近续期", cloud?.lastRefresh, nil), ("下一次续期", cloud?.nextRefresh, nil), ("Access 到期", cloud?.accessExpiresAt, nil)]
+        var stamps: [Stamp] = [("最近续期", cloud?.lastRefresh, nil), ("下一次续期", cloud?.nextRefresh, nil), ("Access 到期", cloud?.accessExpiresAt, nil)]
+        if let expiry = account.refreshExpiresAt { stamps.append(("登录期限", expiry, nil)) }
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
                 CloudShape().fill(account.cloudTrouble != nil ? Palette.attention : Palette.ink2).frame(width: 15, height: 15)

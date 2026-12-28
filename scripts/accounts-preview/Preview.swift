@@ -1165,6 +1165,16 @@ enum Fixture {
             change(&data, "synthetic-nova") { renewed(&$0, renewal("cloud-nova", usedBy: [here])) }
             change(&data, "synthetic-claude") { renewed(&$0, renewal("cloud-claude", error: "续期被拒（刷新凭据已失效），需重新登录以恢复云端续期。", usedBy: [here])) }
             change(&data, "synthetic-p") { $0["state"] = "synthetic_future"; $0["message"] = "合成：这个版本不认识的状态" }
+        case "cloudexpiring":
+            // The centre renews both, but their sign-ins run out in 3 days: one in use, one waiting.
+            inUse(&data, "inusesame", now: now)
+            for id in ["c-a", "c-b2"] {
+                change(&data, id) {
+                    renewed(&$0, renewal("cloud-\(id)", usedBy: [here]))
+                    $0["refresh_expires_at"] = now + 68 * 3600
+                    $0["login_notice"] = ["state": "soon", "days": 3, "expires_at": now + 68 * 3600, "message": "登录期限还剩约 3 天，建议提前重新登录"]
+                }
+            }
         case "cloudother":
             // Another Mac: nova just came from 测试 MacBook Pro through the centre, with no relay rule yet.
             pairCloud(&data, this: "lab Mac mini", other: "测试 MacBook Pro")
@@ -4330,6 +4340,36 @@ extension NSWindow {
         check.visible("0.53.5 · 12月25日", "上一版也在")
         Driver.press("关闭", .exact)
         check.expect(!Driver.visible("0.54.0 · 12月28日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
+    }
+    section(91, "云端续期的号登录快到期（12-28）：和本机的号一样提前 3 天提醒，算进要处理的事，重新登录更新的是云端那份") {
+        UserDefaults.standard.set(Onboarding.done, forKey: Onboarding.claudeKey)
+        Fixture.load("cloudexpiring", into: state)
+        select(.claude)
+        check.visible("ClaudeCode登录即将到期", "在用卡写登录即将到期")
+        check.visible("还剩约3天", "写还剩几天")
+        snap("cloud-login-expiring")
+        let directory = state.directory!, issues = directory.issues(dismissed: [])
+        for id in ["c-a", "c-b2"] {
+            let account = directory.accounts.first { $0.id == id }!
+            check.expect(account.cloudRenewed && directory.primaryAction(for: account) == .relogin
+                         && issues.contains { $0.account == id && $0.summary == "登录即将到期" }, "\(id) 算要处理，出路是重新登录")
+        }
+        check.expect(!issues.contains { $0.account == "c-b3" }, "没快到期的号不算")
+        Driver.press("重新登录", .exact)
+        check.visible("的云端登录", "「重新登录」打开更新云端登录")
+        Driver.press("取消", .exact)
+        Driver.settle()
+        select(.claude, "c-a")
+        check.visible("登录期限", "详情页的云端续期卡写登录期限")
+        snap("cloud-login-account")
+        main.orderOut(nil)
+        let panel = open(MenuBarPanel(openWindow: {}), size: NSSize(width: 306, height: 1050))
+        check.visible("ClaudeCode登录即将到期", "菜单栏也提醒")
+        panel.orderOut(nil)
+        main.orderFrontRegardless()
+        Fixture.load("cloudmix", into: state)
+        select(.claude)
+        check.expect(!Driver.visible("登录即将到期", wait: 0.3), "云端续期、期限还远的号不提醒")
     }
     section(90, "设置（12-28）：菜单栏跟随主窗口或自选一两个工具、分左右，百分号和悬停可关；登录时启动、重置卡提前几天提醒、自动检查更新") {
         let shows = { UserDefaults.standard.string(forKey: MenuBarShows.key) ?? "" }

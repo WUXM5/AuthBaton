@@ -674,7 +674,7 @@ enum ClaudeLoginTopic: Equatable {
     var explanation: String {
         switch self {
         case .deadline:
-            "按本机记录的登录期限向上取整，实际可能更早到期。日常续期能更新短期凭据，不能保证延长登录期限。"
+            "按记录的登录期限向上取整，实际可能更早到期。日常续期能更新短期凭据，不能保证延长登录期限。"
         case .desktop(.available):
             "桌面申请新授权时发现登录时间较久，已有授权仍然可用。如果没有「重新登录」按钮，可以等 Claude 提示时再处理。"
         case .desktop(.blocked):
