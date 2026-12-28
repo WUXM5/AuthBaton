@@ -28,6 +28,8 @@ enum Changelog {
                   detail: "在设置里选一两个工具，左右顺序自己定。不想看百分号、不想让面板一碰就展开，也都能关掉。"),
             .init(title: "新装后能正常连上服务",
                   detail: "之前第一次安装 AuthBaton，可能一直提示「无法连接本地认证服务」。装上这一版就能恢复。"),
+            .init(title: "Claude 桌面里的 Code 换号更完整",
+                  detail: "新版 Claude Code 有些请求之前没跟着换号。在 Claude 页点「更新插件」后，这些请求也会一起换。"),
             .init(title: "打开 ChatGPT 更稳",
                   detail: "修复 ChatGPT 偶尔启动失败的问题。ChatGPT 的 Dot 在运行时，也能照常换号和自动接力。"),
         ]),
