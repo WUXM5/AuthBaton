@@ -1085,10 +1085,10 @@ impl Accounts {
         if let Some(bundle) = bundle
             && desktop::access_hash(&bundle).is_some_and(|current| current != refresh.hash)
         {
-            if self.desktop.has_other_clients()
-                || !bundle
-                    .access_metadata()
-                    .is_ok_and(|m| m.owner == refresh.owner)
+            // Whoever else uses this login, the renewal's own CLI included, loses nothing by it.
+            if !bundle
+                .access_metadata()
+                .is_ok_and(|m| m.owner == refresh.owner)
             {
                 self.reply_refresh(None);
                 return;
