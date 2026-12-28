@@ -107,7 +107,14 @@ impl Database {
     /// Opens (creating if needed) the usage database at `path`, owner-only.
     pub fn open(path: &Path) -> Result<Self, AppError> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+            use std::os::unix::fs::DirBuilderExt;
+            // On a fresh install this can be the first process to need AuthBaton's folder, and auth-service
+            // refuses to run in one that others can read.
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .map_err(|e| AppError::io(parent, e))?;
         }
         let fresh = !path.exists();
         let conn = Connection::open(path).map_err(|e| AppError::Database(e.to_string()))?;
@@ -152,5 +159,21 @@ impl Database {
             .is_some()
         {}
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Database;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_fresh_folder_is_private() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("AuthManager");
+        Database::open(&folder.join("usage.sqlite3")).unwrap();
+        // What auth-service checks before it serves from this folder.
+        let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
     }
 }
