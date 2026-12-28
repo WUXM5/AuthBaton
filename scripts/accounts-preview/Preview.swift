@@ -7,7 +7,20 @@ import Vision
 // Sparkle is not linked here: the menu bar item's click only tells the updater someone is here.
 @MainActor final class AppUpdater {
     static let shared = AppUpdater()
+    static let enabled = true
+    var automatic = true
     func personHere() {}
+}
+
+// The preview must not add itself to this Mac's login items.
+@MainActor final class LoginItem: ObservableObject {
+    enum State { case off, waiting, on }
+    static let shared = LoginItem()
+    @Published var state = State.off
+    @Published var error: String?
+    func reload() {}
+    func set(_ on: Bool) { state = on ? .on : .off }
+    func openSystemSettings() { ServiceController.shared.calls.append("login settings") }
 }
 
 @MainActor final class ServiceController: ObservableObject {
@@ -1819,7 +1832,8 @@ extension NSWindow {
         UserDefaults.standard.removeObject(forKey: "dismissedExpiryReminders")
         for key in [ClaudeUse.key, ClaudeUse.scopeKey, ClaudeUse.driftKey, CodexUse.key, CodexUse.hotKey, Onboarding.codexKey, Onboarding.claudeKey,
                     ClaudeRelayDeck.expandedKey, ClaudeDrawer.openKey, CodexRelayDeck.expandedKey, CodexDrawer.openKey, ExternalGroup.openKey,
-                    ChatOnlyPill.quietKey, "antigravity.deckExpanded", "antigravity.drawerOpen", "grokbuild.deckExpanded", AgOtherGroups.openKey] {
+                    ChatOnlyPill.quietKey, "antigravity.deckExpanded", "antigravity.drawerOpen", "grokbuild.deckExpanded", AgOtherGroups.openKey,
+                    MenuBarShows.key, MenuBarShows.pickedKey, MenuBarShows.percentKey, MenuBarShows.hoverKey, ExpiryReminder.daysKey] {
             UserDefaults.standard.removeObject(forKey: key)
         }
         // 无感换号's one-time sheet would open over any Claude page with two accounts; sections that test it clear this.
@@ -4496,6 +4510,79 @@ extension NSWindow {
         Driver.press("关闭", .exact)
         check.expect(!Driver.visible("0.53.5 · 12月25日", wait: 0.5) && ChangelogModel.shared.shown == nil, "「关闭」关掉")
     }
+    section(90, "设置（12-28）：菜单栏跟随主窗口或自选一两个工具、分左右，百分号和悬停可关；登录时启动、重置卡提前几天提醒、自动检查更新") {
+        let shows = { UserDefaults.standard.string(forKey: MenuBarShows.key) ?? "" }
+        check.expect(MenuBarShows.shown("", last: "claude") == ["claude"] && MenuBarShows.shown("follow", last: "") == ["codex"]
+                     && MenuBarShows.shown("codex", last: "claude") == ["codex"] && MenuBarShows.shown("grok", last: "claude") == ["grokbuild"],
+                     "没选过就跟随主窗口，以前固定的那个工具照旧")
+        check.expect(MenuBarShows.picking("claude", side: 0, in: ["codex", "claude"]) == ["claude", "codex"]
+                     && MenuBarShows.picking("grokbuild", side: 0, in: ["codex", "claude"]) == ["grokbuild", "claude"]
+                     && MenuBarShows.picking("codex", side: 1, in: ["codex"]) == ["codex"]
+                     && MenuBarShows.picking("claude", side: 1, in: ["codex"]) == ["codex", "claude"], "选到另一侧已有的工具时两侧互换")
+        check.expect(MenuBarShows.toggling("claude", in: []) == ["claude"] && MenuBarShows.toggling("codex", in: ["claude"]) == ["claude", "codex"]
+                     && MenuBarShows.toggling("claude", in: ["claude"]).isEmpty, "右键菜单：点一个加在右边，再点去掉，去完回到跟随")
+        // The menu bar controller, not started here, notes the page last opened.
+        UserDefaults.standard.set("claude", forKey: MenuBarShows.lastKey)
+        // A side's menu, by the tool it shows; the sidebar's rows are left of both.
+        @MainActor func pick(_ tool: String, side: Int, choose choice: String) {
+            let shown = Driver.hits(tool).filter { $0.rect.minX > 400 }.sorted { $0.rect.minX < $1.rect.minX }
+            guard let hit = side == 0 ? shown.first : shown.last else { return check.expect(false, "找到\(MenuBarShows.sides[side])边的 \(tool)") }
+            Driver.menuChoice = choice
+            Driver.click(hit.window, hit.center)
+            // The menu's loop can take the click's release with it; the next click then only ends the press. Spend it on empty space.
+            Driver.click(hit.window, NSPoint(x: 980, y: 60))
+        }
+        // OCR reads the sliders into the row's text; the page's own 换号与设置 is further right.
+        if let row = Driver.hits("设置").min(by: { $0.rect.minX < $1.rect.minX }) { Driver.click(row.window, row.center) }
+        check.expect(AppNavigation.shared.page == .settings, "侧栏最下面的「设置」打开设置页")
+        check.visible("现在是Claude", "跟随时写最后打开的工具页")
+        snap("settings-follow")
+        Driver.press("自选", .exact)
+        check.expect(shows() == "codex,claude", "自选从 Codex 在左、Claude 在右开始")
+        snap("settings-picked")
+        if let swap = Driver.controls(beside: "Codex", size: 26).first { Driver.click(swap.window, swap.point) }
+        check.expect(shows() == "claude,codex", "点 ⇄ 左右互换")
+        pick("Claude", side: 0, choose: "Codex")
+        check.expect(shows() == "codex,claude", "左边选 Codex，两侧互换")
+        pick("Claude", side: 1, choose: "不显示")
+        check.expect(shows() == "codex", "右边选「不显示」后只剩左边")
+        Driver.press("跟随主窗口", .exact)
+        check.expect(shows() == "follow", "回到跟随主窗口")
+        Driver.press("自选", .exact)
+        check.expect(shows() == "codex", "再点自选，还是上次选的")
+        toggle(beside: Driver.hits("显示百分号")).map(Driver.click)
+        check.expect(!MenuBarShows.percent, "关掉百分号")
+        toggle(beside: Driver.hits("悬停时展开面板")).map(Driver.click)
+        check.expect(!MenuBarShows.hover, "关掉悬停展开")
+        check.visible("点图标展开", "关掉后写点图标展开")
+        check.visible("自动续期和自动接力都会停", "没开登录时启动，写没在运行的后果")
+        toggle(beside: Driver.hits("登录Mac时启动")).map(Driver.click)
+        check.expect(LoginItem.shared.state == .on && !Driver.visible("自动续期和自动接力都会停", wait: 0.3), "打开后这句消失")
+        LoginItem.shared.state = .waiting
+        Driver.settle(0.5)
+        Driver.press("打开系统设置")
+        check.expect(state.calls.contains("login settings"), "系统还没允许时，给「打开系统设置」")
+        LoginItem.shared.state = .off
+        // The lowest switch on the page; OCR often misreads this row.
+        Driver.views(NSSwitch.self).min { $0.convert($0.bounds, to: nil).midY < $1.convert($1.bounds, to: nil).midY }.map(Driver.click)
+        check.expect(!AppUpdater.shared.automatic, "关掉自动检查更新")
+        AppUpdater.shared.automatic = true
+        let soon = { state.directory!.issues(dismissed: []).contains { $0.id == "reminders" } }
+        check.expect(soon(), "默认提前 7 天提醒")
+        Driver.menuChoice = "不提醒"
+        Driver.press("提前7天")
+        check.expect(ReminderModel.shared.days == 0 && !soon(), "选「不提醒」后，快到期的卡不再算要处理的事")
+        snap("settings-off")
+        Driver.menuChoice = nil
+        // Both tools shown: the panel tags both cards.
+        MenuBarShows.save(["codex", "claude"])
+        main.orderOut(nil)
+        let panel = open(MenuBarPanel(openWindow: {}), size: NSSize(width: 306, height: 760))
+        check.expect(Driver.count("菜单栏") == 2, "面板里两张卡都标「菜单栏」")
+        snap("settings-panel")
+        panel.orderOut(nil)
+        main.orderFrontRegardless()
+    }
     section(63, "无感换号插件要更新（12-02）：开着无感换号、装的插件比 App 带的旧时，Claude 页顶上一条醒目提示带「更新插件」，点了发 code_relay_install confirm:true；算一件要处理的事，菜单栏点名、指向 Claude 页；插件是新的就不提") {
         Fixture.load("coderelayupdate", into: state)
         select(.claude)
@@ -5663,7 +5750,7 @@ struct PreviewUsageBackend: UsageBackend {
 @main struct Preview {
     static func page(_ name: String) -> Page {
         ["accounts": .accounts, "codex": .codex, "claude": .claude, "antigravity": .antigravity, "grok": .grok, "usage": .usage,
-         "clients": .clients, "cloud": .cloud, "network": .network][name]!
+         "clients": .clients, "cloud": .cloud, "network": .network, "settings": .settings][name]!
     }
     @MainActor static func main() {
         let args = CommandLine.arguments
