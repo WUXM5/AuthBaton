@@ -1277,10 +1277,18 @@ fn only_a_live_matching_binding_may_answer_a_desktop_renewal() {
     assert!(rx.recv().unwrap().is_none());
     assert!(manager.job.is_none());
     manager.db.desktop.selected = Some("b".into());
+    // Beside another client the desktop still gets the newer token there is, but none is renewed.
     manager.desktop.other_clients = |_| true;
-    renewed(&mut manager, &fixture, "b");
+    let next = renewed(&mut manager, &fixture, "b");
     let reply = ask_refresh(&mut manager, "workspace-b", hash);
-    assert!(reply.recv().unwrap().is_none());
+    assert_eq!(
+        reply.try_recv().unwrap().unwrap()["accessToken"],
+        next.credential["tokens"]["access_token"]
+    );
+    let hash = crate::desktop::access_hash(&next).unwrap();
+    let reply = ask_refresh(&mut manager, "workspace-b", hash);
+    assert!(reply.try_recv().unwrap().is_none());
+    assert!(manager.job.is_none());
     assert_eq!(sent(&fixture), ["preflight", "apply"]);
 }
 
