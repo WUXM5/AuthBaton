@@ -525,7 +525,23 @@ enum Stub {
         let stopped = try await until { Stub.live().isEmpty }
         precondition(stopped, "the stand-in service outlived stop()")
 
+        // A folder left readable by others is closed before the service starts; nothing else is touched.
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("authbaton-folder-\(ProcessInfo.processInfo.processIdentifier)")
+        defer { try? files.removeItem(at: folder) }
+        func mode(_ url: URL) -> Int? { (try? files.attributesOfItem(atPath: url.path))?[.posixPermissions] as? Int }
+        ServiceController.makePrivate(folder.path)
+        precondition(!files.fileExists(atPath: folder.path), "made a folder that was not there")
+        let linked = folder.appendingPathComponent("linked"), link = folder.appendingPathComponent("link")
+        try files.createDirectory(at: linked, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try files.createSymbolicLink(at: link, withDestinationURL: linked)
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        ServiceController.makePrivate(folder.path)
+        ServiceController.makePrivate(link.path)
+        precondition(mode(folder) == 0o700 && mode(linked) == 0o755, "folder \(mode(folder) ?? -1), linked \(mode(linked) ?? -1)")
+
         let report: [String: Any] = [
+            "openFolderMadePrivate": true,
             "scopedDirectoryUpdates": true,
             "grokWeeklyAmounts": true,
             "assertionsPassed": true,
