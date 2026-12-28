@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum Page: Hashable {
-    case accounts, codex, claude, antigravity, usage, clients, cloud, network
+    case accounts, codex, claude, antigravity, usage, clients, cloud, network, settings
 }
 
 // Shared so the menu bar panel can open the window on a specific page or account.
@@ -115,6 +115,7 @@ struct DashboardView: View {
         case .clients: ClientsPage()
         case .cloud: CloudPage()
         case .network: NetworkPage()
+        case .settings: SettingsPage()
         }
     }
 }
@@ -245,11 +246,12 @@ private struct Sidebar: View {
                     .accessibilityLabel(network.switching ? "网络，正在等安全时机切换" : "网络")
                 }
             }
-            .selectionTrack(nav.page, sidebar: true)
             .padding(.top, 17)
             Spacer(minLength: 0)
+            item(.settings, "设置", glyph: .sliders) {}
             VersionLink()
         }
+        .selectionTrack(nav.page, sidebar: true)
         .padding(.horizontal, 8)
         .padding(.top, 43)
         .padding(.bottom, 10)

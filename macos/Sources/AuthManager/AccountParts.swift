@@ -391,7 +391,7 @@ struct ChancesTicket: View {
             }
             if chances.soon {
                 HStack {
-                    Text("7 天内到期的会标成橙色。").font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                    Text("\(ExpiryReminder.days) 天内到期的会标成橙色。").font(.system(size: 11)).foregroundStyle(Palette.ink3)
                     Spacer(minLength: 10)
                     Button("知道了") {
                         let ids = ExpiryReminder.all([account]).flatMap(\.itemIDs)

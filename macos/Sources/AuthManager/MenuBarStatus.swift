@@ -2,26 +2,94 @@ import AppKit
 import Combine
 import SwiftUI
 
-// Which tool the menu bar shows (11-25, Gemini 稿): by default the page last picked in the window, Codex or
-// Claude; the right-click menu can fix it to one.
-enum MenuBarShows: String {
-    case follow, codex, claude, antigravity
-
+// Which tools the menu bar shows (11-25, Gemini 稿; two at once and 设置 12-28): by default the page last picked in
+// the window; 设置 and the right-click menu can pick one or two instead, left to right.
+enum MenuBarShows {
+    // "follow", or the picked tools in order: "claude", "codex,claude".
     static let key = "menubar.shows"
+    // The tools picked last, for coming back from 跟随主窗口.
+    static let pickedKey = "menubar.picked"
     // The tool page last open in the window.
     static let lastKey = "menubar.lastPage"
+    static let percentKey = "menubar.percent"
+    static let hoverKey = "menubar.hover"
+    static let follow = "follow"
+    static let tools = ["codex", "claude", "antigravity"]
+    static let sides = ["左", "右"]
 
-    static func provider(_ setting: String, last: String) -> String {
-        switch MenuBarShows(rawValue: setting) ?? .follow {
-        case .codex: "codex"
-        case .claude: "claude"
-        case .antigravity: "antigravity"
-        case .follow: last == "claude" || last == "antigravity" ? last : "codex"
-        }
+    @MainActor static func title(_ tool: String) -> String { tool == "claude" ? "Claude" : GlyphTile.name(tool) }
+
+    // The picked tools; none while it follows the window.
+    static func picks(_ setting: String) -> [String] {
+        let picked = setting.split(separator: ",").map(String.init)
+        return picked.allSatisfy(tools.contains) ? Array(picked.prefix(2)) : []
     }
 
-    @MainActor static var provider: String {
-        provider(UserDefaults.standard.string(forKey: key) ?? "", last: UserDefaults.standard.string(forKey: lastKey) ?? "")
+    static func shown(_ setting: String, last: String) -> [String] {
+        let picked = picks(setting)
+        return picked.isEmpty ? [tools.contains(last) ? last : "codex"] : picked
+    }
+
+    static func save(_ picks: [String]) {
+        let defaults = UserDefaults.standard
+        guard !picks.isEmpty else { return defaults.set(follow, forKey: key) }
+        defaults.set(picks.joined(separator: ","), forKey: pickedKey)
+        defaults.set(picks.joined(separator: ","), forKey: key)
+    }
+
+    // 自选 starts from what was picked last, or from the first two tools there are.
+    @MainActor static func pickAgain(_ directory: AccountDirectory?) {
+        let last = picks(UserDefaults.standard.string(forKey: pickedKey) ?? "")
+        save(last.isEmpty ? Array(choices(directory).prefix(2)) : last)
+    }
+
+    // One side's tool changed. Picking the other side's tool swaps the two; nil empties the right side.
+    static func picking(_ tool: String?, side: Int, in picks: [String]) -> [String] {
+        guard let tool else { return Array(picks.prefix(1)) }
+        guard side < picks.count else { return picks.contains(tool) ? picks : picks + [tool] }
+        var picks = picks
+        if let other = picks.firstIndex(of: tool) { picks.swapAt(side, other) } else { picks[side] = tool }
+        return picks
+    }
+
+    // A click in the right-click menu: taken off, or added on the right. With both sides taken the rest are disabled.
+    static func toggling(_ tool: String, in picks: [String]) -> [String] {
+        picks.contains(tool) ? picks.filter { $0 != tool } : picks + [tool]
+    }
+
+    // What can be picked: the tools with accounts, and any picked already.
+    static func choices(_ directory: AccountDirectory?, picks: [String] = []) -> [String] {
+        let held = tools.filter { tool in
+            switch tool {
+            case "antigravity": directory?.antigravity?.accounts.isEmpty == false
+            case "claude": directory?.claudeDesktop?.accounts.isEmpty == false || directory?.accounts.contains { $0.provider == tool } == true
+            default: directory?.accounts.contains { $0.provider == tool } == true
+            }
+        }
+        return tools.filter { (held.isEmpty ? ["codex", "claude"] : held).contains($0) || picks.contains($0) }
+    }
+
+    private static func on(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+    static var percent: Bool { on(percentKey) }
+    static var hover: Bool { on(hoverKey) }
+    static var setting: String { UserDefaults.standard.string(forKey: key) ?? follow }
+    static var shown: [String] { shown(setting, last: UserDefaults.standard.string(forKey: lastKey) ?? "") }
+
+    // Two numbers in the menu bar, each behind its tool's icon. The icons are drawn in the menu bar's own label colour.
+    @MainActor static func label(_ readings: [(tool: String, text: String)]) -> NSAttributedString {
+        let label = NSMutableAttributedString()
+        for reading in readings {
+            let icon = NSTextAttachment()
+            icon.image = Glyph.provider(reading.tool).image(size: 13, color: .labelColor)
+            icon.bounds = CGRect(x: 0, y: -2, width: 13, height: 13)
+            label.append(NSAttributedString(string: label.length == 0 ? " " : "  "))
+            label.append(NSAttributedString(attachment: icon))
+            // Kerning does nothing after an attachment: a quarter-em space keeps the number off the icon.
+            label.append(NSAttributedString(string: "\u{2005}\(reading.text)"))
+        }
+        label.addAttributes([.font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular), .foregroundColor: NSColor.labelColor],
+                            range: NSRange(location: 0, length: label.length))
+        return label
     }
 }
 
@@ -42,6 +110,8 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
     private var resignKey: NSObjectProtocol?
     private var watching: Set<AnyCancellable> = []
     private var openWindow: () -> Void = {}
+    // What two tools read like now, so an unchanged label is not drawn again.
+    private var pair = ""
 
     func start(openWindow: @escaping () -> Void) {
         guard item == nil else { return }
@@ -108,34 +178,48 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
         guard let button = item?.button else { return }
         let service = ServiceController.shared
         let directory = service.directory
-        let provider = MenuBarShows.provider
-        let lowest = directory.flatMap { directory in
-            provider == "claude"
-                ? directory.claudeLowest(ClaudeUse.resolve(UserDefaults.standard.string(forKey: ClaudeUse.key) ?? "auto", directory))
-                : provider == "antigravity" ? directory.antigravity?.lowest
-                : directory.current("codex")?.lowestPrimary
-        }
+        let readings = MenuBarShows.shown.map { reading($0, directory) }
         let urgent = (directory?.attentionCount ?? 0) > 0
         let reminded = !ExpiryReminder.all(directory?.accounts ?? [], dismissed: ReminderStore.dismissed()).isEmpty
         let offline = !service.isConnected && !service.isConnecting
         let image = BrandArtwork.menuIcon(badge: offline || urgent ? .systemRed : reminded ? .systemOrange : nil)
-        let credits = provider == "codex" ? directory?.current("codex")?.prominentCredits : nil
-        let title = credits != nil ? " 积分" : lowest.map { " \($0)%" } ?? ""
-        let detail = credits.map { "，Codex \($0.summary)" } ?? lowest.map { "，\(GlyphTile.name(provider)) 剩 \($0)%" } ?? ""
         if button.image !== image { button.image = image }
-        if button.title != title { button.title = title }
+        let pair = readings.count > 1 ? readings.map { "\($0.tool) \($0.text ?? "—")" }.joined(separator: ",") : ""
+        if pair != self.pair || pair.isEmpty {
+            self.pair = pair
+            let title = readings.first?.text.map { " \($0)" } ?? ""
+            if !pair.isEmpty {
+                button.attributedTitle = MenuBarShows.label(readings.map { ($0.tool, $0.text ?? "—") })
+            } else if button.title != title {
+                button.title = title
+            }
+        }
+        let detail = readings.compactMap(\.spoken).map { "，\($0)" }.joined()
         let label = offline ? "AuthBaton，后台服务未连接" : urgent ? "AuthBaton，有待处理的事项"
             : "AuthBaton" + detail
         if button.accessibilityLabel() != label { button.setAccessibilityLabel(label) }
     }
 
+    // A tool's number in the menu bar, and the same for VoiceOver.
+    private func reading(_ tool: String, _ directory: AccountDirectory?) -> (tool: String, text: String?, spoken: String?) {
+        if tool == "codex", let credits = directory?.current("codex")?.prominentCredits { return (tool, "积分", "Codex \(credits.summary)") }
+        let lowest = directory.flatMap { directory in
+            switch tool {
+            case "claude": directory.claudeLowest(ClaudeUse.resolve(UserDefaults.standard.string(forKey: ClaudeUse.key) ?? "auto", directory))
+            case "antigravity": directory.antigravity?.lowest
+            default: directory.current("codex")?.lowestPrimary
+            }
+        }
+        return (tool, lowest.map { MenuBarShows.percent ? "\($0)%" : "\($0)" }, lowest.map { "\(GlyphTile.name(tool)) 剩 \($0)%" })
+    }
+
     // Opening waits a moment so passing over the icon does nothing; closing waits so the pointer can cross
-    // the gap between the icon and the panel.
+    // the gap between the icon and the panel. 设置 can turn opening on hover off; a click still opens it.
     private func settle() {
         pending?.cancel()
         guard !pinned else { return }
         let inside = overButton || overPanel
-        guard inside != popover.isShown else { return }
+        guard inside != popover.isShown, !inside || MenuBarShows.hover else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.pinned else { return }
             if self.overButton || self.overPanel { self.show() } else { self.popover.performClose(nil) }
@@ -205,23 +289,34 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
         pending?.cancel()
         popover.performClose(nil)
         let menu = NSMenu()
-        let heading = NSMenuItem(title: "菜单栏显示", action: nil, keyEquivalent: "")
+        // A third tool is greyed out while two are shown.
+        menu.autoenablesItems = false
+        let heading = NSMenuItem(title: "显示额度", action: nil, keyEquivalent: "")
         heading.isEnabled = false
         menu.addItem(heading)
-        let setting = MenuBarShows(rawValue: UserDefaults.standard.string(forKey: MenuBarShows.key) ?? "") ?? .follow
-        let tools: [(MenuBarShows, String)] = [(.follow, "跟随主窗口"), (.codex, "Codex"), (.claude, "Claude")]
-            + (ServiceController.shared.directory?.antigravity?.accounts.isEmpty == false ? [(.antigravity, "Antigravity")] : [])
-        for (shows, title) in tools {
-            let entry = NSMenuItem(title: title, action: #selector(pick(_:)), keyEquivalent: "")
-            entry.target = self
-            entry.representedObject = shows.rawValue
-            entry.state = setting == shows ? .on : .off
+        let picks = MenuBarShows.picks(MenuBarShows.setting)
+        let follow = entry("跟随主窗口", key: "", action: #selector(followWindow))
+        follow.state = picks.isEmpty ? .on : .off
+        follow.indentationLevel = 1
+        menu.addItem(follow)
+        for tool in MenuBarShows.choices(ServiceController.shared.directory, picks: picks) {
+            let glyph = Glyph.provider(tool)
+            let entry = entry(MenuBarShows.title(tool), key: "", action: #selector(toggle(_:)))
+            entry.representedObject = tool
+            entry.image = glyph.image(size: 14, color: glyph.tint.map { NSColor($0) } ?? .labelColor)
             entry.indentationLevel = 1
+            if let side = picks.firstIndex(of: tool) {
+                entry.state = .on
+                if picks.count > 1 { entry.badge = NSMenuItemBadge(string: MenuBarShows.sides[side]) }
+            } else {
+                entry.isEnabled = picks.count < 2
+            }
             menu.addItem(entry)
         }
         menu.addItem(.separator())
         menu.addItem(entry("刷新额度", key: "r", action: #selector(refreshQuota)))
         menu.addItem(entry("打开 AuthBaton", key: "", action: #selector(openFromMenu)))
+        menu.addItem(entry("设置…", key: ",", action: #selector(openSettings)))
         menu.addItem(.separator())
         menu.addItem(entry("退出 AuthBaton", key: "q", action: #selector(quit)))
         item?.menu = menu
@@ -236,8 +331,11 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
         return entry
     }
 
-    @objc private func pick(_ sender: NSMenuItem) {
-        UserDefaults.standard.set(sender.representedObject as? String ?? MenuBarShows.follow.rawValue, forKey: MenuBarShows.key)
+    @objc private func followWindow() { MenuBarShows.save([]) }
+
+    @objc private func toggle(_ sender: NSMenuItem) {
+        guard let tool = sender.representedObject as? String else { return }
+        MenuBarShows.save(MenuBarShows.toggling(tool, in: MenuBarShows.picks(MenuBarShows.setting)))
     }
 
     @objc private func refreshQuota() {
@@ -249,6 +347,11 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
     }
 
     @objc private func openFromMenu() { showWindow() }
+
+    @objc private func openSettings() {
+        AppNavigation.shared.show(.settings)
+        showWindow()
+    }
 
     @objc private func quit() {
         guard ServiceController.shared.directory?.cloudInUse.isEmpty == false else {

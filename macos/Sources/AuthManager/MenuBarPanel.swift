@@ -135,17 +135,17 @@ struct MenuBarPanel: View {
         // Antigravity (v0.43) joins once it has accounts; three across draw smaller rings.
         let antigravity = directory.antigravity.flatMap { $0.accounts.isEmpty ? nil : $0 }
         let count = providers.count + (antigravity == nil ? 0 : 1)
-        let shown = MenuBarShows.provider(shows, last: lastPage)
+        let shown = MenuBarShows.shown(shows, last: lastPage)
         if count == 0 {
             Text("还没有账号；打开 AuthBaton 添加。").font(.system(size: 11)).foregroundStyle(Palette.ink3).padding(7)
         } else {
             HStack(spacing: count > 2 ? 7 : 9) {
                 ForEach(providers, id: \.self) { provider in
-                    ringCard(provider, current: directory.current(provider), shown: count > 1 && provider == shown, size: count > 2 ? 50 : 65)
+                    ringCard(provider, current: directory.current(provider), shown: count > 1 && shown.contains(provider), size: count > 2 ? 50 : 65)
                 }
                 if let antigravity {
                     ringCard("antigravity", current: antigravity.currentAccount.map { antigravity.managed($0) },
-                             shown: count > 1 && shown == "antigravity", size: count > 2 ? 50 : 65)
+                             shown: count > 1 && shown.contains("antigravity"), size: count > 2 ? 50 : 65)
                 }
             }
             // The tallest compact card sets the row height. Width still comes from the panel.
@@ -153,7 +153,7 @@ struct MenuBarPanel: View {
         }
     }
 
-    // shown: the tool whose number the menu bar carries, ringed and tagged. Antigravity's (v0.43) is its account as the
+    // shown: a tool whose number the menu bar carries, ringed and tagged. Antigravity's (v0.43) is its account as the
     // shared views read one; its long name gets the room a small card can spare, and it carries no cloud mark here.
     private func ringCard(_ provider: String, current: ManagedAccount?, shown: Bool, size: CGFloat = 65) -> some View {
         let windows = Array((current?.primaryWindows ?? []).prefix(2))

@@ -222,7 +222,7 @@ extension ManagedAccount {
                 .map { ("\(id):\($0.endsAt ?? "")", $0.remaining, QuotaResetCredit.date($0.endsAt)) }
     }
 
-    // The reset chances as one ticket: how many, and how many run out within a week.
+    // The reset chances as one ticket: how many, and how many run out within the days 设置 reminds ahead.
     func chances(dismissed: Set<String>, now: Date = DisplayClock.now) -> ResetChances? {
         let dates = resetCards
         let total: Int
@@ -341,7 +341,7 @@ extension QuotaResetCredit {
     var expiryDate: Date? { Self.date(expiresAt) }
 }
 
-// Reset chances that expire within a week, grouped per account for the reminder the user asked for.
+// Reset chances that expire soon, grouped per account for the reminder the user asked for.
 struct ExpiryReminder: Identifiable {
     let accountID: String
     let accountName: String
@@ -352,9 +352,12 @@ struct ExpiryReminder: Identifiable {
     let itemIDs: [String]
     var id: String { accountID }
 
-    static let window: TimeInterval = 7 * 86400
+    // How many days ahead to remind, picked in 设置 (12-28); 0 never does.
+    static let daysKey = "reminder.days"
+    static var days: Int { UserDefaults.standard.object(forKey: daysKey) as? Int ?? 7 }
+    static var window: TimeInterval { Double(days) * 86400 }
 
-    var title: String { "\(accountName) 有 \(count) 张重置卡，7 天内到期" }
+    var title: String { "\(accountName) 有 \(count) 张重置卡，\(Self.days) 天内到期" }
     var detail: String {
         let when = When.countdown(to: earliest).map { "（\($0)）" } ?? ""
         return "\(count > 1 ? "最早 " : "")\(When.clock(earliest)) 到期\(when)"
@@ -362,6 +365,7 @@ struct ExpiryReminder: Identifiable {
     }
 
     static func all(_ accounts: [ManagedAccount], dismissed: Set<String> = [], now: Date = DisplayClock.now) -> [ExpiryReminder] {
+        let window = window
         func soon(_ date: Date?) -> Date? {
             guard let date, date > now, date.timeIntervalSince(now) <= window else { return nil }
             return date
@@ -394,13 +398,19 @@ enum ReminderStore {
 final class ReminderModel: ObservableObject {
     static let shared = ReminderModel()
     @Published private(set) var dismissed = ReminderStore.dismissed()
+    @Published var days = ExpiryReminder.days {
+        didSet { UserDefaults.standard.set(days, forKey: ExpiryReminder.daysKey) }
+    }
 
     func dismiss(_ ids: [String]) {
         ReminderStore.dismiss(ids)
         dismissed = ReminderStore.dismissed()
     }
 
-    func reload() { dismissed = ReminderStore.dismissed() }
+    func reload() {
+        dismissed = ReminderStore.dismissed()
+        days = ExpiryReminder.days
+    }
 }
 
 extension AccountDirectory {

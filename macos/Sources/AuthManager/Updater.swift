@@ -29,6 +29,12 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
         controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
     }
 
+    // 自动检查更新 in 设置 (12-28); Sparkle keeps the choice. 检查更新… still works while it is off.
+    var automatic: Bool {
+        get { controller?.updater.automaticallyChecksForUpdates ?? false }
+        set { controller?.updater.automaticallyChecksForUpdates = newValue }
+    }
+
     func checkForUpdates() {
         controller?.checkForUpdates(nil)
     }
@@ -86,7 +92,7 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
     }
 
     private func offer(here: Bool) {
-        guard let item = ready, !asking, Date() >= Self.remindAfter(item.versionString),
+        guard automatic, let item = ready, !asking, Date() >= Self.remindAfter(item.versionString),
               let updater = controller?.updater, !updater.sessionInProgress else { return }
         // Just opened, and still in front: started at login with someone already typing elsewhere does not count.
         let fresh = NSApp.isActive && Date().timeIntervalSince(launchedAt) < Self.launchGrace
