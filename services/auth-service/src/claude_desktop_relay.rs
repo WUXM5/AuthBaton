@@ -8,7 +8,8 @@
 //! - Requests stay on Claude Desktop's own built-in Bun engine (100% native BoringSSL TLS, HTTP,
 //!   proxy, and connection-pool fingerprint; 0 MB bundle bloat; tracks every Desktop upgrade).
 //! - Only when `CLAUDE_CODE_ENTRYPOINT === 'claude-desktop'`, the Mod intercepts engine
-//!   `POST /v1/messages` (skipping `/count_tokens`), leases a short-lived same-Team OAuth
+//!   `POST /v1/messages` and the model requests under it (skipping `/count_tokens` and
+//!   `/batches`), leases a short-lived same-Team OAuth
 //!   `access_token` (never `refresh_token`) + `account_uuid` over `<root>/claude-desktop-relay.sock`
 //!   (0600, same-UID, identical security boundary to `pi.sock`), swaps `Authorization` and
 //!   top-level `metadata.user_id.account_uuid` in place, and hands the request back to Claude's
@@ -1548,6 +1549,9 @@ struct OutcomeRequest {
     status: u16,
     #[serde(default)]
     probe: Option<u64>,
+    /// Which model request it was: `messages`, `thread` or `other`. The Mod sends it from 2.0.8.
+    #[serde(default)]
+    kind: Option<String>,
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
@@ -1725,6 +1729,9 @@ fn await_settled(ctx: &BrokerContext, ticket: u64, patience: Duration) -> bool {
 
 fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) -> bool {
     let model = outcome.model.filter(|m| m.len() <= 128);
+    let kind = outcome
+        .kind
+        .filter(|k| matches!(k.as_str(), "messages" | "thread" | "other"));
     let primary_used = match (outcome.rl_5h, outcome.rl_7d) {
         (Some(a), Some(b)) => Some((a.max(b) * 100.0).clamp(0.0, 100.0)),
         (Some(a), None) | (None, Some(a)) => Some((a * 100.0).clamp(0.0, 100.0)),
@@ -1822,6 +1829,7 @@ fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) -> bool {
     ctx.write_diag_log(&json!({
         "at": unix_secs(),
         "path": "/v1/messages",
+        "kind": kind,
         "model": model,
         "status": outcome.status,
         "ms": outcome.ms.unwrap_or(0),
@@ -2166,7 +2174,7 @@ mod tests {
             &ctx,
             "/v1/outcome",
             &json!({
-                "id": "acct-b", "status": 200, "model": "claude-fable-5-2",
+                "id": "acct-b", "status": 200, "kind": "thread", "model": "claude-fable-5-2",
                 "ms": 420, "uid_rewritten": true, "switched": true,
                 "switched_from": "主号 A", "rl_status": "allowed", "rl_5h": 0.12
             }),
@@ -2179,7 +2187,11 @@ mod tests {
         assert_eq!(lease3["id"], "acct-b");
 
         // 4. Report 401 -> emits Unauthorized event
-        let _ = exchange(&ctx, "/v1/outcome", &json!({"id": "acct-b", "status": 401}));
+        let _ = exchange(
+            &ctx,
+            "/v1/outcome",
+            &json!({"id": "acct-b", "status": 401, "kind": "/v1/messages/threads/msg_1/messages"}),
+        );
         let events: Vec<RelayEvent> = ctx.events.lock().unwrap().drain(..).collect();
         assert!(events.iter().any(|e| matches!(e, RelayEvent::Switched { to_id } if to_id == "acct-b")));
         assert!(events.iter().any(|e| matches!(e, RelayEvent::Unauthorized { account_id } if account_id == "acct-b")));
@@ -2193,6 +2205,9 @@ mod tests {
         // 6. Diagnostics log never contains credentials or UUIDs
         let log_text = fs::read_to_string(&log_path).unwrap();
         assert!(log_text.contains("\"switched\":true"));
+        // The kind of request is one of three words, never a path.
+        assert!(log_text.contains("\"kind\":\"thread\""));
+        assert!(!log_text.contains("msg_1"));
         assert!(!log_text.contains("synthetic-secret"));
         assert!(!log_text.contains("uuid-a"));
         assert!(!log_text.contains("uuid-b"));
