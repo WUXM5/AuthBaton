@@ -30,7 +30,7 @@
 //! - A request that is stopped comes back with the reason in words, and leaves a line in the log.
 //! - Fail-Open: whenever AuthBaton is stopped, disabled, or refuses cross-Team traffic, `/v1/lease`
 //!   returns `active: false` (or is unreachable) and the Mod immediately returns `next(e)`.
-//! - In a terminal session (`cli`, `sdk-cli`) the Mod changes nothing. Such a session follows the
+//! - In a terminal session (`cli`, `sdk-cli`) the Mod changes no request. Such a session follows the
 //!   default login, which may be the access-only copy of a login renewed elsewhere (a cloud row, an
 //!   external row): a renewal refuses the earlier access at once, and the copy in the native store
 //!   is replaced only later. Claude Code reads the store again after a 401 and sends the request
@@ -38,6 +38,12 @@
 //!   back as it came once the reply is in; the reply waits, `WAIT_NATIVE` at most, until that copy
 //!   has been brought up to date. Neither a credential nor an account crosses the socket on this
 //!   route, in either direction.
+//! - Once an account's quota is used up the API may go on answering for a short while (a grace) and
+//!   says so in headers of a 200. Claude Code then has the model wrap up, and nothing moved the
+//!   session on, since only a 429 did (12-29). The Mod reports such an answer. In the Code tab the
+//!   account is left as after a 429 when another can take the next request; in a terminal session
+//!   `POST /v1/grace` waits for whether the default login moves (`Accounts::tick_native_grace`).
+//!   Only then does the Mod leave those headers out. With nowhere to go the session is told.
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -81,8 +87,9 @@ const WAIT_WITH_BACKUP: Duration = Duration::from_secs(4);
 const WAIT_ALONE: Duration = Duration::from_secs(15);
 /// How long the report of a refused terminal request waits for the native store to be brought up
 /// to date: one lease from the cloud or the source and one write, a second or two. Past this the
-/// 401 goes back to Claude Code as it is.
-const WAIT_NATIVE: Duration = Duration::from_secs(15);
+/// 401 goes back to Claude Code as it is. The report of one answered out of the grace waits as long
+/// for one quota query and the switch after it.
+pub const WAIT_NATIVE: Duration = Duration::from_secs(15);
 /// Reports that may wait at once. Each holds one of the socket's connections, which the Code tab's
 /// leases need too; a report past this many goes back unanswered.
 const REFUSED_WAITERS: usize = 24;
@@ -291,6 +298,26 @@ impl SharedState {
             }
         }
         true
+    }
+
+    /// `id` answered out of the grace that follows a used-up quota. When a new request can go on
+    /// with another account, or a manual login's 429 will, `id` is left as after a 429. With
+    /// nowhere to go nothing changes: the session is to hear that little is left.
+    fn leave_in_grace(&mut self, id: &str, fable: bool) -> bool {
+        let now = Instant::now();
+        let earlier = self
+            .cooldowns
+            .insert(id.to_owned(), now + RATE_LIMIT_COOLDOWN);
+        let moves = matches!(self.lease(&[], None, now, fable),
+            Lease::Give(next, backup) if next.id != id || backup);
+        if moves {
+            self.probes.remove(id);
+        } else if let Some(until) = earlier {
+            self.cooldowns.insert(id.to_owned(), until);
+        } else {
+            self.cooldowns.remove(id);
+        }
+        moves
     }
 
     fn same_team(&self) -> Option<bool> {
@@ -564,7 +591,12 @@ struct BrokerContext {
     refused_asked: AtomicU64,
     /// The last of them answered: the native store was brought up to date after it came in.
     refused_settled: AtomicU64,
-    /// Reports waiting for their answer now.
+    /// Reports of a terminal request answered out of the grace, the last of them answered, and
+    /// whether the default login moves on.
+    grace_asked: AtomicU64,
+    grace_settled: AtomicU64,
+    grace_moves: AtomicBool,
+    /// Reports from terminal sessions, of either kind, waiting for their answer now.
     refused_waiting: AtomicUsize,
     log_path: PathBuf,
     log_lock: Mutex<()>,
@@ -686,6 +718,9 @@ impl Runtime {
             missed: AtomicBool::new(false),
             refused_asked: AtomicU64::new(0),
             refused_settled: AtomicU64::new(0),
+            grace_asked: AtomicU64::new(0),
+            grace_settled: AtomicU64::new(0),
+            grace_moves: AtomicBool::new(false),
             refused_waiting: AtomicUsize::new(0),
             log_path: desktop_dir.join("relay.log"),
             log_lock: Mutex::new(()),
@@ -784,6 +819,9 @@ impl Runtime {
             missed: AtomicBool::new(false),
             refused_asked: AtomicU64::new(0),
             refused_settled: AtomicU64::new(0),
+            grace_asked: AtomicU64::new(0),
+            grace_settled: AtomicU64::new(0),
+            grace_moves: AtomicBool::new(false),
             refused_waiting: AtomicUsize::new(0),
             log_path: std::env::temp_dir().join("authbaton-detached-relay.log"),
             log_lock: Mutex::new(()),
@@ -812,6 +850,21 @@ impl Runtime {
     pub fn settle_refused(&self, ticket: u64) {
         if let Some(ctx) = &self.ctx {
             ctx.refused_settled.fetch_max(ticket, Ordering::AcqRel);
+        }
+    }
+
+    /// The latest report of a terminal request answered out of the grace, while any is unanswered.
+    pub fn grace_pending(&self) -> Option<u64> {
+        let ctx = self.ctx.as_ref()?;
+        let asked = ctx.grace_asked.load(Ordering::Acquire);
+        (asked > ctx.grace_settled.load(Ordering::Acquire)).then_some(asked)
+    }
+
+    /// Answers every such report up to `ticket`: whether the default login moves on.
+    pub fn settle_grace(&self, ticket: u64, moves: bool) {
+        if let Some(ctx) = &self.ctx {
+            ctx.grace_moves.store(moves, Ordering::Release);
+            ctx.grace_settled.fetch_max(ticket, Ordering::AcqRel);
         }
     }
 
@@ -1569,12 +1622,24 @@ struct OutcomeRequest {
     /// The `gen` of the lease the request went out on.
     #[serde(default)]
     r#gen: Option<String>,
+    /// The answer came out of the grace that follows a used-up quota. Sent from 2.0.9.
+    #[serde(default)]
+    grace: bool,
 }
 
 enum Route {
     Lease,
     Outcome,
     Refused,
+    Grace,
+}
+
+/// The kind of terminal session a report came from, all that is noted of it.
+fn terminal_entry(body: &[u8]) -> Option<String> {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| v["entry"].as_str().map(str::to_string))
+        .filter(|e| matches!(e.as_str(), "cli" | "sdk-cli"))
 }
 
 fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<()> {
@@ -1680,23 +1745,23 @@ fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<
         }
         Ok((Route::Outcome, body)) => match serde_json::from_slice::<OutcomeRequest>(&body) {
             Ok(outcome) if !outcome.id.is_empty() && outcome.id.len() <= 128 => {
-                let promoted = apply_outcome(ctx, outcome);
-                ("200 OK", json!({"ok": true, "promoted": promoted}))
+                let (promoted, moves) = apply_outcome(ctx, outcome);
+                (
+                    "200 OK",
+                    json!({"ok": true, "promoted": promoted, "moves": moves}),
+                )
             }
             _ => ("400 Bad Request", json!({"error": "invalid outcome"})),
         },
         Ok((Route::Refused, body)) => {
             // Answered by `Accounts::tick_native_refused`, so the session that was refused reads
             // the login again no sooner than the native store holds the one in force.
-            let entry = serde_json::from_slice::<Value>(&body)
-                .ok()
-                .and_then(|v| v["entry"].as_str().map(str::to_string))
-                .filter(|e| matches!(e.as_str(), "cli" | "sdk-cli"));
+            let entry = terminal_entry(&body);
             let started = Instant::now();
             let waiter = Waiting::new(&ctx.refused_waiting);
             let settled = ctx.refused_waiting.load(Ordering::Relaxed) <= REFUSED_WAITERS && {
                 let ticket = ctx.refused_asked.fetch_add(1, Ordering::AcqRel) + 1;
-                await_settled(ctx, ticket, WAIT_NATIVE)
+                await_settled(&ctx.refused_settled, ticket, WAIT_NATIVE)
             };
             drop(waiter);
             ctx.write_diag_log(&json!({
@@ -1708,16 +1773,36 @@ fn handle_connection(mut stream: UnixStream, ctx: &BrokerContext) -> io::Result<
             }));
             ("200 OK", json!({"settled": settled}))
         }
+        Ok((Route::Grace, body)) => {
+            // Answered by `Accounts::tick_native_grace`.
+            let entry = terminal_entry(&body);
+            let started = Instant::now();
+            let waiter = Waiting::new(&ctx.refused_waiting);
+            let moves = ctx.refused_waiting.load(Ordering::Relaxed) <= REFUSED_WAITERS && {
+                let ticket = ctx.grace_asked.fetch_add(1, Ordering::AcqRel) + 1;
+                await_settled(&ctx.grace_settled, ticket, WAIT_NATIVE)
+                    && ctx.grace_moves.load(Ordering::Acquire)
+            };
+            drop(waiter);
+            ctx.write_diag_log(&json!({
+                "at": unix_secs(),
+                "path": "/v1/grace",
+                "entry": entry,
+                "ms": started.elapsed().as_millis() as u64,
+                "moves": moves,
+            }));
+            ("200 OK", json!({"moves": moves}))
+        }
         Err(code) => (code, json!({"error": code})),
     };
     write_json_reply(&mut stream, status, &payload)
 }
 
-/// Waits for the answer to the report of a refused terminal request; false when none came in time.
-fn await_settled(ctx: &BrokerContext, ticket: u64, patience: Duration) -> bool {
+/// Waits for the answer to a terminal session's report; false when none came in time.
+fn await_settled(settled: &AtomicU64, ticket: u64, patience: Duration) -> bool {
     let started = Instant::now();
     loop {
-        if ctx.refused_settled.load(Ordering::Acquire) >= ticket {
+        if settled.load(Ordering::Acquire) >= ticket {
             return true;
         }
         if started.elapsed() >= patience {
@@ -1727,7 +1812,9 @@ fn await_settled(ctx: &BrokerContext, ticket: u64, patience: Duration) -> bool {
     }
 }
 
-fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) -> bool {
+/// Whether this answer made its account the one in use, and whether a session answered out of the
+/// grace goes on with another account.
+fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) -> (bool, bool) {
     let model = outcome.model.filter(|m| m.len() <= 128);
     let kind = outcome
         .kind
@@ -1744,7 +1831,9 @@ fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) -> bool {
 
     let success = (200..300).contains(&outcome.status);
     let mut promoted = false;
+    let mut moves = false;
     if outcome.probe.is_some()
+        || outcome.grace
         || matches!(outcome.status, 401 | 429)
         || (success && outcome.switched)
     {
@@ -1777,6 +1866,13 @@ fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) -> bool {
             state
                 .cooldowns
                 .insert(outcome.id.clone(), Instant::now() + RATE_LIMIT_COOLDOWN);
+        }
+
+        if success && outcome.grace {
+            let fable = model
+                .as_deref()
+                .is_some_and(|m| m.to_ascii_lowercase().contains("fable"));
+            moves = state.leave_in_grace(&outcome.id, fable);
         }
 
         // A new request may have joined a handoff on its first lease. Its success also counts.
@@ -1822,7 +1918,7 @@ fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) -> bool {
                 .zip(outcome.rl_7d)
                 .map(|(five, week)| [percent(five), percent(week)]),
             at: unix_secs().saturating_sub(outcome.ms.unwrap_or(0).div_ceil(1000)),
-            limited: outcome.status == 429,
+            limited: outcome.status == 429 || outcome.grace,
         });
     }
 
@@ -1838,8 +1934,9 @@ fn apply_outcome(ctx: &BrokerContext, outcome: OutcomeRequest) -> bool {
         "rl_status": outcome.rl_status,
         "rl_5h": outcome.rl_5h,
         "rl_7d": outcome.rl_7d,
+        "grace": outcome.grace.then_some(if moves { "moved" } else { "kept" }),
     }));
-    promoted
+    (promoted, moves)
 }
 
 fn read_request(stream: &mut UnixStream) -> Result<(Route, Vec<u8>), &'static str> {
@@ -1857,6 +1954,7 @@ fn read_request(stream: &mut UnixStream) -> Result<(Route, Vec<u8>), &'static st
         Some("/v1/lease") => Route::Lease,
         Some("/v1/outcome") => Route::Outcome,
         Some("/v1/refused") => Route::Refused,
+        Some("/v1/grace") => Route::Grace,
         _ => return Err("404 Not Found"),
     };
     let mut length: Option<usize> = None;
@@ -2142,6 +2240,9 @@ mod tests {
             missed: AtomicBool::new(false),
             refused_asked: AtomicU64::new(0),
             refused_settled: AtomicU64::new(0),
+            grace_asked: AtomicU64::new(0),
+            grace_settled: AtomicU64::new(0),
+            grace_moves: AtomicBool::new(false),
             refused_waiting: AtomicUsize::new(0),
             log_path: log_path.clone(),
             log_lock: Mutex::new(()),
@@ -2606,6 +2707,9 @@ mod tests {
             missed: AtomicBool::new(false),
             refused_asked: AtomicU64::new(0),
             refused_settled: AtomicU64::new(0),
+            grace_asked: AtomicU64::new(0),
+            grace_settled: AtomicU64::new(0),
+            grace_moves: AtomicBool::new(false),
             refused_waiting: AtomicUsize::new(0),
             log_path: dir.join("relay.log"),
             log_lock: Mutex::new(()),
@@ -2877,11 +2981,15 @@ mod tests {
         assert_eq!(runtime.refused_pending(), Some(second));
         // The round was started for the first report only: the second still waits.
         runtime.settle_refused(first);
-        assert!(await_settled(&ctx, first, Duration::ZERO));
-        assert!(!await_settled(&ctx, second, Duration::from_millis(60)));
+        assert!(await_settled(&ctx.refused_settled, first, Duration::ZERO));
+        assert!(!await_settled(
+            &ctx.refused_settled,
+            second,
+            Duration::from_millis(60)
+        ));
         assert_eq!(runtime.refused_pending(), Some(second));
         runtime.settle_refused(second);
-        assert!(await_settled(&ctx, second, Duration::ZERO));
+        assert!(await_settled(&ctx.refused_settled, second, Duration::ZERO));
         // An answer to an earlier report never takes a later one back.
         runtime.settle_refused(first);
         assert_eq!(runtime.refused_pending(), None);
@@ -3251,6 +3359,121 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    // 12-29: an account at 100% still answered, with a 200 out of the grace; Claude Code told the
+    // model to wrap up and it stopped, while another account had quota left.
+    fn grace(ctx: &BrokerContext, id: &str, more: Value) -> Value {
+        let mut body = json!({"id":id,"status":200,"rl_5h":1.0,"rl_7d":0.5,"grace":true});
+        for (key, value) in more.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        exchange(ctx, "/v1/outcome", &body)
+    }
+
+    #[test]
+    fn an_answer_out_of_the_grace_sends_the_next_request_to_the_next_account() {
+        let dir = temp_dir("grace-moves");
+        let ctx = relay_ctx(&dir, vec![relay_account("acct-b", "synthetic-secret-b")]);
+        let next = || {
+            exchange(
+                &ctx,
+                "/v1/lease",
+                &json!({"exclude": [], "coordinate": true}),
+            )
+        };
+        assert_eq!(next()["id"], "acct-a");
+        assert_eq!(
+            grace(&ctx, "acct-a", json!({})),
+            json!({"ok": true, "promoted": false, "moves": true})
+        );
+        // As after a 429, one request tries the other account, and its success makes it the one
+        // in use.
+        let first = next();
+        assert_eq!(first["id"], "acct-b");
+        let done = exchange(
+            &ctx,
+            "/v1/outcome",
+            &json!({"id":"acct-b","status":200,"probe":first["probe"],"rl_5h":0.1,"rl_7d":0.1}),
+        );
+        assert_eq!(done["promoted"], true);
+        let events: Vec<RelayEvent> = ctx.events.lock().unwrap().drain(..).collect();
+        assert!(matches!(&events[0],
+            RelayEvent::Observed { account_id, limited: true, used: Some([100.0, 50.0]), .. }
+                if account_id == "acct-a"));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, RelayEvent::Switched { to_id } if to_id == "acct-b"))
+        );
+        let log = fs::read_to_string(dir.join("relay.log")).unwrap();
+        assert!(log.contains(r#""grace":"moved""#) && log.contains(r#""grace":null"#));
+        assert!(!log.contains("synthetic-secret") && !log.contains("acct-"));
+        // The default login has followed and the account left has no quota to be a backup with:
+        // an answer still on its way from it belongs to a session that goes on all the same.
+        {
+            let mut state = ctx.state.write().unwrap();
+            state.active = Some(relay_account("acct-b", "synthetic-secret-b"));
+            state.fallbacks.clear();
+            state.cooldowns.clear();
+        }
+        assert_eq!(grace(&ctx, "acct-a", json!({}))["moves"], true);
+        // The last account's own grace is told.
+        assert_eq!(grace(&ctx, "acct-b", json!({}))["moves"], false);
+        assert_eq!(next()["id"], "acct-b");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn with_nowhere_to_go_the_grace_is_told_and_the_account_stays_in_use() {
+        let dir = temp_dir("grace-kept");
+        let ctx = relay_ctx(&dir, vec![]);
+        assert_eq!(grace(&ctx, "acct-a", json!({}))["moves"], false);
+        assert!(ctx.state.read().unwrap().cooldowns.is_empty());
+        assert_eq!(
+            exchange(&ctx, "/v1/lease", &json!({"exclude": []}))["id"],
+            "acct-a"
+        );
+        let log = fs::read_to_string(dir.join("relay.log")).unwrap();
+        assert!(log.contains(r#""grace":"kept""#));
+        // An account at its line for Fable takes no Fable request over, and any other.
+        {
+            let mut state = ctx.state.write().unwrap();
+            state
+                .fallbacks
+                .push(relay_account("acct-b", "synthetic-secret-b"));
+            state.fable_low.push("acct-b".into());
+        }
+        let fable = grace(&ctx, "acct-a", json!({"model": "claude-fable-5-2"}));
+        assert_eq!(fable["moves"], false);
+        let other = grace(&ctx, "acct-a", json!({"model": "claude-opus-5-6"}));
+        assert_eq!(other["moves"], true);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_login_selected_by_hand_serves_out_its_grace_and_its_429_then_moves_the_request() {
+        let dir = temp_dir("grace-manual");
+        let ctx = relay_ctx(&dir, vec![relay_account("acct-b", "synthetic-secret-b")]);
+        ctx.state.write().unwrap().manual = true;
+        assert_eq!(grace(&ctx, "acct-a", json!({}))["moves"], true);
+        let next = exchange(&ctx, "/v1/lease", &json!({"exclude": []}));
+        assert_eq!(
+            (&next["id"], &next["has_fallback"]),
+            (&json!("acct-a"), &json!(true))
+        );
+        exchange(
+            &ctx,
+            "/v1/outcome",
+            &json!({"id":"acct-a","status":429,"rl_5h":1.0,"rl_7d":0.5}),
+        );
+        assert_eq!(
+            exchange(&ctx, "/v1/lease", &json!({"exclude": ["acct-a"]}))["id"],
+            "acct-b"
+        );
+        ctx.state.write().unwrap().fallbacks.clear();
+        assert_eq!(grace(&ctx, "acct-a", json!({}))["moves"], false);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     impl Runtime {
         /// A request of the Mod over the socket's own handler.
         pub(crate) fn exchange(&self, path: &str, body: &Value) -> Value {
@@ -3263,14 +3486,25 @@ mod tests {
         /// The Mod's report of a refused terminal request, over the socket's own handler: the
         /// reply it gets, once it gets one.
         pub(crate) fn ask_refused(&self) -> std::thread::JoinHandle<Value> {
+            self.ask("/v1/refused", |ctx| &ctx.refused_asked)
+        }
+        /// The same for a terminal request answered out of the grace.
+        pub(crate) fn ask_grace(&self) -> std::thread::JoinHandle<Value> {
+            self.ask("/v1/grace", |ctx| &ctx.grace_asked)
+        }
+        fn ask(
+            &self,
+            path: &'static str,
+            count: fn(&BrokerContext) -> &AtomicU64,
+        ) -> std::thread::JoinHandle<Value> {
             let ctx = self.ctx.clone().unwrap();
-            let asked = ctx.refused_asked.load(Ordering::Acquire);
+            let asked = count(&ctx).load(Ordering::Acquire);
             let asker = std::thread::spawn({
                 let ctx = ctx.clone();
-                move || exchange(&ctx, "/v1/refused", &json!({"entry": "cli"}))
+                move || exchange(&ctx, path, &json!({"entry": "cli"}))
             });
             let deadline = Instant::now() + Duration::from_secs(5);
-            while ctx.refused_asked.load(Ordering::Acquire) == asked {
+            while count(&ctx).load(Ordering::Acquire) == asked {
                 assert!(Instant::now() < deadline, "the report never came in");
                 std::thread::sleep(Duration::from_millis(2));
             }

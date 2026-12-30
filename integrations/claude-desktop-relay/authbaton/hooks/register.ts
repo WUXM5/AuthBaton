@@ -1,4 +1,4 @@
-import type { EngineInterface, HttpInit, Register } from 'claude-code'
+import type { EngineInterface, HttpInit, HttpResponse, Register } from 'claude-code'
 
 // AuthBaton local Unix socket for Claude Desktop Code tab seamless same-Team account switching.
 // Requests stay on Claude Desktop's own built-in Bun engine (native TLS/HTTP/proxy stack):
@@ -14,14 +14,22 @@ import type { EngineInterface, HttpInit, Register } from 'claude-code'
 // a login that is renewed elsewhere. A renewal refuses the earlier access at once, and Claude Code
 // reads the login again after a 401 and sends the request once more, within a second. So a 401 in
 // a terminal session is told to AuthBaton, which answers once the stored login is the one in
-// force; then the 401 goes back as it came. Nothing of the request or the response is changed
-// there, and no credential passes through this mod.
+// force; then the 401 goes back as it came. Nothing of the request is changed there, and no
+// credential passes through this mod.
+//
+// Once an account's quota is used up the API may go on answering for a short while, a grace, and
+// says so in headers of a 200. Claude Code then tells the model to wrap up, and the session stops
+// although another account could carry it on (12-29); the note is not taken back within the turn,
+// so moving the next request is too late. In both kinds of session AuthBaton is asked whether there
+// is an account to go on with. Only if there is are those headers, and nothing else of the
+// response, left out; with none the session is told, as without this mod.
 const DESKTOP = 'claude-desktop'
 const TERMINALS = ['cli', 'sdk-cli']
 const SOCKET_SUFFIX = '/Library/Application Support/AuthManager/claude-desktop-relay.sock'
 const FAILOVER_MS = 10_000
 const MAX_AUTH_RETRIES = 2
 const REDACTED = '[redacted]'
+const GRACE = 'anthropic-ratelimit-unified-grace-'
 // For a stop AuthBaton gives no reason for: it went away meanwhile, or the time ran out.
 const STOPPED = '暂时拿不到可用的 Claude 登录，请求没有完成。请稍后重试，或在 AuthBaton 换到别的账号。'
 
@@ -72,6 +80,23 @@ function parseFloatHeader(
   }
   const parsed = Number.parseFloat(raw)
   return Number.isFinite(parsed) ? parsed : undefined
+}
+
+// An answer out of the grace. Claude Code goes by either number being above 0, whatever the
+// windows' own utilization says, and not by `grace-status`.
+function inGrace(value: HttpResponse | undefined): boolean {
+  return (
+    value !== undefined &&
+    value.status >= 200 &&
+    value.status < 300 &&
+    ['5h', '7d'].some(w => (parseFloatHeader(value.headers, `${GRACE}${w}-utilization`) ?? 0) > 0)
+  )
+}
+
+// The same response, its body still streaming from the engine, without the headers of the grace.
+function withoutGrace(value: HttpResponse): { value: HttpResponse } {
+  const kept = Object.entries(value.headers).filter(([k]) => !k.toLowerCase().startsWith(GRACE))
+  return { value: { ...value, headers: Object.fromEntries(kept) } }
 }
 
 // The kind of model request, or undefined for a request to leave alone. Model requests go to
@@ -395,7 +420,7 @@ async function reportOutcome(
   $: EngineInterface,
   socketPath: string,
   payload: Record<string, unknown>,
-): Promise<boolean | undefined> {
+): Promise<{ promoted?: boolean; moves?: boolean } | undefined> {
   try {
     const res = await $.http.fetch('http://authbaton/v1/outcome', {
       method: 'POST',
@@ -403,7 +428,7 @@ async function reportOutcome(
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
     })
-    if (res.ok) return JSON.parse(res.text).promoted
+    if (res.ok) return JSON.parse(res.text)
   } catch {
     // Non-fatal: AuthBaton may have stopped while the turn was running.
   }
@@ -428,6 +453,30 @@ async function reportRefused(
     })
   } catch {
     // AuthBaton is not running: the 401 goes back at once.
+  }
+}
+
+// Tells AuthBaton that a terminal request was answered out of the grace, and asks whether the
+// default login moves to an account with quota left. It has that account's quota queried first; a
+// second or two, and 15 seconds at most. False when it does not, or AuthBaton is not running.
+async function asksToMove(
+  $: EngineInterface,
+  socketPath: string | undefined,
+  entry: string,
+): Promise<boolean> {
+  if (!socketPath) {
+    return false
+  }
+  try {
+    const res = await $.http.fetch('http://authbaton/v1/grace', {
+      method: 'POST',
+      socketPath,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ entry }),
+    })
+    return res.ok && JSON.parse(res.text).moves === true
+  } catch {
+    return false
   }
 }
 
@@ -457,9 +506,14 @@ export const register: Register = on => {
     const entry = await resolveEntry(state, $)
     if (entry !== DESKTOP) {
       const res = await next(e)
-      const refused = 'value' in res && res.value?.status === 401
-      if (refused && entry !== undefined && TERMINALS.includes(entry)) {
+      const value = 'value' in res ? res.value : undefined
+      if (value === undefined || entry === undefined || !TERMINALS.includes(entry)) {
+        return res
+      }
+      if (value.status === 401) {
         await reportRefused($, await resolveSocket(state, $), entry)
+      } else if (inGrace(value) && (await asksToMove($, await resolveSocket(state, $), entry))) {
+        return withoutGrace(value)
       }
       return res
     }
@@ -540,6 +594,7 @@ export const register: Register = on => {
       const rlStatus = getHeader(value?.headers, 'anthropic-ratelimit-unified-status')
       const rl5h = parseFloatHeader(value?.headers, 'anthropic-ratelimit-unified-5h-utilization')
       const rl7d = parseFloatHeader(value?.headers, 'anthropic-ratelimit-unified-7d-utilization')
+      const grace = inGrace(value)
       const outcome = reportOutcome($, socketPath, {
         id: accountId,
         status,
@@ -554,6 +609,7 @@ export const register: Register = on => {
         rl_status: rlStatus,
         rl_5h: rl5h,
         rl_7d: rl7d,
+        grace: grace || undefined,
       })
 
       // The API refused this token: the login was renewed (its earlier token stops working at
@@ -606,7 +662,7 @@ export const register: Register = on => {
       if (switched || lease.probe !== undefined) {
         // One notice per actual handoff, even when several sessions reach the same destination.
         // An older broker does not return the promotion flag.
-        const promoted = await outcome
+        const promoted = (await outcome)?.promoted
         if ((promoted ?? switched) && status >= 200 && status < 300) {
           $.ui.toast(
             leftRefused
@@ -614,6 +670,9 @@ export const register: Register = on => {
               : `原账号额度已满，已无感切到 ${label}，对话继续`,
           )
         }
+      }
+      if (grace && value !== undefined && (await outcome)?.moves) {
+        return withoutGrace(value)
       }
       return res
     }

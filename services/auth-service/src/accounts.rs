@@ -155,6 +155,10 @@ pub struct Accounts {
     native_refusal: Option<u64>,
     /// When the access in the native store was last brought up to date for such a report.
     native_resynced: Option<std::time::Instant>,
+    /// Since when the default account is looked at for a terminal session answered out of the
+    /// grace and the time of its reading then, and when that last found that the login stays.
+    native_grace: Option<(std::time::Instant, Option<u64>)>,
+    native_grace_kept: Option<std::time::Instant>,
     network: crate::network_switch::Runtime,
     netwatch: crate::network_watch::Runtime,
     usage: crate::usage::Runtime,
@@ -359,6 +363,8 @@ impl Accounts {
             relay_wait_sync: None,
             native_refusal: None,
             native_resynced: None,
+            native_grace: None,
+            native_grace_kept: None,
             network: crate::network_switch::Runtime::off(),
             netwatch: crate::network_watch::Runtime::off(),
             usage: crate::usage::Runtime::off(),
@@ -1813,6 +1819,7 @@ impl Accounts {
             self.external_tick();
         }
         self.tick_native_refused();
+        self.tick_native_grace();
         if self
             .reset_job
             .as_ref()
@@ -2224,6 +2231,64 @@ impl Accounts {
             cloud_accounts::Resync::Nothing => self.claude_desktop_relay.settle_refused(ticket),
             cloud_accounts::Resync::Busy => {}
         }
+    }
+    /// Terminal sessions answered out of the grace that follows a used-up quota wait on the
+    /// relay's `/v1/grace` for whether the default login moves on; if so, the Mod keeps the word of
+    /// the grace from them, and they go on. A change of the last moments answers at once: a running
+    /// session keeps the login it has read for 30 seconds. So does a look of the last 30 seconds
+    /// that found the login stays.
+    fn tick_native_grace(&mut self) {
+        const READ_AGAIN: u64 = 40;
+        const APART: std::time::Duration = std::time::Duration::from_secs(30);
+        let Some(ticket) = self.claude_desktop_relay.grace_pending() else {
+            return;
+        };
+        let time = now();
+        let change = self.claude_mod.change.as_ref();
+        let moves = if change.is_some_and(|c| c.at + READ_AGAIN >= time) {
+            true
+        } else if self
+            .native_grace_kept
+            .is_some_and(|at| at.elapsed() < APART)
+        {
+            false
+        } else if self.native_grace_looking(time) {
+            return;
+        } else {
+            self.native_grace_kept = Some(std::time::Instant::now());
+            false
+        };
+        self.native_grace = None;
+        self.claude_desktop_relay.settle_grace(ticket, moves);
+    }
+    /// Whether the default login may still move, or its account be reset, on this look. The report
+    /// names no account and may come from a session on another login, so it only asks for a query
+    /// of the default one; the strategy goes by that as at any other time.
+    fn native_grace_looking(&mut self, time: u64) -> bool {
+        let Some(current) = self.signed_in("claude").cloned() else {
+            return false;
+        };
+        let Some(line) = self.quota_line(&current) else {
+            return false;
+        };
+        let read = self.quota.queried_observation(&current.id, time);
+        let read_at = read.as_ref().map(|r| r.checked_at);
+        let first = self.native_grace.is_none();
+        let (since, before) = *self
+            .native_grace
+            .get_or_insert((std::time::Instant::now(), read_at));
+        if since.elapsed() >= crate::claude_desktop_relay::WAIT_NATIVE {
+            return false;
+        }
+        // Known to be at its line: another query would tell nothing, and bring the endpoint's
+        // limit closer for as long as the grace lasts.
+        if read.is_some_and(|r| r.remaining <= line) || self.fable_low(&current) {
+            return self.reset_job.is_some() || self.next_target("claude").is_some();
+        }
+        if first {
+            self.quota.request(&current.id, time);
+        }
+        first || (read_at <= before && !self.quota.limited(&current.id, time))
     }
     /// The default login follows the account the Code relay moved to. An external row goes in
     /// with access leased for this use: asked for first when missing, and the switch follows it.
