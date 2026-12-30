@@ -2176,3 +2176,106 @@ fn a_person_asking_again_gets_a_query_or_the_reason_there_is_none() {
     assert_eq!(line["wait"], 900);
     assert_eq!(line["asked"], false);
 }
+
+// 12-29: a terminal session answered out of the grace was told to wrap up, and stopped, although
+// the queue had an account to go on with.
+
+/// b signed in by the default login, with a reading of moments ago; a beside it. The routine
+/// queries are far off.
+fn grace_case(f: &Fixture, a_week: f64) -> Accounts {
+    let mut m = code_case(f, a_week);
+    earlier(&mut m, "b", 6.0);
+    m.automation.next_check = now() + 60;
+    m
+}
+/// Whether a report that has been settled was told that the login moves.
+fn told(asker: std::thread::JoinHandle<Value>) -> Value {
+    asker.join().unwrap()["moves"].clone()
+}
+
+#[test]
+fn a_terminal_session_in_the_grace_goes_on_once_a_query_has_moved_the_login() {
+    let f = Fixture::new();
+    let mut m = grace_case(&f, 40.0);
+    m.tick_native_grace();
+    assert!(!m.quota.requested("b"), "nobody asked");
+    let asker = m.claude_desktop_relay.ask_grace();
+    m.tick_native_grace();
+    assert!(m.quota.requested("b"));
+    m.tick_native_grace();
+    assert!(
+        m.claude_desktop_relay.grace_pending().is_some(),
+        "answered before the query was in"
+    );
+    read(&mut m, "b", (100.0, Some(3)), (23.0, Some(100)));
+    m.tick_native_grace();
+    assert!(
+        m.claude_desktop_relay.grace_pending().is_some(),
+        "answered before the login had moved"
+    );
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "a");
+    m.tick_native_grace();
+    assert_eq!(told(asker), true);
+    // The other sessions hold the login they have read for a while: they go on too, and a's quota
+    // is not queried for what b's grace said.
+    let asker = m.claude_desktop_relay.ask_grace();
+    m.tick_native_grace();
+    assert_eq!(told(asker), true);
+    assert!(!m.quota.requested("a"));
+    // Past that a report is about the login now in use, which has quota left.
+    m.claude_mod.change.as_mut().unwrap().at -= 60;
+    earlier(&mut m, "a", 49.0);
+    let asker = m.claude_desktop_relay.ask_grace();
+    m.tick_native_grace();
+    assert!(m.quota.requested("a"));
+    read(&mut m, "a", (49.0, Some(2)), (40.0, Some(20)));
+    m.tick_native_grace();
+    assert_eq!(told(asker), false);
+    assert_eq!(signed_in(&m, "claude"), "a");
+}
+
+#[test]
+fn a_terminal_session_with_nowhere_to_go_is_told_of_the_grace() {
+    // Nothing above its line in the queue; the next report of these moments asks for no query.
+    let f = Fixture::new();
+    let mut m = grace_case(&f, 100.0);
+    let asker = m.claude_desktop_relay.ask_grace();
+    m.tick_native_grace();
+    read(&mut m, "b", (100.0, Some(3)), (23.0, Some(100)));
+    tick(&mut m);
+    m.tick_native_grace();
+    assert_eq!(told(asker), false);
+    assert_eq!(signed_in(&m, "claude"), "b");
+    // Known to be at its line: only where to go is looked at, however long the grace lasts.
+    let f = Fixture::new();
+    let mut m = grace_case(&f, 100.0);
+    read(&mut m, "b", (100.0, Some(3)), (23.0, Some(100)));
+    let asker = m.claude_desktop_relay.ask_grace();
+    m.tick_native_grace();
+    assert_eq!(told(asker), false);
+    assert!(!m.quota.requested("b"));
+    // Claude's relay is off: nothing would move, so nothing is looked at.
+    let f = Fixture::new();
+    let mut m = grace_case(&f, 40.0);
+    m.db.automation.config.enabled.claude = false;
+    let asker = m.claude_desktop_relay.ask_grace();
+    m.tick_native_grace();
+    assert_eq!(told(asker), false);
+    assert!(!m.quota.requested("b"));
+    // The usage endpoint answers no query now.
+    let f = Fixture::new();
+    let mut m = limited_case(&f, Order::SwitchOnly);
+    let asker = m.claude_desktop_relay.ask_grace();
+    m.tick_native_grace();
+    m.tick_native_grace();
+    assert_eq!(told(asker), false);
+    // No reading comes in, for as long as the session waits.
+    let f = Fixture::new();
+    let mut m = grace_case(&f, 40.0);
+    let asker = m.claude_desktop_relay.ask_grace();
+    m.tick_native_grace();
+    m.native_grace.as_mut().unwrap().0 -= LONG;
+    m.tick_native_grace();
+    assert_eq!(told(asker), false);
+}

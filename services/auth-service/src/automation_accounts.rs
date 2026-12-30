@@ -493,7 +493,7 @@ impl Accounts {
     }
     /// The account of `provider` a switch would go to if the signed-in one reached its line now.
     /// Each page's 在用 marks it.
-    fn next_target(&self, provider: &str) -> Option<String> {
+    pub(super) fn next_target(&self, provider: &str) -> Option<String> {
         let current = self.relay_source(provider)?;
         self.relay_target(current, self.fable_in_use(current))
     }

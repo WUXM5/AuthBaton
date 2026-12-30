@@ -5,7 +5,9 @@ import { test } from 'node:test'
 import { register } from './authbaton/hooks/register.ts'
 
 type Lease = Record<string, unknown>
-type Hook = (...args: unknown[]) => Promise<{ value?: { status: number }; deny?: string }>
+type Headers = Record<string, string>
+type Answer = number | { status: number; headers: Headers }
+type Hook = (...args: unknown[]) => Promise<{ value?: { status: number; headers?: Headers }; deny?: string }>
 
 const UID = (account: string) => `user_abc_account_${account}_session_s1`
 const A = '00000000-0000-4000-8000-0000000000aa'
@@ -14,12 +16,18 @@ const lease = (id: string, uuid: string, token: string, extra: Lease = {}): Leas
   active: true, id, label: id, account_uuid: uuid, access_token: token, gen: `g-${token}`, ...extra,
 })
 
+// What next(e) gives for a request of the engine: the body stays there, streaming.
+const answer = (a: Answer) => ({
+  ...(typeof a === 'number' ? { status: a, headers: {} } : a),
+  ok: true, text: '', isStreaming: true, sendIndex: 0,
+})
+
 // Claude Desktop's engine underneath: AuthBaton's socket answers with `leases` in turn, the API
 // with `statuses` in turn.
 function desk(
   leases: Lease[],
-  statuses: number[],
-  { apiMs = 0, leaseMs = 0, promoted }: { apiMs?: number; leaseMs?: number; promoted?: boolean } = {},
+  statuses: Answer[],
+  { apiMs = 0, leaseMs = 0, promoted, moves }: { apiMs?: number; leaseMs?: number; promoted?: boolean; moves?: boolean } = {},
 ) {
   let hook: Hook | undefined
   register(((name: string, fn: Hook) => {
@@ -39,7 +47,7 @@ function desk(
         const route = new URL(url).pathname
         socket.push({ route, body: JSON.parse(init.body) })
         if (route === '/v1/lease') now += leaseMs
-        const reply = route === '/v1/lease' ? (leases.shift() ?? { active: false }) : { ok: true, promoted }
+        const reply = route === '/v1/lease' ? (leases.shift() ?? { active: false }) : { ok: true, promoted, moves }
         return { ok: true, status: 200, text: JSON.stringify(reply) }
       },
     },
@@ -48,7 +56,7 @@ function desk(
     async (e: { init: { headers: Record<string, string>; body: string } }) => {
       api.push({ authorization: e.init.headers.authorization, body: e.init.body })
       now += apiMs
-      return { value: { status: statuses.shift() ?? 200, headers: {} } }
+      return { value: answer(statuses.shift() ?? 200) }
     },
     { origin: { plugin: 'engine' } },
   )
@@ -225,7 +233,7 @@ test('nothing changes outside the Code tab', async () => {
 
 // A terminal session: its own request goes out untouched, to an API that answers with `statuses`
 // in turn. AuthBaton's socket answers once `answer` is called.
-function terminal(entry: string | undefined, statuses: number[], reachable = true) {
+function terminal(entry: string | undefined, statuses: Answer[], reachable = true, moves?: boolean) {
   let hook: Hook | undefined
   register(((name: string, fn: Hook) => {
     if (name === 'http.fetch') hook = fn
@@ -234,7 +242,7 @@ function terminal(entry: string | undefined, statuses: number[], reachable = tru
   const socket: { url: string; socketPath: string; body: unknown }[] = []
   const api: { authorization: string; body: string }[] = []
   const replies: unknown[] = []
-  let answer: () => void = () => {}
+  let settled: () => void = () => {}
   const env: Record<string, string | undefined> = { CLAUDE_CODE_ENTRYPOINT: entry, HOME: '/Users/someone' }
   const $ = {
     env: { get: async (key: string) => env[key] },
@@ -243,9 +251,9 @@ function terminal(entry: string | undefined, statuses: number[], reachable = tru
         order.push('told')
         socket.push({ url, socketPath: init.socketPath, body: JSON.parse(init.body) })
         if (!reachable) throw new Error('connect ENOENT')
-        await new Promise<void>(resolve => { answer = resolve })
+        await new Promise<void>(resolve => { settled = resolve })
         order.push('answered')
-        return { ok: true, status: 200, text: '{"settled":true}' }
+        return { ok: true, status: 200, text: JSON.stringify({ settled: true, moves }) }
       },
     },
   }
@@ -253,7 +261,7 @@ function terminal(entry: string | undefined, statuses: number[], reachable = tru
     async (e: { init: { headers: Record<string, string>; body: string } }) => {
       order.push('sent')
       api.push({ authorization: e.init.headers.authorization, body: e.init.body })
-      const reply = { value: { status: statuses.shift() ?? 200, headers: {} } }
+      const reply = { value: answer(statuses.shift() ?? 200) }
       replies.push(reply)
       return reply
     },
@@ -262,7 +270,7 @@ function terminal(entry: string | undefined, statuses: number[], reachable = tru
   const body = JSON.stringify({ model: 'claude-x', metadata: { user_id: UID(A) } })
   const send = (path = '/v1/messages?beta=true') =>
     hook!($, { url: `https://api.anthropic.com${path}`, init: { method: 'POST', headers: { authorization: 'Bearer own' }, body } }, next)
-  return { send, order, socket, api, replies, body, answer: () => answer() }
+  return { send, order, socket, api, replies, body, answer: () => settled() }
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
 
@@ -360,4 +368,67 @@ test('a terminal 401 under /v1/messages/ is told to AuthBaton', async () => {
   const res = await t.send(UNDER)
   assert.equal(res, t.replies[0])
   assert.deepEqual(t.order, ['sent', 'told'])
+})
+
+// 12-29: once its quota was used up an account went on answering for a while, with a 200 that says
+// so; Claude Code told the model to wrap up, although another account could carry the session on.
+const LIMIT = 'anthropic-ratelimit-unified-'
+const PLAIN = { [LIMIT + 'status']: 'allowed', [LIMIT + '5h-utilization']: '1.0', [LIMIT + '7d-utilization']: '0.5', 'request-id': 'req_1' }
+const graced = (used = '0.2', status = 200) => ({
+  status,
+  headers: { ...PLAIN, [LIMIT + 'grace-status']: 'active', [LIMIT + 'grace-5h-utilization']: used, [LIMIT + 'grace-7d-utilization']: '0.0' },
+})
+
+test('an answer out of the grace says so only when no account can go on', async () => {
+  for (const moves of [true, false, undefined]) {
+    const given = graced()
+    const d = desk([lease('a', A, 'tok-a', { has_fallback: true })], [given], { moves })
+    const res = await d.send()
+    // Nothing but those headers is left out, and the body still streams from the engine.
+    assert.deepEqual(res.value, answer(moves ? { status: 200, headers: PLAIN } : given))
+    assert.equal(d.api.length, 1)
+    assert.deepEqual(d.outcomes().map(o => [o.id, o.status, o.grace, o.rl_5h]), [['a', 200, true, 1]])
+  }
+})
+
+test('an account taken over from tells of its own grace as well', async () => {
+  const d = desk([...queue('ab')], [429, graced()], { promoted: true, moves: false })
+  const res = await d.send()
+  assert.ok(res.value?.headers?.[LIMIT + 'grace-5h-utilization'])
+  assert.deepEqual(d.outcomes().map(o => [o.id, o.grace ?? false]), [['a', false], ['b', true]])
+  assert.equal(d.notices.length, 1)
+})
+
+test('what is no grace to Claude Code is reported as none', async () => {
+  for (const plain of [graced('0.0'), graced('0.2', 400), { status: 200, headers: { ...PLAIN, [LIMIT + 'grace-status']: 'active' } }]) {
+    const d = desk([lease('a', A, 'tok-a')], [plain], { moves: true })
+    assert.deepEqual((await d.send()).value, answer(plain))
+    assert.equal(d.outcomes()[0].grace, undefined)
+    const t = terminal('cli', [plain], true, true)
+    assert.equal(await t.send(), t.replies[0])
+    assert.deepEqual(t.order, ['sent'])
+  }
+})
+
+test('a terminal session is kept from the grace only once AuthBaton says the login moves', async () => {
+  for (const entry of ['cli', 'sdk-cli']) {
+    for (const moves of [true, false]) {
+      const given = graced()
+      const t = terminal(entry, [given], true, moves)
+      const pending = t.send()
+      await settle()
+      assert.deepEqual(t.order, ['sent', 'told'])
+      t.answer()
+      const res = await pending
+      assert.deepEqual(res.value, answer(moves ? { status: 200, headers: PLAIN } : given))
+      // The request as Claude Code wrote it, and nothing of it or of the account told.
+      assert.deepEqual(t.api, [{ authorization: 'Bearer own', body: t.body }])
+      assert.deepEqual(t.socket.map(s => [s.url, s.body]), [['http://authbaton/v1/grace', { entry }]])
+    }
+  }
+  const gone = terminal('cli', [graced()], false)
+  assert.equal(await gone.send(), gone.replies[0])
+  const other = terminal('claude-vscode', [graced()], true, true)
+  assert.equal(await other.send(), other.replies[0])
+  assert.deepEqual(other.order, ['sent'])
 })
