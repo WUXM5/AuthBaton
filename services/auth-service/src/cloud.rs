@@ -193,6 +193,9 @@ pub struct Runtime {
     pub lease_tried: HashMap<String, u64>,
     /// Cloud id → when the lease held now came in.
     pub leased_at: HashMap<String, u64>,
+    /// Cloud ids whose login came in renewed since they were last taken: what waited for it can
+    /// go on.
+    pub renewed: Vec<String>,
 }
 pub struct Update {
     pub config: Config,
@@ -221,6 +224,7 @@ impl Runtime {
             leases: HashMap::new(),
             lease_tried: HashMap::new(),
             leased_at: HashMap::new(),
+            renewed: vec![],
         })
     }
     pub fn snapshot(&self) -> Value {
@@ -436,6 +440,7 @@ impl Runtime {
                 let held = self.leases.get(&id).map(|l| version(&l.value));
                 if held.is_none_or(|held| held < version(&lease)) {
                     self.leased_at.insert(id.clone(), now());
+                    self.renewed.push(id.clone());
                 }
                 // A reply from before the login was renewed, in after the one from after it: its
                 // access is revoked.
@@ -483,12 +488,16 @@ impl Runtime {
     pub fn lease_bundle(&self, id: &str) -> Result<Bundle> {
         projection_of(self.lease(id).ok_or(LEASE_PENDING)?)
     }
-    /// No lease, or one within 15 minutes of expiring.
+    /// No lease, one within 15 minutes of expiring, or one from before the login the directory
+    /// shows: signing in again or a renewal another Mac asked for leaves the access before it dead.
     pub fn lease_due(&self, id: &str) -> bool {
-        self.leases
-            .get(id)
-            .and_then(|l| l.value["expires_at"].as_u64())
-            .is_none_or(|t| t <= now() + 900)
+        let latest = self.account(id).and_then(|a| a["version"].as_u64());
+        self.leases.get(id).is_none_or(|l| {
+            l.value["version"].as_u64() < latest
+                || l.value["expires_at"]
+                    .as_u64()
+                    .is_none_or(|t| t <= now() + 900)
+        })
     }
     /// Settles an activation a restart interrupted.
     pub fn settle(
