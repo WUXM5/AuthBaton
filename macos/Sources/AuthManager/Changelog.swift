@@ -21,6 +21,16 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.54.1", month: 12, day: 30, items: [
+            .init(title: "额度用完后换个账号接着做",
+                  detail: "有别的账号可换时，Claude Code 不再因为额度用完提前收尾，换号后接着做。开了无感换号的话，在 Claude 页点「更新插件」后才生效。"),
+            .init(title: "重新登录后很快能看到额度",
+                  detail: "云端续期的账号重新登录后，会马上重新查询额度，不用再等几分钟。"),
+            .init(title: "登录失效时提示重新登录",
+                  detail: "登录失效导致查不到额度时，账号上会写「登录已失效，需重新登录」。"),
+            .init(title: "云端续期的账号也会提醒登录快到期",
+                  detail: "Claude 登录到期前 3 天会提醒，和本机续期的账号一样。之前要等续期失败才知道。"),
+        ]),
         ReleaseNote(version: "0.54.0", month: 12, day: 28, items: [
             .init(title: "新增设置页",
                   detail: "点侧栏最下面的「设置」，或按 ⌘, 打开。可以让 AuthBaton 登录 Mac 时启动，也可以改重置卡到期前几天提醒。"),
