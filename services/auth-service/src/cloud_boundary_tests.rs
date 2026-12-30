@@ -1722,6 +1722,88 @@ fn a_quota_read_refused_with_a_cloud_rows_access_gets_the_cloud_to_renew_it() {
     assert_eq!(m.cloud.lease("cloud-orbit").unwrap()["version"], 2);
 }
 
+/// OpenAI ended every login of an account (12-29): the cloud could not renew it either, and after
+/// signing in again its quota still waited out the interval of the last 401.
+#[test]
+fn quota_refused_before_a_new_login_asks_again_once_that_login_is_leased() {
+    let f = Fixture::new();
+    let mut m = paired(&f);
+    let first = codex("orbit", "SYNTHETIC-orbit-cloud-refresh", 1);
+    add_cloud_row(&mut m, "orbit", "cloud-orbit", &first, "other");
+    m.cloud.config.accounts[0]["version"] = json!(1);
+    m.cloud.next_directory = now() + 600;
+    worker(|action, _, _| match action {
+        "lease" => Err("官方已拒绝续期凭据，请重新授权此云端账号"),
+        _ => panic!("unexpected synthetic cloud action {action}"),
+    });
+    m.quota.transport = Some(|_, _| {
+        Ok(crate::codex_api::Response { status: 401, body: Value::Null, retry_after: None })
+    });
+    m.quota_tick();
+    m.quota.wait();
+    m.quota_tick();
+    finish_cloud(&mut m);
+    let sent = m.quota.attempted("orbit").unwrap();
+    m.cloud_tick();
+    finish_cloud(&mut m);
+    m.cloud_tick();
+    assert!(!m.quota.due("orbit", sent + 60), "the login is still the refused one");
+    // Signed in again: the directory shows a newer login than the access held here.
+    let again = codex("orbit", "SYNTHETIC-orbit-new-login", 2);
+    let mut next = lease_of("cloud-orbit", &again);
+    next["version"] = json!(2);
+    let calls = worker(move |action, body, _| match action {
+        "lease" => {
+            assert!(body["rejected_version"].is_null(), "nothing to renew");
+            Ok(next.clone())
+        }
+        _ => panic!("unexpected synthetic cloud action {action}"),
+    });
+    m.cloud.config.accounts[0]["version"] = json!(2);
+    m.cloud_tick();
+    finish_cloud(&mut m);
+    assert_eq!(actions(&calls), ["lease"]);
+    assert_eq!(m.cloud.lease("cloud-orbit").unwrap()["version"], 2);
+    m.cloud_tick();
+    assert!(m.quota.due("orbit", sent + 30));
+    // The directory and the access held here agree: nothing more is leased.
+    finish_cloud(&mut m);
+    m.cloud.lease_tried.clear();
+    m.cloud_tick();
+    finish_cloud(&mut m);
+    assert_eq!(actions(&calls), ["lease"]);
+}
+
+/// The new access came in while a query with the old one was out: its 401 says nothing about the
+/// new one, so quota asks again soon. A 401 with the new one waits as usual.
+#[test]
+fn a_401_to_the_access_before_a_new_lease_does_not_hold_quota_up() {
+    let f = Fixture::new();
+    let mut m = paired(&f);
+    let first = codex("orbit", "SYNTHETIC-orbit-cloud-refresh", 1);
+    add_cloud_row(&mut m, "orbit", "cloud-orbit", &first, "other");
+    let calls = worker(|action, _, _| panic!("unexpected synthetic cloud action {action}"));
+    m.quota.transport = Some(|_, _| {
+        Ok(crate::codex_api::Response { status: 401, body: Value::Null, retry_after: None })
+    });
+    let read = |m: &mut Accounts, leased_after: i64| {
+        m.quota.forget("orbit");
+        m.quota_tick();
+        m.quota.wait();
+        let sent = m.quota.attempted("orbit").unwrap();
+        m.cloud
+            .leased_at
+            .insert("cloud-orbit".into(), sent.saturating_add_signed(leased_after));
+        m.quota_tick();
+        sent
+    };
+    let sent = read(&mut m, 1);
+    assert!(m.quota.due("orbit", sent + 30));
+    let sent = read(&mut m, -5);
+    assert!(!m.quota.due("orbit", sent + 60), "the new access was refused as well");
+    assert!(actions(&calls).is_empty(), "never for a lease that just came in");
+}
+
 /// A 401 with a cloud row's leased access: the cloud renews the login when the lease asked for
 /// names that version. Never for a lease that only just came in, and once a minute at most.
 #[test]

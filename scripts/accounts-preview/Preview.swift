@@ -4371,6 +4371,39 @@ extension NSWindow {
         select(.claude)
         check.expect(!Driver.visible("登录即将到期", wait: 0.3), "云端续期、期限还远的号不提醒")
     }
+    section(92, "登录失效的号（12-29）：额度那行写「登录已失效，需重新登录」；还有数字就照常显示；只是这次没查到的仍写「额度暂不可查」") {
+        UserDefaults.standard.set(Onboarding.done, forKey: Onboarding.claudeKey)
+        @MainActor func refused(_ fixture: String, state now: String, keeping windows: Bool) {
+            var data = Fixture.directory(fixture)
+            data["accounts"] = (data["accounts"] as! [[String: Any]]).map { row in
+                guard row["id"] as? String == "synthetic-claude", var usage = row["usage"] as? [String: Any] else { return row }
+                usage["state"] = now
+                if !windows { usage["windows"] = [] as [Any] }
+                var row = row
+                row["usage"] = usage
+                return row
+            }
+            state.directory = try! Fixture.decoder.decode(AccountDirectory.self, from: JSONSerialization.data(withJSONObject: data))
+            Driver.settle(0.4)
+        }
+        @MainActor func caption() -> String? { state.directory!.accounts.first { $0.id == "synthetic-claude" }!.quotaCaption }
+        Fixture.load("cloudtrouble", into: state)
+        select(.claude)
+        refused("cloudtrouble", state: "unauthorized", keeping: false)
+        check.visible("登录已失效，需重新登录", "云端续期被拒、查不到额度：写要重新登录")
+        check.expect(!Driver.visible("暂不可查", wait: 0.3), "不再写「额度暂不可查」")
+        snap("login-lost-quota")
+        main.orderOut(nil)
+        let panel = open(MenuBarPanel(openWindow: {}), size: NSSize(width: 306, height: 777))
+        check.expect(Driver.visible("登录已失效") && !Driver.hits("登录已失效").contains { $0.window == panel && $0.text.contains("需重新") },
+                     "菜单栏面板只写登录已失效，不会被截断")
+        panel.orderOut(nil)
+        main.orderFrontRegardless()
+        refused("cloudtrouble", state: "ready", keeping: true)
+        check.expect(caption() == nil && !Driver.visible("登录已失效", wait: 0.3), "手里的令牌还能查到额度时照常显示数字")
+        refused("default", state: "unauthorized", keeping: false)
+        check.expect(caption() == "额度暂不可查", "登录没确认失效时仍写「额度暂不可查」")
+    }
     section(90, "设置（12-28）：菜单栏跟随主窗口或自选一两个工具、分左右，百分号和悬停可关；登录时启动、重置卡提前几天提醒、自动检查更新") {
         let shows = { UserDefaults.standard.string(forKey: MenuBarShows.key) ?? "" }
         check.expect(MenuBarShows.shown("", last: "claude") == ["claude"] && MenuBarShows.shown("follow", last: "") == ["codex"]

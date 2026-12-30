@@ -92,8 +92,14 @@ impl Accounts {
         let time = now();
         let within = |at: Option<&u64>, seconds: u64| at.is_some_and(|at| *at + seconds > time);
         let (tag, tried) = (format!("lease:{cloud_id}"), format!("refused:{cloud_id}"));
+        let leased = self.cloud.leased_at.get(&cloud_id).copied();
+        // A quota read that went out before this lease came in was refused with the access before
+        // it: it asks again with this one instead of waiting out its interval.
+        if leased >= self.quota.attempted(id) {
+            self.quota.renewed(id, time);
+        }
         // A lease on its way names no version: the refusal is passed on once that one is in.
-        if within(self.cloud.leased_at.get(&cloud_id), 30)
+        if within(leased.as_ref(), 30)
             || within(self.cloud.lease_tried.get(&tried), 60)
             || self.cloud.light_running(&tag)
         {
@@ -723,6 +729,13 @@ impl Accounts {
     pub(super) fn cloud_tick(&mut self) {
         self.cloud.poll();
         self.reconcile_cloud_rows();
+        for cloud_id in std::mem::take(&mut self.cloud.renewed) {
+            for (id, b) in &self.cloud.config.bindings {
+                if b.cloud() && b.cloud_id.as_ref() == Some(&cloud_id) {
+                    self.quota.renewed(id, now());
+                }
+            }
+        }
         if self.cloud_reads_wait() {
             return;
         }

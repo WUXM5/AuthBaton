@@ -68,6 +68,10 @@ extension ManagedAccount {
         guard cloudRenewed, cloud?.state == "reauthorization_required" else { return nil }
         return cloud?.error ?? "续期被拒（刷新凭据已失效），需重新登录以恢复云端续期。"
     }
+    // Nothing brings the login back but signing in again, here or at the account's source.
+    var loginLost: Bool {
+        cloudTrouble != nil || external?.status == "needs_reauthorization" || (external == nil && state == "reauth")
+    }
     // About how long a client keeps working on a short-lived login once AuthBaton stops: Claude's access
     // lasts about 8 hours, Codex's about 10 days.
     var cloudLapse: String { provider == "claude" ? "8 小时" : "10 天" }
@@ -168,6 +172,8 @@ extension ManagedAccount {
 
     // Short status for the quota line; stale or unknown quota is muted, not alarming.
     var quotaCaption: String? {
+        // With numbers to show, they and what is said about them stay.
+        if loginLost, usage?.state != "ready", usage?.windows.isEmpty ?? true { return "登录已失效，需重新登录" }
         guard let usage else { return "还没查额度" }
         switch usage.state {
         // The numbers go on with the model's responses; cards and Fable wait for the query.
