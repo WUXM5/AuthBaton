@@ -14,8 +14,10 @@
 use super::login;
 use crate::platform::{self, Platform, Result};
 use serde_json::{Value, json};
-use std::io::{Read, Write};
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -24,7 +26,9 @@ const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 const BINARY: &str = "Antigravity.app/Contents/Resources/bin/language_server";
 /// Where the language server sends its requests; the proxy is resolved for it.
 const CLOUD_CODE: &str = "https://daily-cloudcode-pa.googleapis.com";
+/// Where a language server without the keychain keeps a sign-in of the older kind, and a unified one.
 const TOKEN_FILE: &str = ".gemini/jetski-standalone-oauth-token";
+const UNIFIED_TOKEN_FILE: &str = ".gemini/jetski-standalone-oauth-token-unified";
 const READY: Duration = Duration::from_secs(25);
 /// Google refused the account's long-lived sign-in: only signing in again helps.
 pub const EXPIRED: &str = "Antigravity 登录已失效";
@@ -86,16 +90,13 @@ impl Mac {
 
 impl System for Mac {
     fn read_login(&self) -> Result<Option<Vec<u8>>> {
-        self.platform
-            .native_read_raw(login::SERVICE, login::ACCOUNT)
+        read_shared(&self.platform, login::SERVICE, &self.home)
     }
     fn write_login(&self, raw: &[u8]) -> Result<()> {
-        self.platform
-            .native_write_raw(login::SERVICE, login::ACCOUNT, raw)
+        write_shared(&self.platform, login::SERVICE, &self.home, raw)
     }
     fn clear_login(&self) -> Result<()> {
-        self.platform
-            .native_delete_key(login::SERVICE, login::ACCOUNT)
+        clear_shared(&self.platform, login::SERVICE, &self.home)
     }
     fn vault_read(&self, key: &str) -> Result<Option<Value>> {
         self.platform.vault_read_optional(key)
@@ -151,6 +152,73 @@ impl System for Mac {
     }
 }
 
+/// Whether the current sign-in under `home` is the unified one.
+fn unified_now(home: &Path) -> Result<bool> {
+    home.join(login::UNIFIED_FLAG)
+        .try_exists()
+        .map_err(|_| "读不出 Antigravity 现在用的是哪一份登录")
+}
+
+fn set_unified(home: &Path, unified: bool) -> Result<()> {
+    let flag = home.join(login::UNIFIED_FLAG);
+    let done = if unified {
+        platform::private_dir(&home.join(".gemini"))?;
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(flag)
+            .map(drop)
+    } else {
+        match std::fs::remove_file(flag) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            done => done,
+        }
+    };
+    done.map_err(|_| "改不了 Antigravity 现在用哪一份登录")
+}
+
+fn read_shared(platform: &Platform, service: &str, home: &Path) -> Result<Option<Vec<u8>>> {
+    platform.native_read_raw(service, login::account(unified_now(home)?))
+}
+
+/// Stores a sign-in as Antigravity does: into the entry of its kind first, then the flag, so a
+/// language server looking in between finds one of the two whole. A unified sign-in it takes over
+/// from is deleted.
+fn write_shared(platform: &Platform, service: &str, home: &Path, raw: &[u8]) -> Result<()> {
+    let unified = login::unified(&login::decode(raw)?);
+    platform.native_write_raw(service, login::account(unified), raw)?;
+    let was = unified_now(home)?;
+    set_unified(home, unified)?;
+    if was && !unified {
+        platform.native_delete_key(service, login::account(true))?;
+    }
+    Ok(())
+}
+
+/// Deletes both, the older kind first: with the flag gone it would be the current one.
+fn clear_shared(platform: &Platform, service: &str, home: &Path) -> Result<()> {
+    platform.native_delete_key(service, login::account(false))?;
+    set_unified(home, false)?;
+    platform.native_delete_key(service, login::account(true))
+}
+
+fn token_file(home: &Path, unified: bool) -> PathBuf {
+    home.join(if unified {
+        UNIFIED_TOKEN_FILE
+    } else {
+        TOKEN_FILE
+    })
+}
+
+/// Gives a private server's home a sign-in as its file and makes it the current one.
+fn put_file(home: &Path, credential: &Value) -> Result<()> {
+    let unified = login::unified(credential);
+    platform::write_json(&token_file(home, unified), credential)?;
+    set_unified(home, unified)
+}
+
 /// The process is the desktop app's own language server (not a copy someone else started).
 fn official(pid: i32) -> bool {
     let mut buffer = vec![0u8; 4096];
@@ -181,7 +249,7 @@ impl Server {
         platform::private_dir(&dir.join("tmp"))?;
         let guard = Cleanup(dir.clone());
         if let Some(credential) = credential {
-            platform::write_json(&home.join(TOKEN_FILE), credential)?;
+            put_file(&home, credential)?;
         }
         let profile = profile(&mac.home)?;
         let version = desktop_version(binary)?;
@@ -266,10 +334,10 @@ impl Isolated for Server {
         self.endpoint.clone()
     }
     fn put(&mut self, credential: &Value) -> Result<()> {
-        platform::write_json(&self.home.join(TOKEN_FILE), credential)
+        put_file(&self.home, credential)
     }
     fn saved(&self) -> Result<Option<Value>> {
-        platform::read_json(&self.home.join(TOKEN_FILE))
+        platform::read_json(&token_file(&self.home, unified_now(&self.home)?))
     }
     fn converse(&self, model: &str, prompt: &str) -> Result<()> {
         let mut command = Command::new("/usr/bin/sandbox-exec");
@@ -515,6 +583,75 @@ mod tests {
         assert!(text.contains("(subpath \"/Users/nova/.gemini\")"));
         assert!(text.contains("(subpath \"/Users/nova/Library/Application Support/Antigravity\")"));
         assert!(profile(Path::new("/Users/a\"b")).is_err());
+    }
+
+    fn sign_in(refresh: &str, unified: bool) -> Value {
+        let mut made = login::record("ya29.synthetic", refresh, 1_796_652_000, "nova@example.com");
+        if unified {
+            made["unified"] = json!(true);
+        }
+        made
+    }
+
+    #[test]
+    fn a_private_home_keeps_each_kind_of_sign_in_in_its_own_file() {
+        let home =
+            std::env::temp_dir().join(format!("ag-files-{}", platform::random_id().unwrap()));
+        platform::private_dir(&home.join(".gemini")).unwrap();
+        let current = || {
+            platform::read_json(&token_file(&home, unified_now(&home).unwrap()))
+                .unwrap()
+                .unwrap()
+        };
+        let (older, unified) = (sign_in("1//older", false), sign_in("1//unified", true));
+        put_file(&home, &unified).unwrap();
+        assert!(home.join(login::UNIFIED_FLAG).is_file());
+        assert!(!home.join(TOKEN_FILE).exists());
+        assert_eq!(current(), unified);
+        put_file(&home, &older).unwrap();
+        assert!(!home.join(login::UNIFIED_FLAG).exists());
+        assert_eq!(current(), older);
+        put_file(&home, &unified).unwrap();
+        assert_eq!(current(), unified);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// Run by hand: `cargo test --offline antigravity::system::tests::the_shared -- --ignored`.
+    #[test]
+    #[ignore = "writes synthetic items of a throwaway service to the login keychain, then deletes them"]
+    fn the_shared_sign_in_follows_the_flag_between_the_two_entries() {
+        let platform = Platform {
+            helper: PathBuf::new(),
+            recovery_wait: None,
+            fixture_keychain: true,
+        };
+        let service = format!("authbaton-test-{}", platform::random_id().unwrap());
+        let home = std::env::temp_dir().join(&service);
+        let raw = |v: &Value| login::encode(v).unwrap().into_bytes();
+        let entry = |unified| {
+            platform
+                .native_read_raw(&service, login::account(unified))
+                .unwrap()
+        };
+        let read = || read_shared(&platform, &service, &home).unwrap();
+        let write = |v: &Value| write_shared(&platform, &service, &home, &raw(v)).unwrap();
+        let (older, unified) = (sign_in("1//older", false), sign_in("1//unified", true));
+
+        assert_eq!(read(), None);
+        write(&older);
+        assert_eq!((read(), entry(true)), (Some(raw(&older)), None));
+        // The desktop signs in with the unified kind: its entry, its flag, the older one left there.
+        write(&unified);
+        assert_eq!(read(), Some(raw(&unified)));
+        assert_eq!(entry(false), Some(raw(&older)));
+        // Back to an account of the older kind: the unified one is gone, as Antigravity leaves it.
+        write(&older);
+        assert_eq!((read(), entry(true)), (Some(raw(&older)), None));
+        write(&unified);
+        clear_shared(&platform, &service, &home).unwrap();
+        assert_eq!((read(), entry(false), entry(true)), (None, None, None));
+        assert!(!home.join(login::UNIFIED_FLAG).exists());
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     /// Run by hand: `cargo test --offline antigravity::system::tests::a_private -- --ignored`.

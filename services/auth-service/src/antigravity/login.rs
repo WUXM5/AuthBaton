@@ -1,4 +1,9 @@
-//! The sign-in Antigravity keeps in the login keychain: service `gemini`, account `antigravity`.
+//! The sign-in Antigravity keeps in the login keychain: service `gemini`, in one of two entries.
+//! Signing in on a recent desktop makes a "unified" sign-in (`"unified": true`), kept as
+//! `antigravity-unified`; the older kind is kept as `antigravity`. Antigravity's own flag file says
+//! which is current: there, the unified one; gone, the older one (read in 2.43.1 and agy 1.6.6,
+//! 12-31). The two are for different OAuth clients, so each only works in its own entry; one
+//! account's two kinds share its plan and quota.
 //! The desktop app's language server (and the agy CLI) read and write it through zalando/go-keyring,
 //! which on macOS runs /usr/bin/security and stores `go-keyring-base64:` + base64 of the JSON
 //! `{token{access_token,token_type,refresh_token,expiry,expires_in},auth_method,id_token_email,
@@ -13,7 +18,10 @@ use base64::{
 use serde_json::Value;
 
 pub const SERVICE: &str = "gemini";
-pub const ACCOUNT: &str = "antigravity";
+const ACCOUNT: &str = "antigravity";
+const UNIFIED_ACCOUNT: &str = "antigravity-unified";
+/// The flag file, from the home folder; empty.
+pub const UNIFIED_FLAG: &str = ".gemini/antigravity-unified-session";
 const PREFIX: &str = "go-keyring-base64:";
 
 /// The JSON of a keychain value (prefixed base64, or bare JSON as other platforms store it).
@@ -38,6 +46,15 @@ pub fn decode(raw: &[u8]) -> Result<Value> {
 pub fn encode(credential: &Value) -> Result<String> {
     let json = serde_json::to_vec(credential).map_err(|_| "Antigravity 登录格式无效")?;
     Ok(format!("{PREFIX}{}", STANDARD.encode(json)))
+}
+
+/// The keychain entry of a unified sign-in, or of one of the older kind.
+pub fn account(unified: bool) -> &'static str {
+    if unified { UNIFIED_ACCOUNT } else { ACCOUNT }
+}
+
+pub fn unified(credential: &Value) -> bool {
+    credential["unified"] == true
 }
 
 pub fn refresh_token(credential: &Value) -> Option<&str> {
