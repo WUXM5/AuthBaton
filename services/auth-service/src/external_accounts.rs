@@ -983,7 +983,7 @@ impl Accounts {
                 let key = external::key(&source.id, account_ref);
                 let provider = external::provider(entry);
                 // No rows: the Antigravity page has its own (`antigravity_external`).
-                if matches!(provider, "antigravity" | "xai") {
+                if provider == "antigravity" {
                     continue;
                 }
                 listed.insert(account_ref.to_string());

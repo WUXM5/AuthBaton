@@ -9,7 +9,7 @@ struct Health {
 }
 
 extension ManagedAccount {
-    var providerName: String { provider == "codex" ? "Codex" : provider == "claude" ? "Claude Code" : provider == "antigravity" ? "Antigravity" : "pi" }
+    var providerName: String { provider == "codex" ? "Codex" : provider == "claude" ? "Claude Code" : provider == "antigravity" ? "Antigravity" : provider == "grokbuild" ? "Grok" : "pi" }
 
     // Accounts are grouped by provider, so a leading "Codex · " in the stored label is noise.
     var displayName: String {
@@ -508,12 +508,14 @@ extension AccountDirectory {
         // For an account the centre renews, 重新登录 updates the centre's login.
         if account.cloudTrouble != nil { return .relogin }
         if account.state == "reauth" || account.loginNotice?.needsAttention == true { return .relogin }
+        // The cloud could not renew it in time: it goes on trying, and a new sign-in settles it now.
+        if account.provider == "grokbuild", account.state == "attention" { return .relogin }
         guard canSwitch(to: account) else { return .current }
         // An unanswered renewal may already have replaced the saved refresh token.
         return account.state == "uncertain" ? .wait : .switchTo
     }
 
-    var attentionCount: Int { accounts.filter(\.needsAction).count + (recoveryNeeded ? 1 : 0) }
+    var attentionCount: Int { accounts.filter(\.needsAction).count + (recoveryNeeded ? 1 : 0) + (grok?.troubled.count ?? 0) }
 
     // Hot switch is on but the desktop does not answer: Codex cannot switch, by hand or by rule.
     var desktopBlocked: Bool { desktop?.enabled == true && desktop?.connected == false }
@@ -587,8 +589,16 @@ extension AccountDirectory {
         for account in antigravity?.loginsToRedo ?? [] {
             result.append(Issue(id: "antigravity-\(account.id)", summary: "\(account.label) 要重新登录", account: nil, page: .antigravity))
         }
+        for account in grok?.troubled ?? [] {
+            result.append(Issue(id: "grok-\(account.id)", summary: "\(account.displayName) \(account.health.title)", account: nil, page: .grok))
+        }
         return result
     }
+}
+
+extension GrokStatus {
+    // Accounts only a person can put right, by the rule Codex and Claude's go by.
+    var troubled: [ManagedAccount] { directory.accounts.filter(\.needsAction) }
 }
 
 struct Issue: Identifiable {

@@ -333,6 +333,8 @@ struct CodexCard: View {
                              refillStyle: account.native ? .current : .compact) {
                     if account.provider == "antigravity" {
                         AgCardChips(account: account, directory: directory, open: open)
+                    } else if account.provider == "grokbuild" {
+                        GrokSpend(reading: directory.grok?.account(account.id)?.quota)
                     } else {
                         ChancesTicket(account: account)
                     }
@@ -360,7 +362,8 @@ struct CodexCard: View {
             .padding(.horizontal, 14).padding(.top, 15).padding(.bottom, 14)
             Spacer(minLength: 0)
             if account.transferFailed != nil { TransferBox(account: account).padding(.horizontal, 14).padding(.bottom, 10) }
-            HStack(spacing: 5) {
+            // Grok has no relay: the one in use has nothing to put there.
+            if account.provider != "grokbuild" || !account.native || account.transferRunning { HStack(spacing: 5) {
                 HStack(spacing: 5) {
                     if let rule {
                         if let rank = directory.rank(of: account) { Pill("第 \(rank) 位", style: rule.participate ? .neutral : .dashed) }
@@ -385,7 +388,7 @@ struct CodexCard: View {
                 AccountActions(account: account, directory: directory, open: open, showSwitch: !account.native)
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
-            .overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) }
+            .overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1) } }
             AccountStrips(account: account, directory: directory, open: open).padding(.horizontal, 14)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -69,20 +69,17 @@ try {
   assert.equal(list.includes(credential.credential.accessToken),false);
   assert.equal(JSON.parse(list).accounts[0].used_by[0].device_id,paired.device_id);
   // Exercise the actual Workers fetch implementation, not Node's fetch.
-  const grok = async (action:string,body:unknown) => {
-    const r=await call('/v1/grok.'+action,body,paired.device_token);
+  const post = async (action:string,body:unknown) => {
+    const r=await call('/v1/'+action,body,paired.device_token);
     assert.equal(r.status,200,action);
     return r.json() as Promise<any>;
   };
-  assert.equal((await grok('directory',{})).custody,true);
-  const {id}=await grok('publish',{owner:grokOwner,label:'Fixture'});
-  const operation={id,operation:'handoff-fixture'};
-  await grok('import',{...operation,grant:{owner:grokOwner,access:access(expiry),expires:expiry,renewal:'initial-fixture'}});
-  await grok('import.commit',operation);
-  const first=await grok('lease',{id,owner:grokOwner,consumer:'grokbuild'});
-  const pi=await grok('lease',{id,owner:grokOwner,consumer:'pi',rejected_version:first.version});
-  assert.equal(pi.access,access(expiry+3600));
-  assert.equal(pi.renewal,undefined);
+  const grok=await post('import',{operation:'synthetic-grok-import',label:'Fixture',bundle:{provider:'xai',credential:{access:access(expiry),renewal:'initial-fixture'},identity:{owner:grokOwner}}});
+  await post('import.commit',{id:grok.id,operation:'synthetic-grok-import'});
+  const first=await post('lease',{id:grok.id});
+  const renewed=await post('lease',{id:grok.id,rejected_version:first.version});
+  assert.equal(renewed.access_token,access(expiry+3600));
+  assert.equal(JSON.stringify(renewed).includes('rotated-fixture'),false);
   assert.equal(grokRotations,1);
   await mf.dispose();
   let persistedFiles=0;
@@ -90,7 +87,8 @@ try {
   await scan(directory);
   assert.ok(persistedFiles>0,'Persistence test must examine actual files');
   mf=new Miniflare(options);
-  assert.equal((await grok('lease',{id,owner:grokOwner,consumer:'pi'})).access,pi.access);
+  assert.equal((await post('lease',{id:grok.id})).access_token,renewed.access_token);
+  await post('remove',{id:grok.id});
   assert.equal(grokRotations,1);
   const restarted=await call('/v1/accounts',{},paired.device_token);
   assert.equal(restarted.status,200,await restarted.clone().text());
@@ -101,6 +99,5 @@ try {
   assert.deepEqual((await (await call('/v1/accounts',{},paired.device_token)).json()).accounts,[]);
   assert.equal((await call('/admin/api/admin.revoke',{id:paired.device_id},undefined,true)).status,200);
   assert.equal((await call('/v1/lease',{id:imported.id},paired.device_token)).status,401);
-  assert.equal((await call('/v1/grok.lease',{id,owner:grokOwner,consumer:'pi'},paired.device_token)).status,401);
   console.log(JSON.stringify({runtime:'workerd',grokRotations,pairing:true,sourceHandoff:true,encryptedStorage:true,restart:true,export:true,revocation:true,realNetworkRequests:0,syntheticUpstreamCalls:upstreamCalls}));
 } finally { await mf.dispose(); await rm(directory,{recursive:true,force:true}); }

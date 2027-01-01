@@ -43,15 +43,14 @@ struct CloudBadge: View {
 
     // Two lines: who renews it and on how many Macs it can be used; what switching to it asks of AuthBaton.
     static func help(_ account: ManagedAccount, _ directory: AccountDirectory?) -> String {
-        if account.provider == "grokbuild" {
-            return account.cloud?.state == "paused" ? "个人云端已暂停自动续期" : "个人云端续期，独立组和 Pi 只领取短期登录"
-        }
         if let trouble = account.cloudTrouble { return "云端续期出错\n" + trouble }
         let macs = directory?.cloud?.devices.count ?? 0
         if account.cloudSynced {
             return "已同步到个人云端" + (macs > 0 ? " · \(macs) 台 Mac 都有" : "") + "\n每台 Mac 的 Antigravity 自己续期，云端只保存登录。"
         }
         var lines = ["由认证中心续期" + (macs > 0 ? " · \(macs) 台 Mac 可用" : "")]
+        // The CLI asks the centre itself: AuthBaton need not run.
+        if account.provider == "grokbuild" { return lines[0] + "\n在独立目录启动 grok，或在 pi 里使用。" }
         let others = (account.cloud?.usedBy ?? []).filter { $0.this != true }.map(\.label)
         if account.native {
             if !others.isEmpty { lines.append("\(others.joined(separator: "、")) 也在用此账号") }
@@ -99,11 +98,21 @@ struct TransferBox: View {
                     .font(.system(size: 11)).foregroundStyle(Palette.attentionText)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("放弃") { Task { await service.cloudAction(back ? "cancel_export" : "cancel_import", id: account.id, confirm: true) } }
+                Button("放弃") {
+                    Task {
+                        if account.provider == "grokbuild" { await service.grok(.init(action: "abort-transfer", confirm: true)) }
+                        else { await service.cloudAction(back ? "cancel_export" : "cancel_import", id: account.id, confirm: true) }
+                    }
+                }
                     .buttonStyle(.pill(.onAttention, height: 22))
                     .overlay(Capsule().strokeBorder(Palette.attentionDash.opacity(0.6), lineWidth: 1))
                     .help(back ? "不转了，继续由云端续期" : "不转了，继续由这台 Mac 续期")
-                Button("重试") { Task { await service.cloudAction(back ? "export" : "resume_import", id: account.id, confirm: true) } }
+                Button("重试") {
+                    Task {
+                        if account.provider == "grokbuild" { await service.grok(.init(action: "resume-transfer", confirm: true)) }
+                        else { await service.cloudAction(back ? "export" : "resume_import", id: account.id, confirm: true) }
+                    }
+                }
                     .buttonStyle(.pill(.attention, height: 22))
             }
             .disabled(service.accountBusy)

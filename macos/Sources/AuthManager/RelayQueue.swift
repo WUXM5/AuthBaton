@@ -48,11 +48,6 @@ enum RelayRules {
     // Turning a tool's auto order on or off, resuming it now, or reading Claude's one-time notice: no confirmation.
     @MainActor static func order(_ action: String, _ provider: String, _ service: ServiceController) async {
         service.clearAccountError()
-        if provider == "grokbuild" {
-            // Re-enabling smart order also clears Grok's manual hold.
-            await service.grok(.init(action: "smart", enabled: action == "on" || action == "resume"))
-            return
-        }
         if provider == "antigravity" {
             if action == "resume" { await service.antigravity("resume") } else { await service.antigravity("auto_order", enabled: action == "on") }
             return
@@ -338,82 +333,20 @@ struct RelayColumns<Identity: View, Quota: View, Actions: View>: View {
     }
 }
 
-// The in-use account stays anchored to its full card above the queue.
-struct RelayAnchorLine<Threshold: View>: View {
-    let account: ManagedAccount
-    let place: String
-    let next: Bool
-    let movable: Bool
-    var order: QueueStatus.Place? = nil
-    var wideRank = false
-    @ViewBuilder let threshold: Threshold
-
-    var body: some View {
-        HStack(spacing: 9) {
-            DragGrip(active: movable)
-            RankMark(place: place, next: next, order: order, wide: wideRank)
-            Seal(account.displayName, style: account.external != nil ? .external : .inUse, size: 18)
-            AccountText(name: account.displayName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-            CloudBadge(account: account, size: 11)
-            Pill("在用", style: .brand, small: true)
-            if let credits = account.usageCredits, credits.state == .available {
-                CodexCreditBadge(credits: credits)
-            }
-            Spacer(minLength: 8)
-            threshold
-            HStack(spacing: 3) {
-                Text("↑")
-                Text("在上方")
-            }
-            .font(.system(size: 11)).foregroundStyle(Palette.ink3)
-        }
-        .padding(.leading, 8).padding(.trailing, 12).frame(height: 34)
-    }
-}
-
-extension View {
-    func relayRowStyle(active: Bool, next: Bool, muted: Bool = false, failed: Bool = false) -> some View {
-        self
-            .background(active ? (next ? Palette.wash.opacity(0.5) : Color.clear) : muted ? Palette.Low.card : Palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay {
-                let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-                if active {
-                    shape.strokeBorder(Palette.dash, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                } else if failed {
-                    shape.strokeBorder(Palette.attention, lineWidth: 1.2)
-                } else {
-                    shape.strokeBorder(muted ? Palette.Low.edge : next ? Palette.brandLine : Palette.ring, lineWidth: 1)
-                }
-            }
-            .contentShape(Rectangle())
-    }
-}
-
-struct RelayQueueEmpty: View {
-    var body: some View {
-        Text("还没有账号参与自动接力").font(.system(size: 12)).foregroundStyle(Palette.ink2)
-            .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.dash, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-    }
-}
-
 // MARK: 队列标题
 
 // 自动接力队列 · N 个参与, and on the right this tool's own switch, the run history and, where rows can open
 // into cards, 紧凑 / 展开.
 struct RelayQueueHeader: View {
     @EnvironmentObject private var service: ServiceController
+    let directory: AccountDirectory
     let provider: String
     let count: Int
-    let expanded: Binding<Bool>?
-    let enabled: Bool
-    let queue: QueueStatus?
-    let locked: Bool
-    let toggle: (Bool) -> Void
-    let history: () -> Void
+    var expanded: Binding<Bool>? = nil
+    let present: (AccountSheet) -> Void
 
     var body: some View {
+        let enabled = directory.relayOn(provider)
         let title = Text("自动接力队列").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
         let participation = Text(enabled ? "\(count) 个参与" : "\(count) 个参与 · 自动接力关着")
             .font(.system(size: 11)).foregroundStyle(Palette.ink3)
@@ -424,14 +357,15 @@ struct RelayQueueHeader: View {
                 VStack(alignment: .leading, spacing: 1) { title; participation }
             }
             // Which order the queue follows; with the relay off no order applies, so it is not there (12-01, Gemini 稿).
-            if enabled, let queue { RelayOrderMenu(provider: provider, queue: queue) }
+            if enabled, let queue = directory.queue(provider) { RelayOrderMenu(provider: provider, queue: queue) }
             Spacer(minLength: 8)
             RelayActivitySwitch(provider: provider, enabled: enabled) { on in
                 service.clearAccountError()
-                toggle(on)
+                present(on ? .strategyStart(provider) : .strategyStop(provider))
             }
-            .disabled(service.accountBusy || locked)
-            Button(action: history) {
+            // A pending Codex switch keeps only that tool's relay off.
+            .disabled(service.accountBusy || directory.strategy == nil || (!enabled && provider == "codex" && directory.strategy?.run != nil))
+            Button { present(.history(nil)) } label: {
                 HStack(spacing: 5) {
                     Icon(.clock, size: 12, color: Palette.ink2)
                     Text("执行记录")
@@ -449,18 +383,6 @@ struct RelayQueueHeader: View {
     }
 }
 
-extension RelayQueueHeader {
-    init(directory: AccountDirectory, provider: String, count: Int, expanded: Binding<Bool>? = nil,
-         present: @escaping (AccountSheet) -> Void) {
-        let enabled = directory.relayOn(provider)
-        // A pending Codex switch keeps only that tool's relay off.
-        let locked = directory.strategy == nil || (!enabled && provider == "codex" && directory.strategy?.run != nil)
-        self.init(provider: provider, count: count, expanded: expanded, enabled: enabled, queue: directory.queue(provider),
-                  locked: locked, toggle: { present($0 ? .strategyStart(provider) : .strategyStop(provider)) },
-                  history: { present(.history(nil)) })
-    }
-}
-
 // MARK: 排序
 
 enum RelayOrderCopy {
@@ -468,9 +390,6 @@ enum RelayOrderCopy {
     static let early = "当前账号未见底也可能提前切换。"
 
     static func priority(_ provider: String) -> String {
-        if provider == "grokbuild" {
-            return "见底时优先排入富余时间更少的独立额度池。消耗样本不足时按手动顺序。换号前需确认同组任务已结束。"
-        }
         if provider == "antigravity" {
             return "根据 Gemini 额度的消耗速度和重置时间，优先使用富余时间更少的账号。见底时才按队列换号。"
         }
@@ -526,12 +445,11 @@ struct RelayOrderPanel: View {
     let on: Bool
 
     var body: some View {
-        let title = provider == "grokbuild" ? "按额度富余时间自动排序" : RelayOrderCopy.title
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
+                Text(RelayOrderCopy.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink)
                 Spacer(minLength: 0)
-                Toggle(title, isOn: Binding(get: { on }, set: { value in
+                Toggle(RelayOrderCopy.title, isOn: Binding(get: { on }, set: { value in
                     Task { await RelayRules.order(value ? "on" : "off", provider, service) }
                 }))
                 .labelsHidden().toggleStyle(.switch).controlSize(.mini)
@@ -556,10 +474,7 @@ struct RelayOrderNotes: View {
     var body: some View {
         if directory.relayOn(provider), let queue = directory.queue(provider), queue.on {
             if provider == "claude", queue.notice == true { notice }
-            if let until = queue.holdUntil {
-                RelayOrderHold(provider: provider, until: until, queue: queue,
-                               urgent: (queue.urgent ?? []).compactMap { id in directory.accounts.first { $0.id == id } })
-            }
+            if let until = queue.holdUntil { hold(until, urgent: (queue.urgent ?? []).compactMap { id in directory.accounts.first { $0.id == id } }, queue: queue) }
         }
     }
 
@@ -578,16 +493,8 @@ struct RelayOrderNotes: View {
         .background(Palette.wash.opacity(0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.brand.opacity(0.3), lineWidth: 1))
     }
-}
 
-struct RelayOrderHold: View {
-    @EnvironmentObject private var service: ServiceController
-    let provider: String
-    let until: Double
-    let queue: QueueStatus
-    var urgent: [ManagedAccount] = []
-
-    var body: some View {
+    private func hold(_ until: Double, urgent: [ManagedAccount], queue: QueueStatus) -> some View {
         let left = When.span(to: Date(timeIntervalSince1970: until))
         let resume = "已保留你的顺序，\(left)后恢复自动排序"
         let text: String
@@ -611,7 +518,7 @@ struct RelayOrderHold: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("现在恢复") { Task { await RelayRules.order("resume", provider, service) } }
                 .buttonStyle(.pill(amber ? .onAttention : .soft)).disabled(service.accountBusy)
-                .help(provider == "grokbuild" ? "立即恢复按额度富余时间排序" : "立即恢复按周额度富余时间排序")
+                .help("立即恢复按周额度富余时间排序")
         }
         .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 7)
         .background(amber ? Palette.attentionWash : Palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -624,27 +531,15 @@ struct RelayOrderHold: View {
 
 // ≤3% · 先换号 on a row; open, the row grows a line to change it.
 struct RelayRuleChip: View {
-    let rule: CodexStrategyConfig.Rule
-    @Binding var open: Bool
-    var muted = false
-
-    var body: some View {
-        RelayThresholdChip(title: "≤\(rule.below)% · \(rule.order.label)", open: $open, muted: muted)
-        .help(rule.explanation)
-        .accessibilityLabel("见底规则：剩余 \(rule.below)% 时\(rule.order.label)" + (rule.prioritizesCredits ? "，积分优先" : ""))
-    }
-}
-
-struct RelayThresholdChip: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let title: String
+    let rule: CodexStrategyConfig.Rule
     @Binding var open: Bool
     var muted = false
 
     var body: some View {
         Button { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { open.toggle() } } label: {
             HStack(spacing: 4) {
-                Text(title).monospacedDigit()
+                Text("≤\(rule.below)% · \(rule.order.label)").monospacedDigit()
                 Icon(.chevronDown, size: 8, color: open ? Palette.deep : Palette.ink3, weight: 2.4).rotationEffect(.degrees(open ? 180 : 0))
             }
             .font(.system(size: 11, weight: .semibold)).foregroundStyle(open ? Palette.deep : muted ? Palette.Low.text : Palette.ink2)
@@ -655,6 +550,8 @@ struct RelayThresholdChip: View {
             .fixedSize()
         }
         .buttonStyle(.plain)
+        .help(rule.explanation)
+        .accessibilityLabel("见底规则：剩余 \(rule.below)% 时\(rule.order.label)" + (rule.prioritizesCredits ? "，积分优先" : ""))
     }
 }
 
@@ -948,10 +845,8 @@ struct RelayStrip: View {
         Group {
             switch directory.relayPreview(for: current) {
             case .next(let account, let rank, let rule, let back):
-                RelayNextStrip(current: current, account: account, rank: rank, rule: rule, back: back,
-                               notch: directory.notch(for: account), cards: directory.ag(account)?.cardCount ?? account.creditCount ?? 0,
-                               available: directory.primaryAction(for: account) == .switchTo && !directory.switchDisabled(for: account),
-                               switchNow: { advance(account) })
+                RelayNextStrip(current: current, account: account, rank: rank, rule: rule, directory: directory,
+                               back: back, switchNow: { advance(account) })
             case .empty:
                 RelayEmptyStrip(directory: directory, provider: current.provider, spare: directory.relaySpare(among: candidates),
                                 switchTo: useSpare)
@@ -1005,7 +900,7 @@ private struct StripFace: ViewModifier, Animatable {
     }
 }
 
-struct RelayNextStrip: View {
+private struct RelayNextStrip: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var service: ServiceController
     @ObservedObject private var highlight = RelayHighlight.shared
@@ -1013,11 +908,8 @@ struct RelayNextStrip: View {
     let account: ManagedAccount
     let rank: Int
     let rule: CodexStrategyConfig.Rule?
+    let directory: AccountDirectory
     let back: QueueStatus.SwitchBack?
-    let notch: Int?
-    let cards: Int?
-    let available: Bool
-    var queueBelow: Int? = nil
     let switchNow: () -> Void
 
     @State private var hovering = RelayHighlight.shared.previewOpen
@@ -1027,7 +919,7 @@ struct RelayNextStrip: View {
 
     private var open: Bool { hovering || focus != nil }
     private var canAdvance: Bool {
-        !service.accountBusy && available
+        !service.accountBusy && directory.primaryAction(for: account) == .switchTo && !directory.switchDisabled(for: account)
     }
 
     var body: some View {
@@ -1114,7 +1006,6 @@ struct RelayNextStrip: View {
 
     private var position: some View {
         let help = if back != nil { "自动排序正在等待换回这个账号" }
-                   else if queueBelow != nil { "到见底线后排队，确认空闲后换号" }
                    else if rule == nil { "额度用完后换回队列" }
                    else { "当前账号见底时按规则接力" }
         return PointerRank(text: "第 \(rank) 位", small: false, help: help)
@@ -1132,8 +1023,6 @@ struct RelayNextStrip: View {
             Rectangle().fill(Palette.brandLine).frame(width: 1, height: 24)
             if let back {
                 Text(Self.waiting(back).short).fontWeight(.semibold).monospacedDigit().foregroundStyle(Palette.deep)
-            } else if let queueBelow {
-                Text("额度降至 \(queueBelow)% 时排队，确认空闲后换号").fontWeight(.medium).foregroundStyle(Palette.ink2)
             } else if let rule {
                 HStack(spacing: 4) {
                     AccountText(name: current.displayName).lineLimit(1).truncationMode(.middle)
@@ -1175,7 +1064,8 @@ struct RelayNextStrip: View {
                     quotas
                 }
                 .frame(maxWidth: .infinity)
-                if let cards { Pill(cards > 0 ? "\(cards) 张重置卡" : "没有重置卡").fixedSize() }
+                let cards = directory.ag(account)?.cardCount ?? account.creditCount ?? 0
+                Pill(cards > 0 ? "\(cards) 张重置卡" : "没有重置卡").fixedSize()
                 Button(action: switchNow) {
                     HStack(spacing: 5) {
                         SkipAheadMark()
@@ -1240,13 +1130,14 @@ struct RelayNextStrip: View {
                 .help(week.refillHelp())
         } else {
             let windows = Array(account.primaryWindows.prefix(2))
+            let notch = directory.notch(for: account)
             ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 4) {
                         Text("\(window.remaining)%").font(.system(size: 14, weight: .semibold, design: .rounded))
                             .monospacedDigit().foregroundStyle(QuotaTint(window.remaining, below: notch).number)
                         Spacer(minLength: 2)
-                        Text(queueBelow == nil ? window.shortLabel : window.title).font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                        Text(window.shortLabel).font(.system(size: 11)).foregroundStyle(Palette.ink3)
                     }
                     MiniBar(remaining: window.remaining, below: notch)
                     Text(window.remaining == 100 && window.resetDate == nil ? "未使用" : window.refill())

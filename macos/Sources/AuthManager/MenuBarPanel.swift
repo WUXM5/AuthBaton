@@ -149,18 +149,8 @@ struct MenuBarPanel: View {
                              shown: count > 1 && shown.contains("antigravity"), size: count > 2 ? 50 : 65)
                 }
                 if let grok {
-                    AccountButton {
-                        AppNavigation.shared.show(.grok)
-                        openWindow()
-                    } label: {
-                        VStack(spacing: 5) {
-                            HStack(spacing: 5) { Icon(.grok, size: 12); Text("Grok").fontWeight(.semibold); Spacer() }
-                            Ring(values: grok.current?.usable.map { [$0.percent] } ?? [], size: count > 2 ? 50 : 65)
-                            Text(grok.current?.label ?? "没有在用的账号").lineLimit(1).fontWeight(.medium)
-                            Text(grok.current?.usable?.clock ?? grok.groupName).font(.system(size: 10)).foregroundStyle(Palette.ink3)
-                        }.font(.system(size: 11)).padding(9).frame(maxWidth: .infinity).loopCard(radius: 14)
-                            .overlay { if shown.contains("grokbuild") { RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.brand.opacity(0.55)) } }
-                    }.help(grok.groupName + " · " + grok.connection)
+                    ringCard("grokbuild", current: grok.current.map { grok.managed($0) },
+                             shown: count > 1 && shown.contains("grokbuild"), size: count > 2 ? 50 : 65)
                 }
             }
             // The tallest compact card sets the row height. Width still comes from the panel.
@@ -175,7 +165,7 @@ struct MenuBarPanel: View {
         let compact = size < 60
         let antigravity = provider == "antigravity" ? directory?.antigravity : nil
         return AccountButton {
-            AppNavigation.shared.show(provider == "codex" ? .codex : antigravity != nil ? .antigravity : .claude)
+            AppNavigation.shared.show(provider == "codex" ? .codex : provider == "grokbuild" ? .grok : antigravity != nil ? .antigravity : .claude)
             openWindow()
         } label: {
             VStack(spacing: 0) {

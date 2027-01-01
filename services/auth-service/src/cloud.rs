@@ -510,6 +510,16 @@ impl Runtime {
         self.config = cfg;
         Ok(())
     }
+    /// The devices that took an account's access lately, as its card lists them.
+    pub fn used_by(&self, account: &Value) -> Vec<Value> {
+        let this = self.config.device_id.as_deref();
+        account["used_by"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|d| json!({"label":d["label"],"at":d["at"],"this":this.is_some_and(|t| d["device_id"] == t)}))
+            .collect()
+    }
     /// The directory's row for a cloud account.
     pub fn account(&self, id: &str) -> Option<&Value> {
         self.config.accounts.iter().find(|a| a["id"] == id)
@@ -577,12 +587,6 @@ fn safe_error(code: &str) -> &'static str {
         }
         "issuer_rate_limited" | "retry_later" => "官方接口限流，稍后重试",
         "maintenance_disabled" => "此云端账号已关闭自动维护",
-        "grok_forbidden" => "此设备或登录未获授权，请核对 Grok 账号权限",
-        "grok_reauthorize" | "grok_expired" => "Grok 需要重新登录，请从原设备重新授权",
-        "grok_identity" | "grok_invalid_expiry" => "无法核对 Grok 登录身份、权限或到期时间",
-        "grok_renewal_paused" => "Grok 自动续期已暂停，请先在原设备开启",
-        "grok_retry_later" | "grok_upstream_unavailable" => "Grok 正在核对登录，请稍后重试",
-        "grok_directory_only" => "当前个人云端仅支持 Grok 目录，请先升级 Worker",
         "identity_mismatch" => "账号身份不一致，已停止操作",
         "account_missing" => ACCOUNT_MISSING,
         "account_not_ready" => "云端账号还没就绪，暂不能转回本机",
@@ -796,6 +800,8 @@ fn read_directory(cfg: &Config, platform: &Platform) -> Result<Directory> {
         "last_refresh",
         "error",
         "retry_at",
+        "last_failure",
+        "owner",
     ];
     let accounts = rows
         .iter()
@@ -1032,6 +1038,16 @@ pub fn fetch_lease(
     let v = api(platform, cfg, "lease", body)?;
     if v["id"] != id || v["expires_at"].as_u64().is_none_or(|t| t <= now() + 60) {
         return Err("云端凭据标识或有效期无效");
+    }
+    if v["provider"] == "xai" {
+        // Grok's access is used as it is: no client's login file is written from it.
+        let owner = v["owner"].as_str().ok_or("云端凭据身份无效")?;
+        let known = cfg.accounts.iter().find(|a| a["id"] == id);
+        if known.is_none_or(|a| a["owner"] != owner) || v["access_token"].as_str().is_none() {
+            return Err("云端账号身份已变化，已停止领取");
+        }
+        cfg.owners.insert(id.into(), owner.into());
+        return Ok(v);
     }
     let (b, metadata) = checked_projection(&v)?;
     let owner = metadata.owner;

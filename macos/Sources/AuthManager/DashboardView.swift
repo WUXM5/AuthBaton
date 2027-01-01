@@ -220,10 +220,13 @@ private struct Sidebar: View {
                 }
                 item(.grok, "Grok", glyph: .grok) {
                     if let grok = directory?.grok {
-                        if let q = grok.current?.usable { trailingText("\(q.percent)%") }
-                        else if !grok.accounts.isEmpty { trailingText("—") }
+                        HStack(spacing: 6) {
+                            if !grok.troubled.isEmpty { Circle().fill(Palette.attentionDot).frame(width: 6, height: 6) }
+                            if let quota = grok.current?.quota { trailingText("\(quota.percent)%") }
+                        }
                     }
                 }
+                .accessibilityLabel(directory?.grok?.troubled.isEmpty == false ? "Grok，有账号要处理" : "Grok")
                 Color.clear.frame(height: 12)
                 // What this Mac's sessions used today, priced at API rates (v0.45).
                 item(.usage, "用量", glyph: .usage) {

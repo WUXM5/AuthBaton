@@ -11,6 +11,10 @@ use toml_edit::DocumentMut;
 pub const ISSUER: &str = "https://auth.x.ai";
 const CHANGED: &str = "Grok 文件已更改，请重新检查";
 const UNSUPPORTED: &str = "此登录由其他提供方或自定义配置管理，已保留原设置";
+pub const REFUSED: &str = "登录需要更新，请重新登录";
+pub const LIMITED: &str = "查询过于频繁，请稍后再试";
+/// A native login's access lasts hours, and only the CLI renews it.
+pub const EXPIRED: &str = "登录已过期，下次用它打开 grok 时由官方 CLI 续期，之后再查额度";
 pub fn file(path: &Path) -> Result<Option<Vec<u8>>> {
     let f = match OpenOptions::new()
         .read(true)
@@ -288,6 +292,9 @@ fn get(login: &Login, billing: bool) -> Result<Value> {
         if billing {
             assert!(login.identity().is_ok());
         }
+        if response == "refused" {
+            return Err(REFUSED);
+        }
         return Ok(response);
     }
     if billing {
@@ -342,9 +349,10 @@ fn get(login: &Login, billing: bool) -> Result<Value> {
         .ok_or("Grok 响应不完整")?;
     match &bytes[i + 1..] {
         b"200" => serde_json::from_slice(&bytes[..i]).map_err(|_| "Grok 响应格式不匹配"),
-        b"401" => Err("登录需要更新，请在原账号重新登录"),
-        b"403" => Err("账号无权访问，请检查团队和订阅"),
-        b"429" => Err("查询过于频繁，请稍后再试"),
+        b"401" => Err(REFUSED),
+        // Mostly the proxy's exit: another may be in use seconds later.
+        b"403" => Err("查询被拒（网络出口受限，或账号没有订阅），稍后自动重试"),
+        b"429" => Err(LIMITED),
         _ => Err("Grok 服务暂不可用"),
     }
 }
@@ -353,7 +361,7 @@ fn get(login: &Login, billing: bool) -> Result<Value> {
 pub(super) fn leased_quota(
     access: &str,
     expected: &str,
-) -> Result<(Identity, Option<String>, Option<String>, Quota)> {
+) -> Result<(Option<String>, Option<String>, Quota)> {
     let mut login = Login {
         scope: String::new(),
         entry: json!({"key":access}),
@@ -365,12 +373,7 @@ pub(super) fn leased_quota(
     }
     login.entry["user_id"] = json!(identity.user);
     let quota = Quota::from(&get(&login, true)?, now())?;
-    Ok((
-        identity,
-        clean(&user["email"]),
-        clean(&user["teamName"]),
-        quota,
-    ))
+    Ok((clean(&user["email"]), clean(&user["teamName"]), quota))
 }
 
 pub fn leased_identity(access: &str) -> Result<Identity> {
@@ -529,6 +532,14 @@ pub fn run_login(
     };
     *progress.lock().unwrap() = None;
     result
+}
+pub fn version(bin: &Path, dir: &Path) -> Option<String> {
+    let out = command(bin, dir).ok()?.arg("--version").output().ok()?;
+    String::from_utf8(out.stdout)
+        .ok()?
+        .split_whitespace()
+        .find(|x| x.as_bytes().first().is_some_and(u8::is_ascii_digit) && x.len() < 32)
+        .map(str::to_string)
 }
 pub fn observe(bin: &Path, dir: &Path) -> Option<(u64, u64)> {
     if !dir.join("leader.sock").exists() {

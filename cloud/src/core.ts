@@ -1,11 +1,10 @@
 // Personal credential authority. No model traffic, request bodies or tokens are logged.
 // Antigravity accounts are only kept here: each Mac's Antigravity renews its own copy (Google does not rotate the refresh
 // token, so copies do not displace each other), and nothing here ever sends an Antigravity credential anywhere.
-import {grok,maintainGrok,type GrokRecord,type GrokIssuer} from './grok.ts';
-export type Provider = 'codex' | 'claude' | 'antigravity';
+export type Provider = 'codex' | 'claude' | 'antigravity' | 'xai';
 export type Bundle = { provider: Provider; credential: any; identity: any };
 export type Identity = { owner: string; display: string; plan: string; expires_at: number; refresh_expires_at: number | null };
-type Entry = { id: string; label: string; bundle: Bundle; identity: Identity; version: number; state: string; source: string; operation: string; digest: string; last_refresh: number | null; error: string | null; retry_at: number; automatic: boolean; replacement?: Entry; export?: Export; exported_by?: Exported; used?: Record<string, number> };
+type Entry = { id: string; label: string; bundle: Bundle; identity: Identity; version: number; state: string; source: string; operation: string; digest: string; last_refresh: number | null; error: string | null; retry_at: number; automatic: boolean; last_failure?: { code: string; at: number }; replacement?: Entry; export?: Export; exported_by?: Exported; used?: Record<string, number> };
 // A device taking an account back to renew it itself.
 type Export = { device: string; operation: string; at: number };
 // An export abandoned after an hour, at the version the device was given.
@@ -14,7 +13,9 @@ type Exported = { device: string; operation: string; version: number };
 type Role = 'lease';
 type Device = { id: string; label: string; secret_hash: string; revoked: boolean; last_seen: number; role?: Role };
 type Pair = { id: string; code: string; label: string; proof: string; expires: number; approved: boolean; source: string; role?: Role; device?: Device; token?: string };
-export type State = { schema: 1; accounts: Entry[]; devices: Device[]; pairs: Pair[]; grok?: GrokRecord[] };
+export type State = { schema: 1; accounts: Entry[]; devices: Device[]; pairs: Pair[]; grok?: FormerGrok[] };
+// Grok accounts had a list and a renewal of their own until 2027-01; adoptGrok moves what was left there.
+type FormerGrok = { id: string; owner: string; label: string; creator: string; used: Record<string, number>; version: number; automatic: boolean; status: string; grant?: { access: string; renewal: string }; operation?: string; renewed?: number };
 export interface Store { load(): Promise<State | null>; save(state: State): Promise<void>; }
 export interface Issuer { verify(bundle: Bundle): Promise<void>; refresh(bundle: Bundle): Promise<Bundle>; }
 export class Fault extends Error { status: number; constructor(code: string, status = 409) { super(code); this.status = status; } }
@@ -30,6 +31,8 @@ function network(ip: string): string {
   const [head, tail = ''] = ip.split('::'); const left = head.split(':').filter(Boolean), right = tail.split(':').filter(Boolean);
   return [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right].slice(0, 3).join(':') + '::/48';
 }
+// The public OAuth client of Grok Build, which pi's xAI sign-in uses too.
+export const xai = { client: 'b1a00492-073a-47ea-816f-4c329264a828', issuer: 'https://auth.x.ai' };
 function mask(email: string): string { const [name, domain] = email.split('@'); return domain ? `${name.slice(0, 1)}***@${domain}` : '未提供邮箱'; }
 export function identity(bundle: Bundle): Identity {
   if (bundle.provider === 'codex') {
@@ -51,6 +54,13 @@ export function identity(bundle: Bundle): Identity {
     if (!email.includes('@') || /\s/.test(email)) throw new Fault('invalid_credential', 400);
     return { owner: `antigravity:${email}`, display: mask(email), plan: 'Antigravity', expires_at: 0, refresh_expires_at: null };
   }
+  if (bundle.provider === 'xai') {
+    // The owner is a hash of the profile xAI gives for this access; the issuer recomputes it on import and after each renewal.
+    const c = bundle.credential, i = bundle.identity; const a = claims(text(c?.access, 32768)); text(c.renewal, 32768);
+    if (a.iss !== xai.issuer || a.aud !== xai.client || a.client_id !== xai.client || typeof a.scope !== 'string' || !a.scope.split(' ').includes('grok-cli:access')) throw new Fault('subscription_required', 400);
+    if (typeof i?.owner !== 'string' || !/^[a-f0-9]{64}$/.test(i.owner)) throw new Fault('invalid_credential', 400);
+    return { owner: i.owner, display: mask(i.email || ''), plan: i.team ? text(i.team, 160) : 'Grok', expires_at: finite(a.exp), refresh_expires_at: null };
+  }
   if (bundle.provider !== 'claude') throw new Fault('invalid_provider', 400);
   const c = bundle.credential; text(c.accessToken, 32768); text(c.refreshToken, 32768);
   if (!Array.isArray(c.scopes) || !c.scopes.includes('user:inference')) throw new Fault('inference_scope_required', 400);
@@ -61,9 +71,21 @@ export function identity(bundle: Bundle): Identity {
 function usedBy(s: State, a: Entry, now: number): any[] {
   return Object.entries(a.used ?? {}).flatMap(([id, at]) => { const d = s.devices.find(d => d.id === id && !d.revoked); return d && at > now - 2592000 ? [{ device_id: id, label: d.label, at }] : []; }).sort((x, y) => y.at - x.at);
 }
-function safe(a: Entry): any { return { id: a.id, provider: a.bundle.provider, label: a.label, identity: a.identity.display, plan: a.identity.plan, expires_at: a.identity.expires_at, refresh_expires_at: a.identity.refresh_expires_at, version: a.version, state: a.state, automatic: a.automatic, last_refresh: a.last_refresh, error: a.error, retry_at: a.retry_at }; }
+// What a device that only borrows is shown and lent: never Antigravity's full sign-in, nor Grok, which its owner keeps for these Macs.
+const lent = (a: Entry) => a.bundle.provider === 'codex' || a.bundle.provider === 'claude';
+function safe(a: Entry): any { return { id: a.id, provider: a.bundle.provider, label: a.label, identity: a.identity.display, plan: a.identity.plan, expires_at: a.identity.expires_at, refresh_expires_at: a.identity.refresh_expires_at, version: a.version, state: a.state, automatic: a.automatic, last_refresh: a.last_refresh, error: a.error, retry_at: a.retry_at, last_failure: a.last_failure ?? null, ...(a.bundle.provider === 'xai' ? { owner: a.identity.owner } : {}) }; }
+function adoptGrok(s: State): void {
+  const states: Record<string, string> = { ready: 'ready', verifying: 'verification_pending', importing: 'awaiting_handoff', exporting: 'exporting' };
+  for (const g of s.grok!) {
+    if (!g.grant) continue; // Only a name was listed: nothing to renew or lease.
+    const bundle: Bundle = { provider: 'xai', credential: { access: g.grant.access, renewal: g.grant.renewal }, identity: { owner: g.owner } };
+    // Rotating or uncertain: what was lost and what was refused were not told apart, so the grant is tried once more.
+    const state = states[g.status] ?? 'uncertain'; const operation = g.operation ?? '';
+    s.accounts.push({ id: g.id, label: g.label, bundle, identity: identity(bundle), version: g.version, state, source: g.creator, operation, digest: '', last_refresh: g.renewed ?? null, error: state === 'uncertain' ? 'refresh_outcome_unknown' : null, retry_at: 0, automatic: g.automatic, used: g.used, ...(state === 'exporting' ? { export: { device: g.creator, operation, at: epoch() } } : {}) });
+  }
+  delete s.grok;
+}
 export class Authority {
-  grokIssuer?: GrokIssuer;
   store: Store; issuer: Issuer; clock: () => number; tail: Promise<unknown> = Promise.resolve();
   constructor(store: Store, issuer: Issuer, clock = epoch) { this.store = store; this.issuer = issuer; this.clock = clock; }
   async run(action: string, body: any, bearer: string | null, admin = false, source = ''): Promise<any> {
@@ -73,6 +95,7 @@ export class Authority {
   private async operation(action: string, body: any, bearer: string | null, admin: boolean, source: string): Promise<any> {
     const s = await this.store.load() || { schema: 1, accounts: [], devices: [], pairs: [] } as State;
     if (s.schema !== 1) throw new Fault('schema_unavailable', 503);
+    if (s.grok) { adoptGrok(s); await this.store.save(s); }
     const now = this.clock();
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Fault('invalid_input', 400);
     s.pairs = s.pairs.filter(p => p.expires > now);
@@ -102,7 +125,6 @@ export class Authority {
     if (action === 'admin.devices' && admin) return { devices: s.devices.map(d => ({ id: d.id, label: d.label, role: d.role ?? 'full', revoked: d.revoked, last_seen: d.last_seen })) };
     if (action === 'admin.revoke' && admin) { const d = s.devices.find(d => d.id === body.id); if (!d) throw new Fault('device_missing'); d.revoked = true; s.pairs = s.pairs.filter(p => p.device?.id !== d.id); await this.store.save(s); return { revoked: true }; }
     if (action === 'maintenance' && admin) {
-      await maintainGrok(s,this.store,this.grokIssuer,now);
       for (const a of s.accounts) {
         // An export not committed within an hour is abandoned, and the Worker renews the account again. The device may
         // already renew it itself, so its commit still deletes the account while the version it was given is current.
@@ -125,11 +147,10 @@ export class Authority {
     }
     const device = s.devices.find(d => !d.revoked && d.secret_hash === bearer);
     if (!device) throw new Fault('device_unauthorized', 401);
-    if (action.startsWith('grok.')) return grok(action,body,s,this.store,device,this.grokIssuer,now);
     if (device.role === 'lease') {
       // Importing, taking back, removing and changing accounts stay with the owner's own devices.
       if (action !== 'accounts' && action !== 'lease') throw new Fault('role_forbidden', 403);
-      if (action === 'accounts') return { accounts: s.accounts.filter(a => a.bundle.provider !== 'antigravity').map(safe) };
+      if (action === 'accounts') return { accounts: s.accounts.filter(a => lent(a)).map(safe) };
     }
     if (action === 'accounts') return { accounts: s.accounts.map(a => ({ ...safe(a), used_by: usedBy(s, a, now) })), devices: s.devices.filter(d => !d.revoked).map(d => ({ id: d.id, label: d.label, last_seen: d.last_seen })) };
     if (action === 'sync.put') {
@@ -176,6 +197,7 @@ export class Authority {
       s.accounts = s.accounts.filter(x => x !== a); await this.store.save(s); return { removed: true };
     }
     const a = s.accounts.find(a => a.id === body.id); if (!a) throw new Fault('account_missing', 404);
+    if (device.role === 'lease' && a.bundle.provider === 'xai') throw new Fault('role_forbidden', 403);
     if (a.bundle.provider === 'antigravity') {
       // Kept, given to the owner's devices, renamed or removed; never renewed, leased, checked or taken back.
       if (action === 'sync.get') {
@@ -233,6 +255,7 @@ export class Authority {
     if (now - (used[device.id] ?? 0) >= 300) { used[device.id] = device.last_seen = now; await this.store.save(s); }
     if (action === 'check') { await this.issuer.verify(a.bundle); return safe(a); }
     const c = a.bundle.credential;
+    if (a.bundle.provider === 'xai') return { id: a.id, provider: 'xai', label: a.label, owner: a.identity.owner, version: a.version, expires_at: a.identity.expires_at, access_token: c.access };
     // Native projection never includes refresh. ID token is only for the Codex native format.
     const projection = a.bundle.provider === 'codex' ? { provider: 'codex', credential: { auth_mode: 'chatgptAuthTokens', tokens: { access_token: c.tokens.access_token, id_token: c.tokens.id_token, account_id: c.tokens.account_id }, last_refresh: c.last_refresh || null }, identity: null } : { provider: 'claude', credential: Object.fromEntries(['accessToken', 'scopes', 'expiresAt', 'subscriptionType', 'rateLimitTier'].filter(k => c[k] !== undefined).map(k => [k,c[k]])), identity: a.bundle.identity };
     return { id: a.id, provider: a.bundle.provider, label: a.label, owner: a.identity.owner, version: a.version, expires_at: a.identity.expires_at, access_token: a.bundle.provider === 'codex' ? c.tokens.access_token : c.accessToken, projection };
@@ -250,6 +273,7 @@ export class Authority {
       const terminal = code === 'refresh_rejected' || code === 'identity_mismatch';
       a.state = code === 'issuer_rate_limited' ? 'ready' : terminal ? 'reauthorization_required' : 'uncertain';
       a.error = code === 'issuer_rate_limited' || terminal ? code : 'refresh_outcome_unknown';
+      a.last_failure = { code: code || 'unexpected', at: this.clock() };
       a.retry_at = this.clock() + 60; await this.store.save(s); throw new Fault(a.error, terminal ? 409 : 503);
     }
     a.version++; a.state = 'verification_pending'; a.error = null; a.last_refresh = this.clock(); a.retry_at = 0;

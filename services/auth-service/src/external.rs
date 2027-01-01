@@ -119,7 +119,6 @@ pub fn provider(entry: &Value) -> &'static str {
     match entry["provider"].as_str() {
         Some("openai") => "codex",
         Some("antigravity") => "antigravity",
-        Some("xai") => "xai",
         _ => "claude",
     }
 }
@@ -381,7 +380,7 @@ fn directory_entry(a: &Value) -> Option<Value> {
     let account_ref = ident(&a["account_ref"])?;
     let provider = a["provider"]
         .as_str()
-        .filter(|p| matches!(*p, "openai" | "claude" | "antigravity" | "xai"))?;
+        .filter(|p| matches!(*p, "openai" | "claude" | "antigravity"))?;
     let identity = &a["identity"];
     // A state this build does not know is not one it can use.
     let status = a["status"]
@@ -396,7 +395,6 @@ fn directory_entry(a: &Value) -> Option<Value> {
             "email": text(&identity["email"], 160),
             "user_id": ident(&identity["user_id"]),
             "workspace_id": ident(&identity["workspace_id"]),
-            "team_id": ident(&identity["team_id"]),
             "account_uuid": ident(&identity["account_uuid"]),
             "organization_uuid": ident(&identity["organization_uuid"]),
         },
@@ -410,8 +408,7 @@ fn directory_entry(a: &Value) -> Option<Value> {
         "quota_readable": a["quota_readable"] == true,
         "credential_version": a["credential_version"].as_u64(),
         // Antigravity: the center's own latest reading, shown for an account this Mac takes no login of.
-        "grok_use": provider=="xai" && a["consumers"]["grokbuild"]==true,
-        "quota": if matches!(provider,"antigravity"|"xai") { reading(&a["quota"]) } else { Value::Null },
+        "quota": if provider == "antigravity" { reading(&a["quota"]) } else { Value::Null },
     }))
 }
 /// A center's quota reading as it keeps one: when, and each window's name, what is left, when it
@@ -1120,43 +1117,6 @@ impl Runtime {
     pub fn forget_pairing(&self, platform: &Platform, source: &str) -> Result<()> {
         platform.vault_delete(&vault_key(source))
     }
-}
-
-/// Grok Build has no relationship to the existing pi consumer. Never accept a
-/// general-purpose lease, a mismatched directory entry, or a renewable grant.
-pub(crate) fn grok_access(
-    platform: &Platform,
-    source: &Source,
-    entry: &Value,
-    rejected: Option<u64>,
-) -> Result<Value> {
-    if entry["provider"] != "xai"
-        || entry["grok_use"] != true
-        || entry["status"] != "ready"
-        || source.unpaired
-        || source.state != "connected"
-    {
-        return Err("外部来源未授予 Grok 使用权限");
-    }
-    let body = json!({"account_ref":entry["account_ref"],"purpose":"use","consumer":"grokbuild","min_validity_s":300,"rejected_version":rejected});
-    let v = call(platform, source, "lease", body).map_err(|_| "外部来源拒绝领取")?;
-    if v["consumer"] != "grokbuild"
-        || v["provider"] != "xai"
-        || v["account_ref"] != entry["account_ref"]
-        || v["credential_version"]
-            .as_u64()
-            .is_none_or(|n| n < entry["credential_version"].as_u64().unwrap_or(u64::MAX))
-        || v["user_id"] != entry["identity"]["user_id"]
-        || v["team_id"] != entry["identity"]["team_id"]
-        || !v["user_id"].is_string()
-        || v.get("refresh_token").is_some()
-        || v.get("renewal").is_some()
-    {
-        return Err(IDENTITY_CHANGED);
-    }
-    Ok(
-        json!({"access":v["access_token"],"expires":v["expires_at"],"version":v["credential_version"]}),
-    )
 }
 
 #[cfg(test)]

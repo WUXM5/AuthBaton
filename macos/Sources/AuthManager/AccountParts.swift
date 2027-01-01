@@ -138,7 +138,6 @@ struct QuotaFigures<Trailing: View>: View {
     var extras: [AccountQuota] = []
     // In the full-width Code card, use the space opposite Fable for the ticket and warmup.
     var packExtras = false
-    var remainingAmount: String? = nil
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
@@ -235,10 +234,8 @@ struct QuotaFigures<Trailing: View>: View {
     private func column(_ window: AccountQuota, due: RefillDue? = nil) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let due {
-                HStack(alignment: .firstTextBaseline) {
-                    DueFigure(due: due, size: size).help(window.refillHelp())
-                    balance
-                }
+                DueFigure(due: due, size: size)
+                    .help(window.refillHelp())
             } else if providerCard {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Figure(value: window.remaining, size: size, below: notch)
@@ -248,22 +245,12 @@ struct QuotaFigures<Trailing: View>: View {
                         Text(window.shortLabel.trimmingCharacters(in: .whitespaces))
                     }
                     .font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
-                    balance
                 }
             } else {
                 Figure(value: window.remaining, size: size, below: notch)
                 Text(window.remainingCaption).font(.system(size: 11)).foregroundStyle(Palette.ink3).padding(.top, 2)
             }
             QuotaBar(remaining: window.remaining, below: notch).padding(.top, providerCard ? 10 : 14)
-        }
-    }
-
-    @ViewBuilder private var balance: some View {
-        if let remainingAmount {
-            Spacer(minLength: 4)
-            Text("剩余").font(.system(size: 12)).foregroundStyle(Palette.ink3)
-            Text(remainingAmount).font(.system(size: 19, weight: .semibold)).monospacedDigit()
-                .foregroundStyle(Palette.ink).lineLimit(1).minimumScaleFactor(0.7)
         }
     }
 
@@ -442,6 +429,8 @@ struct AccountMenuItems: View {
             ExternalMenuItems(service: service, account: account, directory: directory, open: open)
         } else if account.provider == "antigravity" {
             AgMenuItems(service: service, account: account, directory: directory, open: open)
+        } else if account.provider == "grokbuild" {
+            GrokMenuItems(service: service, account: account, directory: directory, open: open)
         } else {
             own
         }
@@ -508,13 +497,16 @@ struct AccountMenuItems: View {
     .disabled(directory.strategy == nil)
 }
 
-struct AccountActionsMenu<Items: View>: View {
+struct AccountMenu: View {
+    @EnvironmentObject private var service: ServiceController
+    let account: ManagedAccount
+    let directory: AccountDirectory
+    let open: (AccountSheet) -> Void
     var filled = false
-    @ViewBuilder let items: Items
 
     var body: some View {
         Menu {
-            items
+            AccountMenuItems(service: service, account: account, directory: directory, open: open)
         } label: {
             MoreDots(color: filled ? Palette.ink2 : Palette.ink3)
                 .frame(width: 26, height: 26)
@@ -525,20 +517,6 @@ struct AccountActionsMenu<Items: View>: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-    }
-}
-
-struct AccountMenu: View {
-    @EnvironmentObject private var service: ServiceController
-    let account: ManagedAccount
-    let directory: AccountDirectory
-    let open: (AccountSheet) -> Void
-    var filled = false
-
-    var body: some View {
-        AccountActionsMenu(filled: filled) {
-            AccountMenuItems(service: service, account: account, directory: directory, open: open)
-        }
         .disabled(AccountMenuItems.locked(service, account, directory))
         .help(help)
         .accessibilityLabel("\(account.displayName) 的更多操作")

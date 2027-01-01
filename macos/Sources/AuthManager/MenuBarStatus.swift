@@ -208,7 +208,7 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
         let lowest = directory.flatMap { directory in
             switch tool {
             case "claude": directory.claudeLowest(ClaudeUse.resolve(UserDefaults.standard.string(forKey: ClaudeUse.key) ?? "auto", directory))
-            case "grokbuild": directory.grok?.current?.usable?.percent
+            case "grokbuild": directory.grok?.current?.quota?.percent
             case "antigravity": directory.antigravity?.lowest
             default: directory.current("codex")?.lowestPrimary
             }

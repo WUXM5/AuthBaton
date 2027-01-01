@@ -1194,78 +1194,46 @@ enum Fixture {
         var data = directory(scenario.hasPrefix("grok") ? "antigravity" : scenario)
         if scenario.hasPrefix("grok") {
             let time = Int(Date().timeIntervalSince1970)
-            func row(_ id: String, _ percent: Int, _ hours: Int) -> [String: Any] {
-                ["id": id, "label": id, "team": "Studio", "eligible": true, "participate": true,
+            func row(_ name: String, _ percent: Int, _ hours: Int, active: Bool = false) -> [String: Any] {
+                ["id": name, "label": "\(name)@example.com", "team": "Studio", "expires": time + 7200, "reauth": false, "active": active, "bound": false,
                  "quota": ["remaining": percent, "checked": time - 120, "period": "周", "end": time + hours * 3600,
-                           "prepaid": 1250, "used": 800, "cap": 3000] as [String: Any]]
+                           "prepaid": 0, "used": 0, "cap": 0] as [String: Any]]
             }
-            let remote: [String: Any] = ["paired": true, "enabled": true, "custody": false, "transfer": false, "rows": [],
-                                        "sources": 1, "external": [["id": "sample", "source_id": "sample-source", "label": "Rowan", "source": "benchmark-harness",
-                                        "allowed": false, "granted": false, "joined": false, "remaining": 76, "checked": time - 150]]]
+            func hosted(_ name: String, _ percent: Int, _ hours: Int, state: String = "ready", error: String? = nil, bound: Bool = false) -> [String: Any] {
+                var account = row(name, percent, hours)
+                account["bound"] = bound
+                var cloud: [String: Any] = ["id": name, "here": true, "state": state, "used_by": [["label": "MacBook Pro", "at": time - 600, "this": true]],
+                                            "last_refresh": time - 3600, "expires_at": time + (state == "ready" ? 7200 : -600)]
+                cloud["error"] = error
+                account["cloud"] = cloud
+                return account
+            }
             var status: [String: Any] = [
-                "installed": true, "busy": false, "managed": false, "automatic": false, "smart": false, "edited": false,
-                "cli": "/usr/local/bin/grok", "dir": "~/.grok", "group": 0, "limit": 3, "leader": true, "windows": 2,
-                "checked": time - 120, "hold": 0, "version": "1.0.106", "active": "Atlas", "login": "atlas@example.com",
-                "team": "Studio", "records": [], "remote": remote, "accounts": [row("Atlas", 68, 80), row("Birch", 82, 104), row("Ceres", 37, 26)]
+                "installed": true, "busy": false, "managed": false, "edited": false, "paired": true,
+                "cli": "/usr/local/bin/grok", "version": "1.0.106", "dir": "~/.grok", "leader": true, "windows": 2,
+                "checked": time - 120, "login": "atlas@example.com", "team": "Studio",
+                "records": [["time": time - 900, "message": "登录已换好，下次打开 grok 时生效", "ok": true]],
+                "accounts": [row("atlas", 68, 80, active: true), row("birch", 82, 104), hosted("ceres", 37, 26)],
             ]
-            if scenario == "groksolo" {
-                var local = remote
-                local["external"] = []
-                status["remote"] = local
-                status["smart"] = true
-                var solo = row("atlas@example.com", 99, 88)
-                solo["quota"] = ["remaining": 99, "checked": time - 120, "period": "周", "end": time + 88 * 3600, "prepaid": 0] as [String: Any]
-                status["accounts"] = [solo]
-                status["active"] = "atlas@example.com"
-                status.removeValue(forKey: "windows")
-            }
-            if ["grokon", "grokopen", "grokheld", "grokwide"].contains(scenario) {
-                status["automatic"] = true
-                status["smart"] = true
-                status["next"] = "Ceres"
-                if scenario == "grokheld" { status["hold"] = time + 3600 }
-            }
-            if scenario.hasPrefix("grokcloud") {
+            switch scenario {
+            case "grokcloud", "grokstuck", "grokrefused":
                 pairCloud(&data)
-                let single = scenario != "grokcloudqueue"
-                let denied = scenario == "grokcloudrevoked"
-                var cloud = remote
-                cloud["binding"] = "Atlas"
-                cloud["custody"] = true
-                cloud["external"] = []
-                status["group"] = 1
-                status["managed"] = true
-                status["smart"] = true
-                status["automatic"] = !single
-                status.removeValue(forKey: "login")
-                status.removeValue(forKey: "windows")
-                status.removeValue(forKey: "leader")
-                var atlas = row("Atlas", 87, 84)
-                atlas["label"] = "atlas@example.com"
-                let amounts = ["grokcloudamount", "grokcloudcredit", "grokcloudpage"].contains(scenario)
-                atlas["dashboard"] = ["subject": GrokWeek.digest("atlas"), "owner": amounts ? "sample-week" : "sample-percent"]
-                atlas["quota"] = ["remaining": amounts ? 72 : 87, "checked": time - 120, "period": "周",
-                                  "end": time + 84 * 3600, "prepaid": scenario == "grokcloudcredit" ? 1250 : 0,
-                                  "used": scenario == "grokcloudover" ? 800 : 0] as [String: Any]
-                var rows = single ? [atlas] : [atlas,row("Birch", 75, 67),row("Ceres", 44, 26)]
-                for i in rows.indices { rows[i]["cloud_renewal"] = i != 2 }
-                if !single { status["next"] = "Birch" }
-                cloud["rows"] = rows.map { item -> [String: Any] in
-                    var data: [String: Any] = ["id": item["id"]!, "label": "a*** · Studio", "creator": true,
-                                              "granted": !denied, "requested": false, "state": "ready", "automatic": item["cloud_renewal"]!]
-                    if !denied { data["quota"] = item["quota"] }
-                    if single { data["devices"] = [["id": "mac", "label": "MacBook Pro", "pending": false, "permitted": true]] }
-                    return data
-                }
-                if denied {
-                    cloud["lease_status"] = "来源未授权或已断开，不能再领取登录。"
-                    status.removeValue(forKey: "active")
-                }
-                status["accounts"] = denied ? [] : rows
-                status["remote"] = cloud
+                let account = scenario == "grokcloud" ? hosted("atlas", 87, 84, bound: true)
+                    : scenario == "grokstuck" ? hosted("atlas", 87, 84, state: "uncertain", error: "云端续期没有收到回应，稍后自动用同一凭据重新确认。", bound: true)
+                    : hosted("atlas", 87, 84, state: "reauthorization_required", error: "续期被拒（刷新凭据已失效），需重新登录以恢复云端续期。", bound: true)
+                status["accounts"] = [account]
+                status["helper"] = "已登录，快到期时自动续领"
+                for key in ["login", "team", "windows", "leader"] { status.removeValue(forKey: key) }
+            case "grokspend":
+                var account = row("atlas", 12, 80, active: true)
+                account["quota"] = ["remaining": 12, "checked": time - 120, "period": "周", "end": time + 80 * 3600, "prepaid": 1250, "used": 800, "cap": 3000] as [String: Any]
+                status["accounts"] = [account]
+            case "grokmove":
+                status["transfer"] = ["account": "birch", "direction": "to_cloud", "running": false, "error": "网络连接失败"] as [String: Any]
+            case "grokfirst":
+                status["accounts"] = []
+            default: break
             }
-            if scenario == "grokfirst" { status.removeValue(forKey: "active"); status["accounts"] = [] }
-            if scenario == "grokwait" { status["pending"] = ["target": "Birch", "at": time, "auto": false] as [String: Any] }
             data["grok"] = status
         }
         if let action, var desktop = data["desktop"] as? [String: Any] {
@@ -1281,10 +1249,6 @@ enum Fixture {
 
 @MainActor func makeWindow<V: View>(_ view: V, size: NSSize, appearance: String = "light", chrome: Bool = true) -> (NSWindow, NSView) {
     let root = view.environmentObject(ServiceController.shared).tint(Palette.solid)
-        .environment(\.grokWeeklyRead, { request in
-            guard request.identity.owner == "sample-week" else { return nil }
-            return GrokWeek(used: 1292, budget: 4615)
-        })
         .preferredColorScheme(appearance == "dark" ? .dark : .light)
     let host = NSHostingView(rootView: root)
     // Bridge .toolbar/.navigationTitle into the window like the real Window scene does.
@@ -1842,7 +1806,7 @@ extension NSWindow {
         UserDefaults.standard.removeObject(forKey: "dismissedExpiryReminders")
         for key in [ClaudeUse.key, ClaudeUse.scopeKey, ClaudeUse.driftKey, CodexUse.key, CodexUse.hotKey, Onboarding.codexKey, Onboarding.claudeKey,
                     ClaudeRelayDeck.expandedKey, ClaudeDrawer.openKey, CodexRelayDeck.expandedKey, CodexDrawer.openKey, ExternalGroup.openKey,
-                    ChatOnlyPill.quietKey, "antigravity.deckExpanded", "antigravity.drawerOpen", "grokbuild.deckExpanded", AgOtherGroups.openKey,
+                    ChatOnlyPill.quietKey, "antigravity.deckExpanded", "antigravity.drawerOpen", AgOtherGroups.openKey,
                     MenuBarShows.key, MenuBarShows.pickedKey, MenuBarShows.percentKey, MenuBarShows.hoverKey, ExpiryReminder.daysKey] {
             UserDefaults.standard.removeObject(forKey: key)
         }
@@ -3933,103 +3897,55 @@ extension NSWindow {
             return anchors.contains { $0.window == view.window && abs(rect.midY - $0.rect.midY) < 14 && rect.minX > $0.rect.maxX - 2 && rect.minX - $0.rect.maxX < 40 }
         }
     }
-    section(89, "云端 Grok 未启动 CLI 时也能查额度、看余额并使用接力队列") {
+    section(94, "云端续期的 Grok 账号：续上时安静，出错时卡片、侧栏、菜单栏和账号页都说") {
         Fixture.load("grokcloud", into: state)
         select(.grok)
-        let status = state.directory!.grok!
-        check.expect(status.remote.renewingCount == 1, "个人云端统计已托管的 Grok 账号")
-        check.expect(status.bound && status.current?.usable?.percent == 87 && status.current?.cloud == true,
-                     "账号与侧栏可直接读取绑定账号的额度")
-        check.expect(!Driver.visible("预付余额", wait: 0.3) && !Driver.visible("同步目录", wait: 0.3)
-                     && Driver.visible("启动命令") && Driver.visible("自动接力队列"),
-                     "零余额隐藏附加栏，额度页不重复显示个人云端")
-        check.expect(!Driver.visible("官方CLI续期", wait: 0.3) && !Driver.visible("等待独立组领取", wait: 0.3),
-                     "云端账号不会标成本机续期，不被等待提示覆盖")
+        check.expect(Driver.visible("在用·独立目录") && Driver.visible("启动命令") && Driver.visible("87%"), "独立目录在用的账号有自己的一栏和读数")
+        let calm = state.directory!.attentionCount
+        check.expect(!state.directory!.issues(dismissed: []).contains { $0.page == .grok }, "续期正常时不算要处理的事")
+        Fixture.load("grokstuck", into: state)
+        Driver.settle()
+        check.expect(Driver.visible("登录已过期") && Driver.visible("重新登录"), "续不上又过了期：卡片写明原因，带上出路")
+        check.expect(state.directory!.attentionCount == calm + 1 && state.directory!.issues(dismissed: []).contains { $0.page == .grok }, "计入「N 件事要处理」")
+        Fixture.load("grokrefused", into: state)
+        Driver.settle()
         state.calls.removeAll()
-        Driver.press("查询额度")
+        Driver.press("重新登录", .exact)
+        check.expect(Driver.visible("新登录直接交给云端续期") && state.calls.isEmpty, "重新登录前先说明会更新云端")
+        Driver.press("在浏览器登录")
         let call = check.lastCall("accounts.grok") ?? ""
-        check.expect(call.contains("\"action\":\"check\"") && call.contains("\"account\":\"Atlas\"")
-                     && state.calls.count == 1, "主卡查询只发送当前账号，不切换或重新绑定")
-        Fixture.load("grokcloudamount", into: state)
-        Driver.settle()
-        check.expect(Driver.visible("$33.23") && Driver.visible("$12.92") && Driver.visible("$46.15"),
-                     "主卡一起显示本周剩余、已用和预算")
-        Fixture.load("grokcloudcredit", into: state)
-        Driver.settle()
-        check.expect(Driver.visible("预付余额") && Driver.visible("$12.50"), "非零预付余额与每周包含额度分开")
-        Fixture.load("grokcloudover", into: state)
-        Driver.settle()
-        check.expect(Driver.visible("按量消费") && !Driver.visible("预付余额", wait: 0.3)
-                     && !Driver.visible("$33.23", wait: 0.3), "无周金额时不复用旧金额，按量消费仍可查看")
-        Fixture.load("grokcloudqueue", into: state)
-        Driver.settle()
-        check.expect(Driver.visible("下一个接力账号") && state.directory?.grok?.target?.id == "Birch",
-                     "多账号时显示服务端指定的云端接力目标")
-        state.calls.removeAll()
-        check.expect(pressOrderChip("按富余"), "云端队列使用原排序控件")
-        if let toggle = popoverSwitch() { Driver.click(toggle) }
-        check.expect((check.lastCall("accounts.grok") ?? "").contains("\"action\":\"smart\""), "云端队列沿用 Grok 排序操作")
-        _ = pressOrderChip("按富余")
-        Fixture.load("grokcloudrevoked", into: state)
-        Driver.settle()
-        check.expect(Driver.visible("来源未授权") && !Driver.visible("预付余额", wait: 0.2)
-                     && !Driver.visible("下一个接力账号", wait: 0.2), "撤权后移除读数和接力提示")
+        check.expect(call.contains("\"action\":\"browser\"") && call.contains("\"account\":\"atlas\"") && call.contains("\"confirm\":true"), "只给这个账号重新登录")
+        select(.cloud)
+        check.expect(Driver.visible("1个异常") && Driver.visible("atlas@example.com"), "个人云端页和 Codex、Claude 的账号列在一起")
     }
-    section(88, "Grok 与其他工具共用接力控件，排队、排序和确认只发给 Grok") {
-        Fixture.load("groksolo", into: state)
+    section(93, "Grok 用 Codex 和 Antigravity 的卡片：手动换号先确认，没有自动接力") {
+        Fixture.load("grok", into: state)
         select(.grok)
-        check.expect(Driver.visible("1个参与") && Driver.views(NSSwitch.self).first?.state == .off,
-                     "关闭时与其他工具一样显示参与数量和关闭状态")
-        check.expect(!Driver.visible("样本不足", wait: 0.2) && !Driver.visible("按富余", wait: 0.2), "关闭时不重复显示排序和样本说明")
+        check.expect(Driver.visible("在用·直接运行grok") && Driver.visible("2个窗口开着") && Driver.visible("其他账号"), "在用的和其他账号分开")
+        check.expect(!Driver.visible("自动接力", wait: 0.3) && !Driver.visible("加入接力", wait: 0.2), "没有接力入口")
         state.calls.removeAll()
-        Driver.press("排队")
-        check.visible("共用见底线", "规则胶囊说明所有 Grok 账号共用见底线")
-        Driver.press("5%")
-        let limit = check.lastCall("accounts.grok") ?? ""
-        check.expect(limit.contains("\"action\":\"limit\"") && limit.contains("\"number\":5") && state.calls.count == 1,
-                     "修改见底线只发送 Grok 设置")
-        state.calls.removeAll()
-        if let master = Driver.views(NSSwitch.self).first {
-            Driver.click(master)
-            check.expect(Driver.visible("开启自动接力") && state.calls.isEmpty, "确认排队前不发请求")
-            Driver.press("开启", .exact)
-            let call = check.lastCall("accounts.grok") ?? ""
-            check.expect(call.contains("\"action\":\"automatic\"") && call.contains("\"enabled\":true") && call.contains("\"confirm\":true"), "只启用 Grok 的到线排队")
-        } else { check.expect(false, "找到 Grok 接力开关") }
-        Fixture.load("grokon", into: state)
-        Driver.settle(0.6)
-        check.expect(Driver.visible("下一个接力账号") && state.directory?.grok?.target?.id == "Ceres", "下一个账号使用服务提供的候选")
-        state.calls.removeAll()
-        check.expect(pressOrderChip("按富余"), "点开共用排序按钮")
-        check.expect(Driver.normalize(Driver.text().joined()).contains("样本不足"), "排序说明在弹层中")
-        if let toggle = popoverSwitch() { Driver.click(toggle) } else { check.expect(false, "找到排序开关") }
+        // Two cards side by side: the left one is birch's.
+        if let button = Driver.hits("换上", .exact).min(by: { $0.rect.minX < $1.rect.minX }) { Driver.click(button.window, button.center) }
+        check.expect(Driver.visible("Grok窗口开着，会一起换过去") && state.calls.isEmpty, "确认前说明打开的窗口会一起换")
+        if let sheet = main.attachedSheet, let button = Driver.hits("换上", .exact).first(where: { $0.window == sheet }) { Driver.click(sheet, button.center) }
         let call = check.lastCall("accounts.grok") ?? ""
-        check.expect(call.contains("\"action\":\"smart\"") && call.contains("\"enabled\":false") &&
-                     check.lastCall("accounts.auto_order") == nil, "排序仅调用 Grok")
-        _ = pressOrderChip("按富余")
-        check.expect(popoverSwitch() == nil, "再点收起 Grok 排序菜单")
-        Fixture.load("grokheld", into: state)
+        check.expect(call.contains("\"action\":\"switch\"") && call.contains("\"expected\":\"atlas\"") && call.contains("\"live\":true") && state.calls.count == 1,
+                     "换号带上确认时的在用账号和窗口")
+        Fixture.load("grokspend", into: state)
         Driver.settle()
-        check.visible("已暂停", "拖动后保留排序暂停标记")
+        check.expect(Driver.visible("12.50") && Driver.visible("8.00"), "额度旁边写预付和按量")
+        Fixture.load("grokmove", into: state)
+        Driver.settle()
+        check.visible("当前仍由本机", "没转成的交接说在它的卡片上")
         state.calls.removeAll()
-        Driver.press("现在恢复")
-        let resume = check.lastCall("accounts.grok") ?? ""
-        check.expect(resume.contains("\"action\":\"smart\"") && resume.contains("\"enabled\":true"), "恢复只清除 Grok 排序暂停")
+        // Vision reads the two buttons as one word: 重试 is the right half.
+        if let hit = Driver.hits("重试").first { Driver.click(hit.window, NSPoint(x: hit.rect.maxX - 12, y: hit.rect.midY)) }
+        check.expect((check.lastCall("accounts.grok") ?? "").contains("\"action\":\"resume-transfer\""), "重试走 Grok 自己的交接")
+        Fixture.load("grokfirst", into: state)
         Driver.settle()
         state.calls.removeAll()
-        if let master = Driver.views(NSSwitch.self).first {
-            Driver.click(master)
-            check.expect(Driver.visible("关闭自动接力") && state.calls.isEmpty, "停止排队前先确认")
-            Driver.press("关闭", .exact)
-            let stop = check.lastCall("accounts.grok") ?? ""
-            check.expect(stop.contains("\"action\":\"automatic\"") && stop.contains("\"enabled\":false") && stop.contains("\"confirm\":true"), "确认后只关闭 Grok")
-        } else { check.expect(false, "找到开启状态的接力开关") }
-        Fixture.load("grokwait", into: state)
-        Driver.settle()
-        check.expect(Driver.visible("取消换号") && Driver.visible("核对并换号"), "关闭自动接力也能处理手动换号")
-        state.calls.removeAll()
-        Driver.press("核对并换号")
-        check.expect(Driver.visible("整组已空闲") && state.calls.isEmpty, "用户核对空闲前不提交换号")
+        Driver.press("加入", .exact)
+        check.expect((check.lastCall("accounts.grok") ?? "").contains("\"action\":\"adopt\""), "本机已有的登录可以直接加入")
     }
     section(52, "自动排序队列（12-01 Gemini 稿）：队列按服务给的顺序排，变位的号带 ↑ / ↓，冷却中的第 1 位带 ↺；悬停气泡写服务给的原因，只在自动排序开着时有；队列标题「按富余时间」菜单里有开关和 Claude 的说明") {
         main.setContentSize(NSSize(width: 1020, height: 1300))
@@ -5835,22 +5751,15 @@ struct PreviewUsageBackend: UsageBackend {
             let out = URL(fileURLWithPath: args[2], isDirectory: true)
             try! FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
             let state = ServiceController.shared
-            for (scenario, page) in [("grokcloud", Page.grok), ("grokcloudamount", .grok), ("grokcloudcredit", .grok),
-                                     ("grokcloudpage", .cloud), ("grokcloudover", .grok), ("grokcloudqueue", .grok), ("grokcloudrevoked", .grok),
-                                     ("grokcloudhome", .accounts), ("grok", .grok), ("groksolo", .grok), ("grokon", .grok), ("grokopen", .grok),
-                                     ("grokheld", .grok), ("grokwide", .grok), ("grokfirst", .grok), ("grokwait", .grok),
-                                     ("grokclients", .clients), ("grokhome", .accounts)] {
-                RelayHighlight.shared.previewOpen = scenario == "grokopen"
-                UserDefaults.standard.set(scenario == "grokwide", forKey: "grokbuild.deckExpanded")
+            for (name, scenario, page) in [("grok", "grok", Page.grok), ("dark", "grok", .grok), ("cloud", "grokcloud", .grok), ("stuck", "grokstuck", .grok),
+                                           ("refused", "grokrefused", .grok), ("spend", "grokspend", .grok), ("move", "grokmove", .grok),
+                                           ("first", "grokfirst", .grok), ("page", "grokrefused", .cloud), ("clients", "grok", .clients), ("home", "grokstuck", .accounts)] {
                 Fixture.load(scenario, into: state)
                 AppNavigation.shared.show(page)
-                let size = NSSize(width: scenario == "grokheld" ? 948 : 1120, height: scenario == "grokwide" ? 960 : 800)
-                _ = render(DashboardView(), size: size, appearance: ["grokwait","grokcloudqueue"].contains(scenario) ? "dark" : "light",
-                           to: out.appendingPathComponent(scenario + ".png"))
+                _ = render(DashboardView(), size: NSSize(width: 1120, height: 800), appearance: name == "dark" ? "dark" : "light",
+                           to: out.appendingPathComponent(name + ".png"))
             }
-            _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: "light", to: out.appendingPathComponent("grokmenu.png"))
-            Fixture.load("grokcloud", into: state)
-            _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: "light", to: out.appendingPathComponent("grokcloudmenu.png"))
+            _ = render(MenuBarPanel(openWindow: {}), size: nil, appearance: "light", to: out.appendingPathComponent("menu.png"))
             exit(0)
         }
         if args.count >= 2 && args[1] == "interact" {

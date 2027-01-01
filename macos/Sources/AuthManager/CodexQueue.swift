@@ -72,7 +72,9 @@ struct CodexRelayDeck: View {
             RelayQueueHeader(directory: directory, provider: provider, count: queue.count, expanded: queue.isEmpty ? nil : $expanded, present: open)
             RelayOrderNotes(directory: directory, provider: provider)
             if queue.isEmpty {
-                RelayQueueEmpty()
+                Text("还没有账号参与自动接力").font(.system(size: 12)).foregroundStyle(Palette.ink2)
+                    .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.dash, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
             } else {
                 RelayCollection(items: queue, active: \.native, expanded: expanded, movable: movable, move: commit, row: row)
             }
@@ -167,14 +169,42 @@ struct CodexRelayRow: View {
                 ExternalSkipNote(external: external, source: directory.source(of: account))
             }
         }
-        .relayRowStyle(active: account.native, next: next, muted: muted, failed: account.transferFailed != nil)
+        .background(account.native ? (next ? Palette.wash.opacity(0.5) : Color.clear) : muted ? Palette.Low.card : Palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            if account.native {
+                shape.strokeBorder(Palette.dash, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            } else if account.transferFailed != nil {
+                shape.strokeBorder(Palette.attention, lineWidth: 1.2)
+            } else {
+                shape.strokeBorder(muted ? Palette.Low.edge : next ? Palette.brandLine : Palette.ring, lineWidth: 1)
+            }
+        }
+        .contentShape(Rectangle())
         .accountMenu(account, directory, open: open)
     }
 
     private var anchorLine: some View {
-        RelayAnchorLine(account: account, place: place, next: next, movable: movable, order: order, wideRank: wideRank) {
+        HStack(spacing: 9) {
+            DragGrip(active: movable)
+            RankMark(place: place, next: next, order: order, wide: wideRank)
+            Seal(account.displayName, style: account.external != nil ? .external : .inUse, size: 18)
+            AccountText(name: account.displayName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            CloudBadge(account: account, size: 11)
+            Pill("在用", style: .brand, small: true)
+            if let credits = account.usageCredits, credits.state == .available {
+                CodexCreditBadge(credits: credits)
+            }
+            Spacer(minLength: 8)
             if let rule, rule.participate { RelayRuleChip(rule: rule, open: editing) }
+            HStack(spacing: 3) {
+                Text("↑")
+                Text("在上方")
+            }
+            .font(.system(size: 11)).foregroundStyle(Palette.ink3)
         }
+        .padding(.leading, 8).padding(.trailing, 12).frame(height: 34)
     }
 
     private func line(wide: Bool) -> some View {

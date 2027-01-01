@@ -89,15 +89,19 @@ impl Accounts {
         let Some(cloud_id) = self.cloud_lease_id(id).map(str::to_string) else {
             return;
         };
+        // A quota read that went out before this lease came in was refused with the access before
+        // it: it asks again with this one instead of waiting out its interval.
+        if self.cloud.leased_at.get(&cloud_id).copied() >= self.quota.attempted(id) {
+            self.quota.renewed(id, now());
+        }
+        self.renew_refused_lease(cloud_id);
+    }
+    /// The same for a cloud account with no row of its own here (Grok's).
+    pub(super) fn renew_refused_lease(&mut self, cloud_id: String) {
         let time = now();
         let within = |at: Option<&u64>, seconds: u64| at.is_some_and(|at| *at + seconds > time);
         let (tag, tried) = (format!("lease:{cloud_id}"), format!("refused:{cloud_id}"));
         let leased = self.cloud.leased_at.get(&cloud_id).copied();
-        // A quota read that went out before this lease came in was refused with the access before
-        // it: it asks again with this one instead of waiting out its interval.
-        if leased >= self.quota.attempted(id) {
-            self.quota.renewed(id, time);
-        }
         // A lease on its way names no version: the refusal is passed on once that one is in.
         if within(leased.as_ref(), 30)
             || within(self.cloud.lease_tried.get(&tried), 60)
@@ -207,15 +211,7 @@ impl Accounts {
             .and_then(|d| d["error"].as_str())
             .filter(|_| state.is_some_and(|s| s != "ready" && s != "exporting"))
             .map(cloud::account_error);
-        let this = self.cloud.config.device_id.as_deref();
-        let used_by: Vec<Value> = directory
-            .and_then(|d| d["used_by"].as_array())
-            .map(|u| {
-                u.iter()
-                    .map(|d| json!({"label":d["label"],"at":d["at"],"this":this.is_some_and(|t| d["device_id"] == t)}))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let used_by = directory.map(|d| self.cloud.used_by(d)).unwrap_or_default();
         let expires = lease
             .and_then(|l| l["expires_at"].as_u64())
             .or_else(|| directory.and_then(|d| d["expires_at"].as_u64()));
@@ -453,6 +449,7 @@ impl Accounts {
                 {
                     return Err("有没结束的转换，请先完成或放弃");
                 }
+                self.grok.settled()?;
                 self.cloud.start(self.platform.clone(), cloud::leave)
             }
             "check" => {
@@ -807,6 +804,14 @@ impl Accounts {
             return;
         }
         // Every cloud row keeps a lease that is good for at least 15 more minutes; one at a time.
+        // Grok's accounts have their rows in `crate::grok`.
+        let grok = self
+            .cloud
+            .config
+            .accounts
+            .iter()
+            .filter(|a| a["provider"] == "xai")
+            .filter_map(|a| Some((a["id"].as_str()?.to_string(), false)));
         if let Some(id) = self
             .cloud
             .config
@@ -818,6 +823,7 @@ impl Accounts {
                     .clone()
                     .map(|id| (id, b.phase == cloud::EXPORTING))
             })
+            .chain(grok)
             .find(|(id, ours)| {
                 let state = self.cloud.account(id).and_then(|d| d["state"].as_str());
                 (state == Some("ready") || (*ours && state == Some("exporting")))

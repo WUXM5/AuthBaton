@@ -700,13 +700,13 @@ impl Accounts {
                     .snapshot(self.claude_desktop.chrome_sync_enabled(), desktop_id.as_ref()),
             );
         }
-        json!({"accounts":accounts,"clients":self.clients_snapshot(),"busy":self.job.is_some()||!self.check_queue.is_empty()||self.pending_login.is_some()||self.reset_job.is_some()||self.automation_busy(),"checks_blocked":self.ensure_check_admission().is_err(),"recovery_needed":self.db.switch.is_some(),"notice":if self.storage_fault.get(){Some("账号数据库保存失败；已暂停账号变更和自动维护")}else{self.notice.as_deref()},"maintenance_running":!self.storage_fault.get(),"desktop":self.desktop_snapshot(),"strategy":self.strategy_snapshot(),"claude_mod":self.claude_mod.snapshot(),"network":self.network.snapshot(),"claude_desktop":desktop_snapshot,"external":self.external_snapshot(),"antigravity":self.antigravity.snapshot(now()),"grok":self.grok.snapshot()})
+        json!({"accounts":accounts,"clients":self.clients_snapshot(),"busy":self.job.is_some()||!self.check_queue.is_empty()||self.pending_login.is_some()||self.reset_job.is_some()||self.automation_busy(),"checks_blocked":self.ensure_check_admission().is_err(),"recovery_needed":self.db.switch.is_some(),"notice":if self.storage_fault.get(){Some("账号数据库保存失败；已暂停账号变更和自动维护")}else{self.notice.as_deref()},"maintenance_running":!self.storage_fault.get(),"desktop":self.desktop_snapshot(),"strategy":self.strategy_snapshot(),"claude_mod":self.claude_mod.snapshot(),"network":self.network.snapshot(),"claude_desktop":desktop_snapshot,"external":self.external_snapshot(),"antigravity":self.antigravity.snapshot(now()),"grok":self.grok.snapshot(&self.cloud)})
     }
     pub fn grok(&mut self, request: crate::grok::Request) -> Result<()> {
         if self.storage_fault.get() {
             return Err("账号存储异常");
         }
-        self.grok.command(request, &self.cloud.config, &self.external.config)
+        self.grok.command(request, &self.cloud)
     }
     pub fn antigravity(&mut self, command: crate::antigravity::Command<'_>) -> Result<()> {
         self.maintenance_at.set(None);
@@ -1803,7 +1803,13 @@ impl Accounts {
                 .tick(time, || self.db.activity.habits(time));
         }
         self.tick_chrome_sync(desktop.as_ref());
-        self.grok.tick(&self.cloud.config, &self.external.config);
+        let found = self.grok.tick(&self.cloud);
+        for line in &found.asked {
+            self.append_log("quota-log", line);
+        }
+        for cloud_id in found.refused {
+            self.renew_refused_lease(cloud_id);
+        }
         self.tick_usage(time, desktop.as_ref());
         self.network.tick();
         for provider in self.netwatch.tick(now()) {

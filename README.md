@@ -39,12 +39,12 @@ The interface is in Chinese.
 
 ## Grok Build CLI
 
-Open Grok to inspect the local sign-in. Confirm the user and team before adding the account. A new login runs in an isolated directory. The official CLI renews native sign-ins. Checking a backup account does not change the current one.
+The Grok page checks the sign-in on this Mac; confirm it and choose 加入 (Add). You can also add an account with the official CLI, which signs in from a temporary directory. Sign-ins stay in the local keychain and the official CLI renews them. Checking a backup account's quota does not touch the current sign-in.
 
-- Confirm the terminal startup setting to opt into Leader for future `grok` launches. Use `grok --no-leader` for one session. Restore only touches settings AuthBaton wrote that are still unchanged.
-- Windows sharing a leader also share a login. Queue a switch, then confirm once all requests, approvals, tools and background tasks have finished. The next request may carry prior conversation context. Use a separate group and a new session across teams. The CLI cannot prove group idleness, so unattended switches remain disabled. Verify the new identity in the original window.
-- The Grok usage filter reads local `usage.json` files. It counts model calls, groups by turn completion time, and keeps CLI-reported costs separate from API estimates. Records without reliable account evidence remain unattributed.
-- After directory sync, transfer renewal to your [personal Worker](cloud/README.md). Other paired, approved Macs can use the subscription in an isolated Grok group or in Pi. External sources have separate permissions.
+- **Switching** is manual and always confirmed; there is no automatic relay. Open Grok windows that share a sign-in switch together, so make sure nothing is running in them first. If the two accounts are in different teams, close the windows before switching.
+- **Startup**: turn on shared sign-in under 设置 → 终端启动方式 (Settings → Terminal startup) and plain `grok` uses it from then on. Use `grok --no-leader` to skip it once. Restoring only reverts the entry AuthBaton wrote, if it is still unchanged.
+- **Cloud renewal**: after you move an account to your [personal cloud](cloud/README.md), every paired Mac can use it. Such accounts run from a separate directory, `~/.grok-authbaton`; the page shows the launch command. Pi can use them directly.
+- **Usage**: the Grok filter reads local `usage.json` files. It counts model calls, groups them by when the turn ended, and keeps the costs the CLI reports separate from API estimates. Cached input is not counted twice. Records without reliable account evidence stay unattributed.
 
 ## Security boundaries
 

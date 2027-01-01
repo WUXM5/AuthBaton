@@ -10,15 +10,14 @@ Antigravity accounts are only kept here, never renewed. `/v1/sync.put` stores a 
 
 A device can pair with the role `lease` (`/v1/pair.begin` with `"role": "lease"`). The admin page shows the role before you approve it. Such a device can only list accounts and lease short-lived access: it cannot import, take back, remove or change an account, and it neither sees nor gets Antigravity accounts. Use it for a machine that only runs work with your accounts. `/v1/lease` accepts `min_validity_s` (3600 at most): when the access would not last that long, the account is renewed in that reply, so a device that hands the access on to work in progress has the new one before the old one stops working.
 
-## Grok directory and authorization
+## Grok accounts
 
-The personal Worker now handles xAI verification and renewal in its existing encrypted Vault. Deploy the updated code with the same Vault, key, Access settings and hostname. Existing device pairings stay valid.
+Grok accounts use the same actions as Codex and Claude: `import`, `lease`, `check`, `export.*` and `remove`. Every paired device with the full role can lease them, with no approval per device. Devices with the `lease` role cannot.
 
-1. Sync the directory on the source Mac and publish the account from its menu. This shares a masked label and identity digest only.
-2. Quit Grok CLI and confirm transfer to the personal cloud. An active single account can transfer after the native login is checked and detached. The Worker then owns refresh.
-3. On another paired Mac, sync the directory and request permission. After the source device approves, choose the independent group and use the launch command shown in the app. Pi can also refresh the account list with `/authbaton`. Unapproved and lease-only devices have no Grok access.
-4. The Worker renews eligible grants before expiry. Grok and Pi receive access only. Pi requires `api:access`. An ambiguous refresh stops rotation. If profile verification fails temporarily after rotation, only the identity check is retried.
-5. Revocation stops new leases. Existing tokens can remain valid until expiry. To return custody, disconnect the helper and export from the source device. AuthBaton restores an empty original login slot without replacing a later sign-in. Reconcile interrupted operations before retrying.
+- Moving an account up: the Worker checks the user and team with xAI, then takes over renewal. The plain `grok` on that Mac is signed out; start it from the separate directory instead.
+- Renewal happens before expiry, and devices only receive short-lived access. After a network failure or a temporary xAI error the account is marked unconfirmed and retried on its own. Only an explicit refusal from xAI needs a new sign-in. The reason and time of each failure stay on the account (`last_failure`).
+- Accounts an older Worker kept behind its `grok.*` actions become ordinary accounts when the new version first starts. No new sign-in is needed.
+- Pi needs the `api:access` scope in the Grok sign-in.
 
 ## Worker configuration
 

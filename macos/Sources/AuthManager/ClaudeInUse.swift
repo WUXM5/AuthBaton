@@ -98,23 +98,13 @@ struct ClaudeChannel: View {
         // Without 无感换号 the desktop's Code tab stays with the desktop's sign-in, so its </> sits there.
         let glyphs: [Glyph] = side == .desk ? (relayOn ? [.chat] : [.chat, .code]) : (relayOn ? [.code, .terminal] : [.terminal])
         let title = side == .desk ? (relayOn ? "Claude Chat" : "Claude 桌面") : (relayOn ? "Code · 桌面与 CLI" : "Claude Code")
-        AccountChannel(glyphs: glyphs, title: title, highlighted: side == .code)
-    }
-}
-
-struct AccountChannel: View {
-    let glyphs: [Glyph]
-    let title: String
-    let highlighted: Bool
-
-    var body: some View {
         HStack(spacing: 5) {
             ForEach(Array(glyphs.enumerated()), id: \.offset) { _, glyph in
-                Icon(glyph, size: 12, color: highlighted ? Palette.deep : Palette.ink2, weight: 1.9)
+                Icon(glyph, size: 12, color: side == .code ? Palette.deep : Palette.ink2, weight: 1.9)
                     .frame(width: 21, height: 21)
-                    .background(highlighted ? Palette.wash : Palette.chip, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(side == .code ? Palette.wash : Palette.chip, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(highlighted ? Palette.deep : Palette.ink)
+            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(side == .code ? Palette.deep : Palette.ink)
                 .lineLimit(1).fixedSize()
         }
         .accessibilityElement(children: .ignore)
@@ -771,8 +761,6 @@ struct ClaudeMiniQuota: View {
     var wide = false
     // Outside the relay, an external account keeps its individual windows, even with an empty week.
     var plain = false
-    // One plan window can use the full column instead of a 5-hour slot.
-    var fillColumn = false
 
     var body: some View {
         if !plain, let week = windows.weekAtFloor() {
@@ -795,7 +783,7 @@ struct ClaudeMiniQuota: View {
             // Top-aligned: the windows have a third line, Fable has not, and the bars line up.
             HStack(alignment: .top, spacing: 10) {
                 ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
-                    mini(window).frame(width: fillColumn ? nil : window.isWeek ? (wide ? 220 : 140) : (wide ? 124 : 80), alignment: .leading)
+                    mini(window).frame(width: window.isWeek ? (wide ? 220 : 140) : (wide ? 124 : 80), alignment: .leading)
                 }
                 if let fable = extras.first(where: \.isFable) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -831,7 +819,7 @@ struct ClaudeMiniQuota: View {
                 } else {
                     Text("\(window.remaining)%").font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(QuotaTint(window.remaining, below: notch).number)
                     Spacer(minLength: 3)
-                    Text(fillColumn ? window.title : window.shortLabel.trimmingCharacters(in: .whitespaces))
+                    Text(window.shortLabel.trimmingCharacters(in: .whitespaces))
                         .font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1)
                 }
             }

@@ -35,8 +35,8 @@ function fixture(negativeControl = false) {
     async run(action: string): Promise<any> { actions.push({ action, at: now }); return { ok: true }; }
   }
   const forbidden = (): never => { throw new Error('Unexpected non-synthetic boundary'); };
-  const { Vault } = new Function('DurableObject', 'Authority', 'Fault', 'hash', 'OfficialIssuer', 'XaiIssuer', 'owner', 'adminHTML', 'Date',
-    `${compiled}\nreturn {Vault};`)(DurableObject, Authority, Fault, hash, class {}, class {}, forbidden, '', { now: () => now });
+  const { Vault } = new Function('DurableObject', 'Authority', 'Fault', 'hash', 'OfficialIssuer', 'owner', 'adminHTML', 'Date',
+    `${compiled}\nreturn {Vault};`)(DurableObject, Authority, Fault, hash, class {}, forbidden, '', { now: () => now });
   const vault = new Vault({ storage }, {});
   async function request(): Promise<void> {
     const response = await vault.fetch(new Request('https://synthetic.internal/', {
