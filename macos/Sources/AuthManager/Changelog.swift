@@ -21,6 +21,16 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.55.0", month: 1, day: 1, items: [
+            .init(title: "可以管理 Grok 账号",
+                  detail: "支持官方 Grok Build CLI：添加账号、查额度、手动换号、看用量，也能转到个人云端续期。Grok 没有自动接力。"),
+            .init(title: "账号页显示 Antigravity 额度",
+                  detail: "有 Antigravity 账号时，账号页会显示在用账号的 5 小时和 7 天额度，点刷新也会一起查询。"),
+            .init(title: "认得新版 Antigravity 的登录",
+                  detail: "新版 Antigravity 桌面换了保存登录的位置，之前会认不出，换号也不生效。几台 Mac 同步了 Antigravity 账号的话，请一起更新。"),
+            .init(title: "换成官方图标",
+                  detail: "Codex 用 ChatGPT 的标志，Claude 和 Antigravity 用各自的官方标志。"),
+        ]),
         ReleaseNote(version: "0.54.1", month: 12, day: 30, items: [
             .init(title: "额度用完后换个账号接着做",
                   detail: "有别的账号可换时，Claude Code 不再因为额度用完提前收尾，换号后接着做。开了无感换号的话，在 Claude 页点「更新插件」后才生效。"),

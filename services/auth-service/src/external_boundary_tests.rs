@@ -496,7 +496,7 @@ fn codex_reading(request: &crate::codex_api::Request) -> crate::codex_api::Respo
                 json!({"rate_limit":{"primary_window":{"used_percent":40,"reset_at":now()+3600},"secondary_window":{"used_percent":70}},"rate_limit_reset_credits":{"available_count":1}})
             }
             Request::ResetCredits => {
-                json!({"available_count":1,"credits":[{"id":"credit-1","reset_type":"codex_rate_limits","status":"available","expires_at":"2026-12-31T00:00:00Z"}]})
+                json!({"available_count":1,"credits":[{"id":"credit-1","reset_type":"codex_rate_limits","status":"available","expires_at":"2099-12-31T00:00:00Z"}]})
             }
             Request::Consume { .. } => json!({"code":"reset"}),
         },
