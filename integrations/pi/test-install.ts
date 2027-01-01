@@ -19,7 +19,7 @@ test("upgrade preserves custom tools, existing provider IDs and Pi's other crede
 		writeFileSync(join(old, "provider-names/authmanager-codex-first.json"), '"original"');
 		writeFileSync(join(old, "index.ts"), "// old");
 		writeFileSync(join(old, "bindings.json"), "{}");
-		writeFileSync(join(old, "image-gen.ts"), "// optional");
+		writeFileSync(join(old, "my-tool.ts"), "// optional");
 		writeFileSync(join(root, "auth.json"), "fixture untouched");
 		assert.equal(install().mode, "preview");
 		assert.ok(!existsSync(current));
@@ -27,7 +27,8 @@ test("upgrade preserves custom tools, existing provider IDs and Pi's other crede
 		assert.equal(readFileSync(join(backup, "previous/index.ts"), "utf8"), "// old");
 		assert.ok(!existsSync(old));
 		install("--install");
-		assert.equal(readFileSync(join(current, "image-gen.ts"), "utf8"), "// optional");
+		assert.equal(readFileSync(join(current, "my-tool.ts"), "utf8"), "// optional");
+		assert.ok(existsSync(join(current, "image-gen.ts")));
 		assert.equal(readFileSync(join(current, "bindings.json"), "utf8"), "{}");
 		assert.equal(readFileSync(join(root, "auth.json"), "utf8"), "fixture untouched");
 		const names = new ProviderNames(join(current, "provider-names"));

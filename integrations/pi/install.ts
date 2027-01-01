@@ -35,7 +35,7 @@ async function install(bindings?: Record<string, string>, auth?: { original: Buf
 	const backup = await mkdtemp(join(root, "backups/authbaton-"));
 	const staged = join(backup, "new");
 	await mkdir(staged, { mode: 0o700 });
-	const files = ["index.ts", "client.ts", "session.ts", "names.ts", "web-run.ts"];
+	const files = ["index.ts", "client.ts", "session.ts", "names.ts", "web-run.ts", "image-gen.ts"];
 	// Preserve optional, locally installed tools and permanent ID bindings.
 	// Do not modify Pi's auth.json or default model during a plugin upgrade.
 	if (previous) {

@@ -98,6 +98,7 @@ test("real pi auth resolution works without stored OAuth and never registers a r
 	const { createJiti } = await import(`${piRoot}/node_modules/jiti/lib/jiti.mjs`);
 	const jiti = createJiti(import.meta.url, { fsCache: false, alias: {
 		"@earendil-works/pi-ai/providers/all": `${piRoot}/node_modules/@earendil-works/pi-ai/dist/providers/all.js`,
+		"@earendil-works/pi-coding-agent": `${piRoot}/dist/index.js`,
 		"@earendil-works/pi-ai": `${piRoot}/node_modules/@earendil-works/pi-ai/dist/index.js`,
 		"@earendil-works/pi-tui": `${piRoot}/node_modules/@earendil-works/pi-tui/dist/index.js`,
 		typebox: `${piRoot}/node_modules/typebox/build/index.mjs`,

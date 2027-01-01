@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { BrokerClient, type Access, type Account, type Directory } from "./authbaton/client.ts";
 
 // Exercise the installed pi runtime with isolated metadata and an in-memory
@@ -12,13 +12,14 @@ const piRoot = join(execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).tr
 const aiRoot = `${piRoot}/node_modules/@earendil-works/pi-ai/dist`;
 const root = await mkdtemp(join(tmpdir(), "authmanager-pi-provider-test-"));
 after(async () => { await rm(root, { recursive: true, force: true }); });
-for (const file of ["index.ts", "client.ts", "session.ts", "names.ts", "web-run.ts"]) {
+for (const file of ["index.ts", "client.ts", "session.ts", "names.ts", "web-run.ts", "image-gen.ts"]) {
 	await cp(new URL(`./authbaton/${file}`, import.meta.url), join(root, file));
 }
 await writeFile(join(root, "bindings.json"), "{}\n");
 const { createJiti } = await import(`${piRoot}/node_modules/jiti/lib/jiti.mjs`);
 const jiti = createJiti(import.meta.url, { fsCache: false, alias: {
 	"@earendil-works/pi-ai/providers/all": `${aiRoot}/providers/all.js`,
+	"@earendil-works/pi-coding-agent": `${piRoot}/dist/index.js`,
 	"@earendil-works/pi-ai": `${aiRoot}/index.js`,
 	"@earendil-works/pi-tui": `${piRoot}/node_modules/@earendil-works/pi-tui/dist/index.js`,
 	typebox: `${piRoot}/node_modules/typebox/build/index.mjs`,
@@ -232,16 +233,17 @@ test("default account stays pinned during a run and follows the user's switch on
 	assert.deepEqual(f.client.accessCalls, [A, A, A, B, C]);
 });
 
-test("web_run is active only while an AuthBaton model is selected", async () => {
+test("web_run and image_gen are active only while an AuthBaton model is selected", async () => {
 	const f = await fixture();
 	assert.equal(f.tools.get("web_run").defaultActive, false);
+	assert.equal(f.tools.get("image_gen").defaultActive, false);
 	await f.emit("session_start", {}, { model: { provider: DEFAULT } });
-	assert.deepEqual(f.active(), ["read", "web_run"]);
+	assert.deepEqual(f.active(), ["read", "web_run", "image_gen"]);
 	await f.emit("model_select", { model: { provider: readable.get(B) } });
 	await f.emit("model_select", { model: { provider: "openai-codex" } });
 	assert.deepEqual(f.active(), ["read"]);
 	await f.emit("session_start", {}, { model: undefined });
-	assert.deepEqual(f.activeChanges, [["read", "web_run"], ["read"]], "unchanged selections leave pi's tools alone");
+	assert.deepEqual(f.activeChanges, [["read", "web_run", "image_gen"], ["read"]], "unchanged selections leave pi's tools alone");
 });
 
 test("web_run posts the commands to Codex's standalone search with the model's own account", async (t) => {
@@ -335,4 +337,95 @@ test("old Codex provider ids remain hidden and bound to their original accounts"
 		assert.equal(f.available(id), 0);
 		assert.equal((await f.runtime.getAuth(f.runtime.getModels(id)[0])).auth.apiKey, `SYNTHETIC-${A}-1`);
 	}
+});
+
+// A 1×1 PNG.
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+// pi's agent directory, where image_gen saves images, for one test.
+function useAgentDir(t: any, dir: string): void {
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = dir;
+	t.after(() => { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; });
+}
+
+function imageFixture(f: any, t: any, branch: object[] = []) {
+	const claims = { "https://api.openai.com/auth": { chatgpt_account_id: "workspace", chatgpt_user_id: "user" } };
+	const jwt = (id: string): string => `e30.${Buffer.from(JSON.stringify({ ...claims, sub: id })).toString("base64url")}.synthetic`;
+	f.client.access = async (id: string) => { f.client.accessCalls.push(id); return { state: "ready", account_id: id, label: id, access_token: jwt(id), expires_at: 0 }; };
+	const requests: { url: string; init: any }[] = [];
+	const state = { reply: (): Response => Response.json({ created: 1, data: [{ b64_json: PNG }], size: "1536x1024" }) };
+	t.mock.method(globalThis, "fetch", async (url: string, init: any) => { requests.push({ url, init }); return state.reply(); });
+	const ctx = (provider: string) => ({ model: { provider, id: "gpt-6.2-sol" }, sessionManager: { getSessionId: () => "session/1", getBranch: () => branch } });
+	return { jwt, requests, state, ctx, run: (params: object, provider = DEFAULT, id = "call_a|fc_1") => f.tools.get("image_gen").execute(id, params, undefined, undefined, ctx(provider)) };
+}
+
+test("image_gen makes an image with the model's own account and saves it in pi's agent directory", async (t) => {
+	const f = await fixture();
+	const agentDir = join(root, "agent-generate");
+	useAgentDir(t, agentDir);
+	const g = imageFixture(f, t);
+	const result = await g.run({ prompt: "a red fox" }, readable.get(B)!);
+	assert.equal(g.requests[0].url, "https://chatgpt.com/backend-api/codex/images/generations");
+	assert.deepEqual(g.requests[0].init.headers, { authorization: `Bearer ${g.jwt(B)}`, "chatgpt-account-id": "workspace", originator: "pi", "content-type": "application/json" });
+	assert.deepEqual(JSON.parse(g.requests[0].init.body), { prompt: "a red fox", background: "opaque", model: "gpt-image-2", quality: "auto", size: "auto" });
+	// Codex's file name: the session and call ids with anything but letters, digits, - and _ replaced.
+	const path = join(agentDir, "generated_images", "session_1", "call_a.png");
+	assert.deepEqual(await readFile(path), Buffer.from(PNG, "base64"));
+	assert.deepEqual(result.details, { path, width: 1536, height: 1024 });
+	assert.deepEqual(result.content[0], { type: "image", data: PNG, mimeType: "image/png" });
+	assert.equal(result.content[1].text, `Generated images are saved to ${dirname(path)} as ${path} by default.\nIf you need to use a generated image at another path, copy it and leave the original in place unless the user explicitly asks you to delete it.\nThe generated image is already displayed to the user. There is no need to render it in the final response as a Markdown image or file link.`);
+	// Without a size in the response, the PNG header says it.
+	g.state.reply = () => Response.json({ data: [{ b64_json: PNG }] });
+	assert.deepEqual((await g.run({ prompt: "again" }, DEFAULT, "call_b")).details, { path: join(agentDir, "generated_images", "session_1", "call_b.png"), width: 1, height: 1 });
+	assert.deepEqual(f.client.accessCalls, [B, A], "the default provider draws with AuthBaton's current account");
+});
+
+test("image_gen edits the images a call names by path or the conversation's latest ones", async (t) => {
+	const f = await fixture();
+	useAgentDir(t, join(root, "agent-edit"));
+	const image = (data: string, mimeType = "image/png") => ({ type: "image", data, mimeType });
+	const branch = [
+		{ type: "message", message: { role: "user", content: [image("U1"), { type: "text", text: "two" }, image("U2", "image/jpeg")] } },
+		{ type: "message", message: { role: "assistant", content: [image("ASSISTANT")] } },
+		{ type: "custom" },
+		{ type: "message", message: { role: "toolResult", content: [image("T1"), { type: "text", text: "saved" }] } },
+		{ type: "message", message: { role: "user", content: "text only" } },
+	];
+	const g = imageFixture(f, t, branch);
+	const file = join(root, "input.png");
+	await writeFile(file, Buffer.from(PNG, "base64"));
+	await g.run({ prompt: "make it blue", referenced_image_paths: [file], transparent_background: true });
+	assert.equal(g.requests[0].url, "https://chatgpt.com/backend-api/codex/images/edits");
+	assert.deepEqual(JSON.parse(g.requests[0].init.body), { prompt: "make it blue", background: "transparent", model: "gpt-image-2", quality: "auto", size: "auto", images: [{ image_url: `data:image/png;base64,${PNG}` }] });
+	// Codex counts the user's and the tools' images, newest last, and sends them oldest first.
+	await g.run({ prompt: "merge", num_last_images_to_include: 2 });
+	assert.deepEqual(JSON.parse(g.requests[1].init.body).images, [{ image_url: "data:image/jpeg;base64,U2" }, { image_url: "data:image/png;base64,T1" }]);
+	await g.run({ prompt: "all", num_last_images_to_include: 3 });
+	assert.deepEqual(JSON.parse(g.requests[2].init.body).images.map((i: any) => i.image_url.split(",")[1]), ["U1", "U2", "T1"]);
+	await assert.rejects(g.run({ prompt: "x", num_last_images_to_include: 4 }), /requested the last 4 conversation images, but only 3 were available/);
+	await assert.rejects(g.run({ prompt: "x", referenced_image_paths: [file], num_last_images_to_include: 1 }), /provide only one of/);
+	await assert.rejects(g.run({ prompt: "x", referenced_image_paths: ["input.png"] }), /must be absolute/);
+	await assert.rejects(g.run({ prompt: "x", referenced_image_paths: [join(root, "missing.png")] }), /unable to read referenced image/);
+	await writeFile(join(root, "notes.txt"), "not an image");
+	await assert.rejects(g.run({ prompt: "x", referenced_image_paths: [join(root, "notes.txt")] }), /is not a PNG, JPEG or WebP image/);
+	assert.equal(g.requests.length, 3, "a call that cannot name its images sends nothing");
+	await assert.rejects(g.run({ prompt: "x" }, "openai-codex"), /only works with AuthBaton/);
+	g.state.reply = () => new Response("rate limited", { status: 429 });
+	await assert.rejects(g.run({ prompt: "x" }), /image_gen failed: HTTP 429 rate limited/);
+	g.state.reply = () => Response.json({ data: [] });
+	await assert.rejects(g.run({ prompt: "x" }), /image_gen returned no image data/);
+});
+
+test("image_gen draws its prompt and where the image was saved", async () => {
+	const f = await fixture();
+	const tool = f.tools.get("image_gen");
+	const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+	const draw = (component: any): string => component.render(160).map((line: string) => line.trimEnd()).join("\n").trim();
+	assert.equal(draw(tool.renderCall({ prompt: "a red fox\nin snow" }, theme, {})), "image_gen a red fox");
+	assert.equal(draw(tool.renderCall({ prompt: "x".repeat(100), num_last_images_to_include: 2 }, theme, {})), `image_gen ${"x".repeat(79)}… · edits 2 images`);
+	const result = { content: [{ type: "image", data: PNG, mimeType: "image/png" }, { type: "text", text: "..." }], details: { path: "/tmp/a.png", width: 1536, height: 1024 } };
+	assert.equal(draw(tool.renderResult(result, { expanded: false, isPartial: false }, theme, { isError: false })), "/tmp/a.png · 1536×1024");
+	assert.equal(draw(tool.renderResult(result, { expanded: false, isPartial: true }, theme, { isError: false })), "Generating image...");
+	assert.equal(draw(tool.renderResult({ content: [{ type: "text", text: "image_gen failed: HTTP 429" }] }, { expanded: false, isPartial: false }, theme, { isError: true })), "image_gen failed: HTTP 429");
 });

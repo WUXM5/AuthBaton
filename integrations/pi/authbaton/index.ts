@@ -1,11 +1,12 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createProvider } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { BrokerClient, RunBinding, type Directory } from "./client.ts";
 import { accountSession } from "./session.ts";
 import { DEFAULT_PROVIDER as DEFAULT, GROK_PROVIDER, ProviderNames } from "./names.ts";
+import { registerImageGen } from "./image-gen.ts";
 import { registerWebRun } from "./web-run.ts";
 
 const blocked = new Set(["reauth", "attention", "unsaved", "uncertain", "pending"]);
@@ -131,20 +132,16 @@ export async function registerAuthBaton(pi: ExtensionAPI, client: BrokerClient, 
 	try { await update(); } catch { /* /authbaton reconnects without OAuth login. */ }
 	const provides = (provider: string) => registered.has(provider);
 	const token = async (provider: string, signal?: AbortSignal) => (await binding.access(registered.get(provider), signal)).access_token;
-	registerWebRun(pi, codex.baseUrl, provides, token);
-	// Retain the optional local Codex tool across a directory upgrade.
-	const image = new URL("./image-gen.ts", import.meta.url);
-	if (existsSync(fileURLToPath(image))) {
-		const { registerImageGen } = await import(image.href);
-		const tool = registerImageGen(pi, codex.baseUrl, provides, token);
-		const follow = (provider?: string): void => {
-			const active = pi.getActiveTools();
-			const enabled = !!provider && provides(provider);
-			if (active.includes(tool) !== enabled) pi.setActiveTools(enabled ? [...active, tool] : active.filter(name => name !== tool));
-		};
-		pi.on("session_start", (_event, ctx) => { follow(ctx.model?.provider); });
-		pi.on("model_select", event => { follow(event.model.provider); });
-	}
+	const tools = [registerWebRun(pi, codex.baseUrl, provides, token), registerImageGen(pi, codex.baseUrl, provides, token)];
+	// Other models get no tool they cannot use; pi's own tool choices stay as they are.
+	const follow = (provider: string | undefined): void => {
+		const active = pi.getActiveTools();
+		const wanted = provider !== undefined && provides(provider);
+		const next = wanted ? [...active, ...tools.filter((name) => !active.includes(name))] : active.filter((name) => !tools.includes(name));
+		if (next.length !== active.length) pi.setActiveTools(next);
+	};
+	pi.on("session_start", (_event, ctx) => { follow(ctx.model?.provider); });
+	pi.on("model_select", (event) => { follow(event.model.provider); });
 	pi.on("before_agent_start", () => { binding.begin(); grok.begin(); });
 	pi.on("agent_settled", () => { binding.end(); grok.end(); });
 	pi.on("session_shutdown", () => { binding.end(); grok.end(); });

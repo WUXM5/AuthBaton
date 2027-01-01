@@ -28,7 +28,7 @@ macOS 菜单栏应用，集中管理多个 Codex（ChatGPT）、Claude Code、An
 - **Antigravity 桌面版（macOS）**：保存桌面现在登录的账号，或在浏览器里登录新账号。换号几秒内生效，不用重启桌面。额度按模型组（Gemini；Claude 与 GPT）显示 5 小时和每周窗口，还有存着的重置卡。Antigravity 有自己的自动接力队列，只看 Gemini 额度（Gemini 到见底线时换号或用重置卡；Claude 与 GPT 的额度只显示，用完也不换号），还有 Gemini 5 小时窗口的预热，都默认关闭。移除桌面正在用的账号，桌面会退出登录。不支持 agy CLI；agy 在运行时 AuthBaton 不换号、也不让桌面退出登录，因为它会把旧登录写回去。
 - **用量**：「用量」页按天、账号和模型显示 Claude Code、Codex、Antigravity 用了多少，以及折成 API 价是多少钱，数据来自本机的会话记录（`~/.claude/projects`、`~/.codex/sessions`、`~/.gemini/antigravity*/brain`）。Claude Code 和 Antigravity 的记录不写是哪个账号，AuthBaton 按自己换号的时间分；0.45.0 之前的用量记成「未知账号」。价格和 cc-switch 一样：内置一份、可以手改，常用模型每 6 小时从 models.dev 更新。
 - **安全切换网络（macOS）**：切 Wi-Fi 会切断所有正在传输的模型回复，而 Claude Code 不会续写已经开始输出的回复。选好下一个网络（Wi-Fi 或你的 iPhone 热点），AuthBaton 只在 AI 客户端都没有回复在进行时才切：期间 Claude Code 插件暂停发新请求；Codex（CLI 和桌面）看会话记录里有没有开始了还没结束的一轮；Claude 桌面版和没装插件的 Claude Code 经 mihomo 控制接口或 `nettop` 观察。浏览器和其他程序不等。5 分钟等不到就放弃，网络不动。iPhone 热点经接力远程打开，不用碰手机。Wi-Fi 密码第一次切换时输入，连上后记住，直到它不能用为止。
-- **集成**：pi 扩展按账号取用 access token，并给 Codex 模型提供 Codex 自己的联网搜索（`web_run`）；Claude Code 配套插件上报额度，被额度打断的一轮在换号后自动续跑，切网期间新的模型请求会等新网络连上再发。
+- **集成**：pi 扩展按账号取用 access token，并给 Codex 模型提供 Codex 自己的联网搜索（`web_run`）和出图（`image_gen`）；Claude Code 配套插件上报额度，被额度打断的一轮在换号后自动续跑，切网期间新的模型请求会等新网络连上再发。
 - **个人云端（可选）**：部署到你自己 Cloudflare 账户的 Worker 集中续期，多台设备共用同一批账号。同步上去的 Antigravity 账号只保存：每台 Mac 拿到整份登录，由它自己的 Antigravity 续期。见 [`cloud/`](cloud/README.zh-CN.md)。
 - **外部账号来源（可选）**：用外部凭据中心网页上给的配对串，把 AuthBaton 连到一个集中保存一批账号登录的凭据中心。它的 Codex 和 Claude 账号会连同额度和重置卡显示出来；每个账号可以选这台 Mac 只看、可以用重置卡，或者还能换上并加入自动接力。可以换上并且加入了自动接力的外部账号，之后和本机账号一样用：预热、Code 无感换号、pi 都算它，登录和续期仍在来源。本机也登录了的同一个账号只显示本机那份。它的 Antigravity 账号显示在 Antigravity 页：只看的号显示中心读到的额度；设成可以用重置卡或可以换上的号，中心把整份登录交给这台 Mac，和本机账号一样存着（各自续期）。改回只看、中心删号或停用、中心吊销这台 Mac、或者断开来源时，本机这份就删掉；桌面正用着它的话，先换到下一个能用的号，没有就退出登录。
 
@@ -168,7 +168,7 @@ AuthBaton 按 [MIT License](LICENSE.md) 发布。
 
 `services/usage/` 里的用量统计（读 Claude Code、Codex、Antigravity 的会话记录、计价和汇总查询）派生自 Jason Young 的 [cc-switch](https://github.com/farion1231/cc-switch) 4.0.50，按 MIT License 发布，许可声明见 [`services/usage/LICENSE-cc-switch.txt`](services/usage/LICENSE-cc-switch.txt)，改了哪些写在 [`services/usage/UPSTREAM.md`](services/usage/UPSTREAM.md)。
 
-`integrations/pi/authbaton/web-run.ts` 里 `web_run` 工具的说明和参数结构改编自 [OpenAI Codex](https://github.com/openai/codex) rust-v0.163.0（Copyright 2025 OpenAI），按 [Apache License 2.0](http://www.apache.org/licenses/LICENSE-2.0) 发布；改了哪些写在文件头。
+`integrations/pi/authbaton/` 里 `web_run`（`web-run.ts`）和 `image_gen`（`image-gen.ts`）两个工具的说明和参数结构改编自 [OpenAI Codex](https://github.com/openai/codex) rust-v0.163.0（Copyright 2025 OpenAI），按 [Apache License 2.0](http://www.apache.org/licenses/LICENSE-2.0) 发布；改了哪些写在各自的文件头。
 
 `macos/Sources/AuthManager/LoopKit.swift` 里的 ChatGPT、Claude、Antigravity 标志取自 [Lobe Icons](https://github.com/lobehub/lobe-icons) 1.107.0，按 MIT License 发布，许可声明见 [`macos/LICENSE-lobe-icons.txt`](macos/LICENSE-lobe-icons.txt)。标志的商标权归各自公司，这里只用来标明账号属于哪个工具。
 
