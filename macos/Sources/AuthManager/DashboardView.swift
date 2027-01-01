@@ -280,7 +280,7 @@ private struct Sidebar: View {
         let on = nav.page == page
         return Button { nav.show(page) } label: {
             HStack(spacing: 9) {
-                Icon(glyph, size: 15, color: glyph.tint ?? (on ? Palette.solid : Palette.ink2))
+                Icon(glyph, size: 15, color: glyph.tint == nil ? (on ? Palette.solid : Palette.ink2) : nil)
                 Text(title).font(.system(size: 12, weight: on ? .semibold : .regular)).foregroundStyle(Palette.ink)
                 Spacer(minLength: 3.5)
                 trailing()

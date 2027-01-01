@@ -415,46 +415,6 @@ private struct GrokRecords: View {
 
 // MARK: On other pages
 
-// 账号: Antigravity's and Grok's accounts in use, each opening its page.
-struct GrokOverview: View {
-    @EnvironmentObject private var service: ServiceController
-    let status: GrokStatus
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            if let ag = service.directories.antigravity, let account = ag.currentAccount {
-                card(.antigravity, "antigravity", ag.managed(account))
-            }
-            card(.grok, "grokbuild", status.current.map { status.managed($0) })
-        }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func card(_ page: Page, _ provider: String, _ account: ManagedAccount?) -> some View {
-        AccountButton { AppNavigation.shared.show(page) } label: {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    GlyphTile(provider: provider)
-                    Text(GlyphTile.name(provider)).font(.system(size: 13, weight: .semibold))
-                    Spacer()
-                    if let account {
-                        if account.needsAction { Pill(account.health.title, style: .attention, small: true) }
-                        Seal(account.displayName, style: .inUse, size: 16)
-                        AccountText(name: account.displayName).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                    }
-                    Icon(.chevronRight, size: 11)
-                }
-                if let account {
-                    QuotaFigures(account: account, size: 38) { EmptyView() }
-                } else {
-                    Text("没有在用的账号").font(.system(size: 12)).foregroundStyle(Palette.ink3)
-                }
-            }
-            .padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).loopCard()
-        }
-    }
-}
-
 // 客户端与服务: where the CLI is and who it is signed in with.
 struct GrokClientCard: View {
     @EnvironmentObject private var service: ServiceController

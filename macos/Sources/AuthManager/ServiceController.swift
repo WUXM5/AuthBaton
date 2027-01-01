@@ -384,10 +384,14 @@ final class ServiceController: ObservableObject {
     }
 
     // A person pressed refresh: every account of the tool (of both, without one) is asked for again. The service
-    // leaves out those it queried within the last 30 seconds and those the endpoint limits for now.
+    // leaves out those it queried within the last 30 seconds and those the endpoint limits for now. Without a tool,
+    // also the Antigravity account in use, the one 账号 and the menu bar show.
     func refreshQuota(_ provider: String? = nil) async {
         guard isConnected else { return }
         for tool in provider.map({ [$0] }) ?? ["codex", "claude"] { await checkQuota(provider: tool) }
+        if provider == nil, let account = directory?.antigravity?.current {
+            await passive("accounts.antigravity", LoginParams(account: account, antigravity_action: "refresh"))
+        }
     }
 
     // Reads who the CLIs' default sign-ins belong to, for 「导入」 to show and name the account after.

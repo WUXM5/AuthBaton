@@ -303,10 +303,9 @@ final class MenuBarController: NSObject, ObservableObject, NSPopoverDelegate {
         follow.indentationLevel = 1
         menu.addItem(follow)
         for tool in MenuBarShows.choices(ServiceController.shared.directory, picks: picks) {
-            let glyph = Glyph.provider(tool)
             let entry = entry(MenuBarShows.title(tool), key: "", action: #selector(toggle(_:)))
             entry.representedObject = tool
-            entry.image = glyph.image(size: 14, color: glyph.tint.map { NSColor($0) } ?? .labelColor)
+            entry.image = Glyph.provider(tool).image(size: 14)
             entry.indentationLevel = 1
             if let side = picks.firstIndex(of: tool) {
                 entry.state = .on

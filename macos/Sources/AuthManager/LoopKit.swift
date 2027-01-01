@@ -140,7 +140,9 @@ enum SVGPath {
 
 // MARK: Line icons
 
-// The design's 20 × 20 line icons. Strokes scale with the drawn size, like the SVG originals.
+// The design's 20 × 20 line icons. Strokes scale with the drawn size, like the SVG originals. Codex (under ChatGPT's
+// mark, as its desktop app is), Claude and Antigravity are their makers' own marks instead: filled, on a 24 × 24 box,
+// from Lobe Icons 1.107.0 (MIT, macos/LICENSE-lobe-icons.txt).
 enum Glyph: Sendable {
     case accounts, relay, desktop, clients, cloud, refresh, plus, sun, shield, sync, info, clock, alert
     case check, chevronDown, chevronLeft, chevronRight, external, copy, server, mac, window, codex, claude
@@ -153,7 +155,6 @@ enum Glyph: Sendable {
     case lock, undo
     // The queue in order of the week resets (⇅), and a switch back it waits to make (↺) (12-01, auto order).
     case sort, back
-    // Antigravity: an arch with its crossbar (v0.43).
     case antigravity, grok
     // 用量 (v0.45): three bars; a price tag for the price table; a question mark for usage no account was found for.
     case usage, tag, question
@@ -184,8 +185,8 @@ enum Glyph: Sendable {
         case .server: [rect(3, 3, 14, 5.5, 1.8), rect(3, 11.5, 14, 5.5, 1.8), "M6 5.75h.1M6 14.25h.1"]
         case .mac: [rect(3, 4, 14, 9.5, 1.8), "M1.5 16h17"]
         case .window: [rect(2.5, 3.5, 15, 13, 3), "M7.5 3.5v13"]
-        case .codex: ["M5.6 15.2h8.6a3.4 3.4 0 0 0 .3-6.8 4.7 4.7 0 0 0-9.1-.6 3.7 3.7 0 0 0 .2 7.4z", "M7.7 10.3l1.6 1.3-1.6 1.3M10.8 13h2.2"]
-        case .claude: ["M10 3v14M3 10h14M5.05 5.05l9.9 9.9M14.95 5.05l-9.9 9.9"]
+        case .codex: ["M9.205 8.658v-2.26c0-.19 .072-.333 .238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024 .547l-4.71-2.759a.797 .797 0 0 0-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433 .433 0 0 1 .476 0l4.543 2.617c1.309 .76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927 .333 2.712 .928L8.23 5.067c-.285 .166-.428 .404-.428 .737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166 .428-.404 .428-.737v-6.898l1.974 1.142c.167 .095 .238 .238 .238 .428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 0 1 4.21 6.327v5.423c0 .333 .143 .571 .428 .738l5.947 3.449-1.95 1.118a.432 .432 0 0 1-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19 .024-.38 .047-.57l4.686 2.71c.286 .167 .571 .167 .856 0l5.97-3.448v2.26c0 .19-.07 .333-.237 .428l-4.543 2.616c-.619 .357-1.356 .523-2.117 .523zm5.899 2.83a5.947 5.947 0 0 0 5.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448 .119-.5 .19-.999 .19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26 .095-1.88 .31A5.962 5.962 0 0 0 10.205 0a5.947 5.947 0 0 0-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666 .713 3.283 1.998 4.448-.119 .5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946 .642 0 1.26-.095 1.88-.309a5.96 5.96 0 0 0 4.162 1.713z"]
+        case .claude: ["M4.709 15.955l4.72-2.647 .08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352 .48-.321 .686 .06 1.52 .103 2.278 .158 1.652 .097 2.449 .255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008 .656-.722 .881 .06 .225 .061 .893 .686 1.908 1.476 2.491 1.833 .365 .304 .145-.103 .019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 0 1-.104-.729L6.283 .134 6.696 0l.996 .134 .42 .364 .62 1.414 1.002 2.229 1.555 3.03 .456 .898 .243 .832 .091 .255h.158V9.01l.128-1.706 .237-2.095 .23-2.695 .08-.76 .376-.91 .747-.492 .584 .28 .48 .685-.067 .444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242 .985-1.306 1.652-2.064 .73-.82 .85-.904 .547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36 .073 .11 .188-.02 2.856-.606 1.543-.28 1.841-.315 .833 .388 .091 .395-.328 .807-1.969 .486-2.309 .462-3.439 .813-.042 .03 .049 .061 1.549 .146 .662 .036h1.622l3.02 .225 .79 .522 .474 .638-.079 .485-1.215 .62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33 .127 .578-.322 .455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444 .649 2.345 3.521 .122 1.08-.17 .353-.608 .213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14 .08-.674 7.254-.316 .37-.729 .28-.607-.461-.322-.747 .322-1.476 .389-1.924 .315-1.53 .286-1.9 .17-.632-.012-.042-.14 .018-1.434 1.967-2.18 2.945-1.726 1.845-.414 .164-.717-.37 .067-.662 .401-.589 2.388-3.036 1.44-1.882 .93-1.086-.006-.158h-.055L4.132 18.56l-1.13 .146-.487-.456 .061-.746 .231-.243 1.908-1.312-.006 .006z"]
         case .wifi: ["M2.5 8a11 11 0 0 1 15 0", "M5.2 10.9a7 7 0 0 1 9.6 0", "M7.9 13.7a3 3 0 0 1 4.2 0", "M10 16.4v.1"]
         case .hotspot: ["M8.3 11.7a3.3 3.3 0 0 0 4.7 0l2.8-2.8a3.3 3.3 0 0 0-4.7-4.7l-1 1", "M11.7 8.3a3.3 3.3 0 0 0-4.7 0l-2.8 2.8a3.3 3.3 0 0 0 4.7 4.7l1-1"]
         case .key: [circle(7, 12.5, 3.5), "M9.5 10l7-7M14 5.5l2 2M12 7.5l1.5 1.5"]
@@ -206,16 +207,35 @@ enum Glyph: Sendable {
         case .sort: ["M7 16V4M4 7l3-3 3 3", "M13 4v12M10 13l3 3 3-3"]
         case .back: ["M3.5 10a6.5 6.5 0 1 0 2-4.7", "M5 2.5v3.6h3.6"]
         case .grok: ["M17.8 2.3 7.5 12.6M14.1 3.6a7.4 7.4 0 0 0-10.6 9.9L2 18l4.6-1.5a7.4 7.4 0 0 0 9.9-10.6"]
-        case .antigravity: ["M3.6 16.5 8.7 4.7a1.4 1.4 0 0 1 2.6 0l5.1 11.8", "M6.4 12h7.2"]
+        case .antigravity: ["M21.751 22.607c1.34 1.005 3.35 .335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74 .815 21.1c-2.01 2.009 .167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"]
         case .usage: [rect(3.2, 10.2, 3.3, 6.3, 1.1), rect(8.35, 3.5, 3.3, 13, 1.1), rect(13.5, 7.2, 3.3, 9.3, 1.1)]
         case .tag: ["M3 10.2V4.6A1.6 1.6 0 0 1 4.6 3h5.6l6.8 6.8-7.2 7.2z", circle(7, 7, 1.1)]
         case .question: [circle(10, 10, 7.5), "M7.9 7.9a2.2 2.2 0 1 1 3 2c-.6.3-.9.8-.9 1.4v.3M10 14.1v.1"]
         }
     }
 
+    fileprivate var isMark: Bool { self == .codex || self == .claude || self == .antigravity }
+
+    // Antigravity's mark has no single colour: 8 × 8 samples of the official artwork, smoothed when drawn over it.
+    fileprivate static let antigravityColours: CGImage = {
+        let samples: [UInt32] = [
+            0xA9D648, 0xC8D73F, 0xD2C734, 0xDFA031, 0xEC683B, 0xF7493E, 0xFB423E, 0xFC413D,
+            0xADDA4D, 0xB6D74D, 0xA0C355, 0xA0A061, 0xC1745F, 0xE5534E, 0xF64542, 0xFB423E,
+            0x90D357, 0x8ACB64, 0x69B484, 0x5D9AA4, 0x7D7EA3, 0xB36583, 0xDC5261, 0xEF484D,
+            0x58C26E, 0x55B58D, 0x42A0BB, 0x3B8FDD, 0x4B85E1, 0x757BC9, 0xA46EA5, 0xC36185,
+            0x2DAD91, 0x349EBE, 0x338FE5, 0x3388F7, 0x3987FA, 0x4D87F2, 0x6D85E2, 0x8880CE,
+            0x229CBC, 0x2C8FE2, 0x3089F8, 0x3186FE, 0x3386FF, 0x3A88FD, 0x4A8AF9, 0x5C8BF2,
+            0x2890E0, 0x2E89F6, 0x3187FE, 0x3186FF, 0x3186FF, 0x3387FF, 0x3988FE, 0x4189FC,
+            0x2E89F6, 0x3187FD, 0x3186FF, 0x3186FF, 0x3186FF, 0x3186FF, 0x3386FF, 0x3587FE,
+        ]
+        let data = Data(samples.flatMap { [UInt8($0 >> 16 & 0xFF), UInt8($0 >> 8 & 0xFF), UInt8($0 & 0xFF), 0xFF] })
+        return CGImage(width: 8, height: 8, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 32, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: CGDataProvider(data: data as CFData)!,
+                       decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
+    }()
+
     fileprivate var weight: CGFloat {
         switch self {
-        case .claude, .antigravity: 1.9
         case .plus, .check, .terminal: 1.9
         case .alert, .refresh, .back: 1.7
         case .usage: 1.5
@@ -225,9 +245,8 @@ enum Glyph: Sendable {
 
     var tint: Color? {
         switch self {
-        case .codex: Palette.codex
+        case .codex, .grok: Palette.ink
         case .claude: Palette.claude
-        case .grok: Palette.ink
         case .antigravity: Palette.antigravity
         default: nil
         }
@@ -249,20 +268,35 @@ private struct GlyphShape: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
         for part in glyph.data { path.addPath(SVGPath.parse(part)) }
-        let scale = min(rect.width, rect.height) / 20
-        return path.applying(CGAffineTransform(translationX: rect.minX, y: rect.minY).scaledBy(x: scale, y: scale))
+        // A mark fills its box to the edge: the margin leaves it as large as the line icons beside it.
+        let margin: CGFloat = glyph.isMark ? 1.3 : 0
+        let scale = min(rect.width, rect.height) / (glyph.isMark ? 24 + 2 * margin : 20)
+        return path.applying(CGAffineTransform(translationX: rect.minX, y: rect.minY).scaledBy(x: scale, y: scale).translatedBy(x: margin, y: margin))
     }
 }
 
 extension Glyph {
-    // The same line icon for AppKit's menus and the menu bar, in a colour looked up when it is drawn.
-    @MainActor func image(size: CGFloat, color: NSColor) -> NSImage {
+    // The same icon for AppKit's menus and the menu bar, in a colour looked up when it is drawn; without one, in its own.
+    @MainActor func image(size: CGFloat, color: NSColor? = nil) -> NSImage {
         let path = GlyphShape(glyph: self).path(in: CGRect(x: 0, y: 0, width: size, height: size)).cgPath
         let width = weight * size / 20
-        return NSImage(size: NSSize(width: size, height: size), flipped: true) { _ in
+        let mark = isMark, ink = color ?? tint.map { NSColor($0) } ?? .labelColor
+        let colours = self == .antigravity && color == nil ? NSImage(cgImage: Self.antigravityColours, size: .zero) : nil
+        return NSImage(size: NSSize(width: size, height: size), flipped: true) { rect in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             context.addPath(path)
-            context.setStrokeColor(color.cgColor)
+            if let colours {
+                context.clip(using: .evenOdd)
+                NSGraphicsContext.current?.imageInterpolation = .high
+                colours.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                return true
+            }
+            if mark {
+                context.setFillColor(ink.cgColor)
+                context.fillPath(using: .evenOdd)
+                return true
+            }
+            context.setStrokeColor(ink.cgColor)
             context.setLineWidth(width)
             context.setLineCap(.round)
             context.setLineJoin(.round)
@@ -286,11 +320,20 @@ struct Icon: View {
     }
 
     var body: some View {
-        GlyphShape(glyph: glyph)
-            .stroke(color ?? glyph.tint ?? Palette.ink2,
-                    style: StrokeStyle(lineWidth: (weight ?? glyph.weight) * size / 20, lineCap: .round, lineJoin: .round))
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
+        Group {
+            if glyph == .antigravity, color == nil {
+                Image(decorative: Glyph.antigravityColours, scale: 1).resizable().interpolation(.high)
+                    .clipShape(GlyphShape(glyph: glyph), style: FillStyle(eoFill: true))
+            } else if glyph.isMark {
+                GlyphShape(glyph: glyph).fill(color ?? glyph.tint ?? Palette.ink2, style: FillStyle(eoFill: true))
+            } else {
+                GlyphShape(glyph: glyph)
+                    .stroke(color ?? glyph.tint ?? Palette.ink2,
+                            style: StrokeStyle(lineWidth: (weight ?? glyph.weight) * size / 20, lineCap: .round, lineJoin: .round))
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
 
@@ -371,7 +414,6 @@ struct GlyphTile: View {
 
     private var tile: Color {
         switch provider {
-        case "codex": Palette.codexTile
         case "claude": Palette.claudeTile
         case "antigravity": Palette.antigravityTile
         default: Palette.chip

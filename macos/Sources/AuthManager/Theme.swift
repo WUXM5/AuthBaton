@@ -71,7 +71,6 @@ enum Palette {
     static let danger = dynamic(0xB3261E, 0xFF7B72)
 
     static let codex = dynamic(0x5E62E8, 0x8D90F6)
-    static let codexTile = dynamic(0xF1F2F8, 0x26283F)
     static let claude = dynamic(0xD9774F, 0xE38A66)
     static let claudeTile = dynamic(0xFBF1EC, 0x3A2A23)
     static let antigravity = dynamic(0x2B7BE4, 0x76A9F5)

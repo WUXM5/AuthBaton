@@ -66,8 +66,7 @@ struct AccountsView: View {
                 } content: {
                     notices(directory)
                     if directory.accounts.isEmpty {
-                        if let g = directory.grok, !g.accounts.isEmpty { GrokOverview(status: g) }
-                        else { emptyState }
+                        if OtherTools.any(directory) { OtherTools(directory: directory) } else { emptyState }
                     } else {
                         HStack(alignment: .top, spacing: 14) {
                             ForEach(["codex", "claude"], id: \.self) { provider in
@@ -75,7 +74,7 @@ struct AccountsView: View {
                             }
                         }
                         .fixedSize(horizontal: false, vertical: true)
-                        if let g = directory.grok, !g.accounts.isEmpty { GrokOverview(status: g) }
+                        OtherTools(directory: directory)
                         Bench(directory: directory) { sheet = $0 }
                     }
                 }
@@ -96,11 +95,10 @@ struct AccountsView: View {
 
     private func subtitle(_ directory: AccountDirectory) -> Text {
         let codex = directory.current("codex") != nil, claude = directory.current("claude") != nil
-        let hasGrok = directory.grok?.accounts.isEmpty == false
         let tools = [codex ? "Codex" : nil, claude ? "Claude Code" : nil,
                      directory.antigravity?.currentAccount != nil ? "Antigravity" : nil,
                      directory.grok?.current != nil ? "Grok" : nil].compactMap { $0 }
-        let lead = hasGrok ? (tools.isEmpty ? "还没有在用的账号。" : tools.joined(separator: "、") + " 有账号在用。")
+        let lead = OtherTools.any(directory) ? (tools.isEmpty ? "还没有在用的账号。" : tools.joined(separator: "、") + " 有账号在用。")
             : directory.accounts.isEmpty ? "还没有账号。"
             : codex && claude ? "Codex 和 Claude Code 都有账号在用。"
             : codex ? "Codex 有账号在用，Claude Code 还没有。"
@@ -113,7 +111,7 @@ struct AccountsView: View {
     }
 
     private func latestCheck(_ directory: AccountDirectory) -> Double? {
-        directory.accounts.compactMap { $0.usage?.checkedAt }.max()
+        (directory.accounts.map { $0.usage?.checkedAt } + [directory.antigravity?.checkedAt]).compactMap { $0 }.max()
     }
 
     // What belongs to no single account: an interrupted switch, a service notice, a login, a stalled rule.
@@ -233,6 +231,53 @@ private struct HeroCard: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
             .loopCard(radius: 19, raised: true)
+        }
+    }
+}
+
+// Antigravity and Grok, each once it has an account: the one in use and what it has left, opening the tool's page.
+private struct OtherTools: View {
+    let directory: AccountDirectory
+
+    static func any(_ directory: AccountDirectory) -> Bool {
+        directory.antigravity?.accounts.isEmpty == false || directory.grok?.accounts.isEmpty == false
+    }
+
+    var body: some View {
+        if Self.any(directory) {
+            HStack(alignment: .top, spacing: 14) {
+                if let status = directory.antigravity, !status.accounts.isEmpty {
+                    card(.antigravity, "antigravity", status.currentAccount.map { status.managed($0) })
+                }
+                if let status = directory.grok, !status.accounts.isEmpty {
+                    card(.grok, "grokbuild", status.current.map { status.managed($0) })
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func card(_ page: Page, _ provider: String, _ account: ManagedAccount?) -> some View {
+        AccountButton { AppNavigation.shared.show(page) } label: {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    GlyphTile(provider: provider)
+                    Text(GlyphTile.name(provider)).font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    if let account {
+                        if account.needsAction { Pill(account.health.title, style: .attention, small: true) }
+                        Seal(account.displayName, style: .inUse, size: 16)
+                        AccountText(name: account.displayName).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    }
+                    Icon(.chevronRight, size: 11)
+                }
+                if let account {
+                    QuotaFigures(account: account, size: 38) { EmptyView() }
+                } else {
+                    Text("没有在用的账号").font(.system(size: 12)).foregroundStyle(Palette.ink3)
+                }
+            }
+            .padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).loopCard()
         }
     }
 }

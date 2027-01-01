@@ -50,6 +50,18 @@ private final class FixtureIPC: @unchecked Sendable {
         condition.unlock()
     }
 
+    // Antigravity with the given account in use, or nobody signed in.
+    func useAntigravity(current: String?) throws {
+        let status = try decoder.decode(AntigravityStatus.self, from: Data(#"""
+            {"looked":true,"installed":true,"desktop_running":true,"agy_running":false,"signed_out":false,"unreadable":false,
+             "current":\#(current.map { "\"\($0)\"" } ?? "null"),"main":"gemini","unknown_login":null,"accounts":[],
+             "relay":{"enabled":false,"auto_order":false,"hold_until":null,"queue":[],"next":null},"operation":null,"records":[],"busy":false,"notice":null}
+            """#.utf8))
+        condition.lock()
+        directory.antigravity = status
+        condition.unlock()
+    }
+
     // The socket stops answering: every request fails as a lost connection.
     func setConnectionLost(_ lost: Bool) {
         condition.lock()
@@ -430,6 +442,21 @@ enum Stub {
         precondition(passive.accountError == nil && passive.directoryError == nil && passive.isConnected && passive.directory != nil,
                      "a passive request reported its failure")
 
+        // A refresh of everything also asks for the Antigravity account in use, quietly; one tool's does not.
+        try IPCClient.fixture.useAntigravity(current: "synthetic-ag")
+        await passive.reloadAccounts()
+        IPCClient.fixture.configure(failures: ["accounts.antigravity:all"])
+        await passive.refreshQuota("codex")
+        precondition(IPCClient.fixture.count("accounts.antigravity:all") == 0)
+        await passive.refreshQuota()
+        precondition(IPCClient.fixture.count("accounts.antigravity:all") == 1, "the refresh left Antigravity out")
+        precondition(passive.accountError == nil && passive.directoryError == nil && !passive.accountBusy)
+        try IPCClient.fixture.useAntigravity(current: nil)
+        await passive.reloadAccounts()
+        IPCClient.fixture.configure()
+        await passive.refreshQuota()
+        precondition(IPCClient.fixture.count("accounts.antigravity:all") == 0, "asked with nobody signed in")
+
         // Chrome sync waiting for the person can last for days: it is not an operation in flight, and is polled
         // closely only while its sheet is open. One that is working is, as before.
         let polling = ServiceController()
@@ -526,6 +553,7 @@ enum Stub {
         let report: [String: Any] = [
             "openFolderMadePrivate": true,
             "scopedDirectoryUpdates": true,
+            "refreshIncludesAntigravity": true,
             "grokAccountsProjected": true,
             "assertionsPassed": true,
             "relayLeaveChecksBeforeRemoval": true,

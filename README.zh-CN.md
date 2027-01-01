@@ -170,4 +170,6 @@ AuthBaton 按 [MIT License](LICENSE.md) 发布。
 
 `integrations/pi/authbaton/web-run.ts` 里 `web_run` 工具的说明和参数结构改编自 [OpenAI Codex](https://github.com/openai/codex) rust-v0.163.0（Copyright 2025 OpenAI），按 [Apache License 2.0](http://www.apache.org/licenses/LICENSE-2.0) 发布；改了哪些写在文件头。
 
+`macos/Sources/AuthManager/LoopKit.swift` 里的 ChatGPT、Claude、Antigravity 标志取自 [Lobe Icons](https://github.com/lobehub/lobe-icons) 1.107.0，按 MIT License 发布，许可声明见 [`macos/LICENSE-lobe-icons.txt`](macos/LICENSE-lobe-icons.txt)。标志的商标权归各自公司，这里只用来标明账号属于哪个工具。
+
 更新功能用的是 [Sparkle](https://github.com/sparkle-project/Sparkle) 2.10.1，按 MIT License 发布（另含它所带代码的许可），许可声明随 App 放在 `Contents/Resources/LICENSE-Sparkle.txt`。

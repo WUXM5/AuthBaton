@@ -3897,6 +3897,25 @@ extension NSWindow {
             return anchors.contains { $0.window == view.window && abs(rect.midY - $0.rect.midY) < 14 && rect.minX > $0.rect.maxX - 2 && rect.minX - $0.rect.maxX < 40 }
         }
     }
+    section(95, "账号页的 Antigravity（01-01）：没有 Grok 账号时也显示在用号的额度，点卡片去 Antigravity 页；桌面没登录已保存的号时写没有在用的账号") {
+        Fixture.load("antigravity", into: state)
+        select(.accounts)
+        check.expect(state.directory!.grok == nil && Driver.visible("nova@example.com") && Driver.visible("74"), "没有 Grok 账号：卡片写在用的号和 Gemini 的额度")
+        check.visible("Antigravity 有账号在用", "页头把 Antigravity 算进在用的工具")
+        snap("accounts-antigravity")
+        Driver.press("nova@example.com")
+        check.expect(AppNavigation.shared.page == .antigravity, "点卡片去 Antigravity 页")
+        Fixture.load("agunknown", into: state)
+        select(.accounts)
+        check.visible("没有在用", "桌面登录着没保存的号：卡片写没有在用的账号")
+        Fixture.load("inuse", into: state)
+        Driver.settle()
+        check.expect(!Driver.visible("没有在用", wait: 0.3), "没有 Antigravity 账号时不占位置")
+        Fixture.load("grok", into: state)
+        Driver.settle()
+        check.expect(Driver.visible("nova@example.com") && Driver.visible("atlas@example.com"), "有 Grok 账号时两张卡并排")
+        snap("accounts-antigravity-grok")
+    }
     section(94, "云端续期的 Grok 账号：续上时安静，出错时卡片、侧栏、菜单栏和账号页都说") {
         Fixture.load("grokcloud", into: state)
         select(.grok)

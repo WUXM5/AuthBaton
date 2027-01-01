@@ -114,7 +114,7 @@ private struct StarterCard<Steps: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 10) {
-                Icon(.provider(provider), size: 17, color: Palette.brand)
+                Icon(.provider(provider), size: 17)
                     .frame(width: 31, height: 31)
                     .background(Palette.wash, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
@@ -181,7 +181,7 @@ private struct LocalLoginRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Icon(glyph, size: 15, color: Palette.deep)
+            Icon(glyph, size: 15)
                 .frame(width: 27, height: 27)
                 .background(Palette.card, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
             VStack(alignment: .leading, spacing: 1) {

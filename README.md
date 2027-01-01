@@ -175,4 +175,6 @@ The usage statistics in `services/usage/` (reading Claude Code, Codex and Antigr
 
 The description and command schema of the `web_run` tool in `integrations/pi/authbaton/web-run.ts` are adapted from [OpenAI Codex](https://github.com/openai/codex) rust-v0.163.0, Copyright 2025 OpenAI, licensed under the [Apache License 2.0](http://www.apache.org/licenses/LICENSE-2.0); the file's header says what changed.
 
+The ChatGPT, Claude and Antigravity marks in `macos/Sources/AuthManager/LoopKit.swift` come from [Lobe Icons](https://github.com/lobehub/lobe-icons) 1.107.0, released under the MIT License; its notice is in [`macos/LICENSE-lobe-icons.txt`](macos/LICENSE-lobe-icons.txt). The marks are trademarks of their owners and only show which tool an account belongs to.
+
 Updates use [Sparkle](https://github.com/sparkle-project/Sparkle) 2.10.1, released under the MIT License together with the licenses of the code it includes; its notice ships in the app as `Contents/Resources/LICENSE-Sparkle.txt`.
