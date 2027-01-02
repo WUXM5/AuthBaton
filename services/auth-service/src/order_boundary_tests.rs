@@ -269,6 +269,154 @@ fn while_fable_is_in_use_a_switch_back_skips_an_account_whose_fable_week_is_low(
     assert_eq!(queue(&m, "claude")["switch_back"]["waiting"], "refill");
 }
 
+/// Claude Code's session logs as the service finds them, read to the end of one look.
+fn logged(f: &Fixture, m: &mut Accounts, lines: &[String]) {
+    let projects = f.root.join("claude-projects");
+    crate::claude_logs::tests::write(&projects, "work/session.jsonl", lines);
+    m.claude_logs = crate::claude_logs::Runtime::start(projects);
+    m.tick_claude_logs(now());
+    m.claude_logs.wait();
+    m.tick_claude_logs(now());
+}
+
+// 2027-01-02 13:43, a Mac without the companion mod: terminal sessions on Fable ran on c (its Fable
+// week 57% used) when the queue went back to d for the 6% of its week about to reset. d's Fable
+// week was spent, and four seconds later the sessions stopped.
+#[test]
+fn a_terminal_session_on_fable_is_known_from_its_log_alone() {
+    let case = |lines: &[String]| {
+        back_case(|f, m| {
+            m.db.automation.config.accounts[1].below = 0;
+            let reading = |m: &mut Accounts, id: &str, five, week, fable| {
+                m.quota.record_reading(id, five, week, Some(fable), None, now())
+            };
+            reading(m, "c", (82.0, Some(now() + 3 * H)), (30.0, Some(now() + 150 * H)), 57.0);
+            reading(m, "d", (0.0, None), (93.0, Some(now() + 9 * H)), 100.0);
+            logged(f, m, lines);
+        })
+    };
+    let reply = crate::claude_logs::tests::reply;
+    let (_f, m) = case(&[reply(now() - 25, "sdk-cli", "claude-fable-5-2")]);
+    assert_eq!(signed_in(&m, "claude"), "c");
+    assert!(queue(&m, "claude")["switch_back"].is_null());
+    // On another model d's last 6% is used before it resets, as before.
+    let (_f, m) = case(&[reply(now() - 25, "sdk-cli", "claude-opus-5-6")]);
+    assert_eq!(signed_in(&m, "claude"), "d");
+    // The desktop's Code tab on its own login says nothing of the default one.
+    let (_f, m) = case(&[reply(now() - 25, "claude-desktop", "claude-fable-5-2")]);
+    assert_eq!(signed_in(&m, "claude"), "d");
+}
+
+// The same day at 10:45: c at its five-hour line, d first in the queue with its Fable week spent.
+#[test]
+fn at_the_line_a_logged_fable_session_goes_to_an_account_with_fable_left() {
+    let case = |model: &str| {
+        let f = Fixture::new();
+        let mut m = f.manager();
+        claude_accounts(&f, &mut m, &[("c", "org-1"), ("d", "org-1"), ("e", "org-1")]);
+        let accounts = rules(&[("c", Order::SwitchOnly), ("d", Order::SwitchOnly), ("e", Order::SwitchOnly)]);
+        relay(&mut m, false, true, accounts);
+        let mut reading = |id: &str, five, week, fable| {
+            m.quota.record_reading(id, five, week, Some(fable), None, now())
+        };
+        reading("c", (99.0, Some(now() + H)), (30.0, Some(now() + 150 * H)), 51.0);
+        reading("d", (46.0, Some(now() + 2 * H)), (92.0, Some(now() + 12 * H)), 100.0);
+        reading("e", (0.0, None), (21.0, Some(now() + 100 * H)), 41.0);
+        logged(&f, &mut m, &[crate::claude_logs::tests::reply(now() - 3, "cli", model)]);
+        tick(&mut m);
+        let moved = signed_in(&m, "claude");
+        (f, m, moved)
+    };
+    assert_eq!(case("claude-fable-5-2").2, "e");
+    let (f, mut m, moved) = case("claude-opus-5-6");
+    assert_eq!(moved, "d");
+    // Fable seen only after the move, as a session that turned to it between two looks: the next
+    // look moves the login on.
+    logged(&f, &mut m, &[crate::claude_logs::tests::reply(now(), "cli", "claude-fable-5-2")]);
+    tick(&mut m);
+    assert_eq!(signed_in(&m, "claude"), "e");
+}
+
+// The relay turned on, or the service started, with Fable used meanwhile: the switch it asks for
+// at once waits for the logs.
+#[test]
+fn the_relay_waits_for_the_look_through_the_logs_under_way() {
+    let case = |model: &str| {
+        let (f, mut m) = back_case(|_, m| {
+            m.db.automation.config.enabled.claude = false;
+            m.quota.record_reading("d", (0.0, None), (40.0, Some(now() + 20 * H)), Some(100.0), None, now());
+        });
+        let projects = f.root.join("claude-projects");
+        let line = crate::claude_logs::tests::reply(now(), "cli", model);
+        m.claude_logs = crate::claude_logs::Runtime::start(projects.clone());
+        // On and off again moments ago, before the session: that look found nothing.
+        m.db.automation.config.enabled.claude = true;
+        crate::claude_logs::tests::write(&projects, "work/session.jsonl", &[]);
+        m.tick_claude_logs(now());
+        m.claude_logs.wait();
+        m.db.automation.config.enabled.claude = false;
+        m.tick_claude_logs(now());
+        crate::claude_logs::tests::write(&projects, "work/session.jsonl", &[line]);
+        m.db.automation.config.enabled.claude = true;
+        m.tick_claude_logs(now());
+        tick(&mut m);
+        assert_eq!(signed_in(&m, "claude"), "c", "{model}");
+        m.claude_logs.wait();
+        m.tick_claude_logs(now());
+        tick(&mut m);
+        signed_in(&m, "claude")
+    };
+    assert_eq!(case("claude-fable-5-2"), "c");
+    assert_eq!(case("claude-opus-5-6"), "d");
+}
+
+// And at 07:15: the account in use ran out of Fable, which was read only four minutes later.
+#[test]
+fn a_logged_usage_limit_has_the_account_read_once() {
+    fn offline(_: &str, _: Option<&str>, _: Option<&Value>, _: bool) -> Result<(u16, Value)> {
+        Err("no answer")
+    }
+    // c asked for its quota 40 seconds ago, and Fable already in use: only the limit can bring the
+    // next query forward.
+    let case = |lines: &[String]| {
+        let (f, mut m) = back_case(|_, m| m.hold("claude"));
+        m.claude_mod.fable_at = Some(now() - 30);
+        query(&mut m, now() - 40);
+        logged(&f, &mut m, lines);
+        (f, m)
+    };
+    fn query(m: &mut Accounts, at: u64) {
+        m.quota.claude_transport = Some(offline);
+        let mut bundle = claude("c", "SYNTHETIC_REFRESH_c");
+        bundle.credential["expiresAt"] = json!((now() + 3600) * 1000);
+        m.quota.start_claude("c", crate::quota::ClaudeAccess::from_bundle(&bundle), None, at);
+        m.quota.stop(at);
+        assert_eq!(json!(m.quota.snapshot("c", at, true))["state"], "retry");
+    }
+    let limit = |ago| crate::claude_logs::tests::limit(now() - ago, "sdk-cli", "You've hit your Fable limit · resets 11pm");
+    let (f, mut m) = case(&[limit(5)]);
+    assert!(m.quota.requested("c"));
+    // The query got no answer. The next looks find the same limit and leave it to the back-off.
+    query(&mut m, now());
+    assert!(!m.quota.requested("c"));
+    m.claude_mod.last_query = 0;
+    logged(&f, &mut m, &[limit(5)]);
+    assert!(!m.quota.requested("c"));
+    // A limit met before that query, or only a reply, asks for nothing.
+    assert!(!case(&[limit(50)]).1.quota.requested("c"));
+    let reply = crate::claude_logs::tests::reply(now(), "sdk-cli", "claude-fable-5-2");
+    assert!(!case(&[reply]).1.quota.requested("c"));
+    // One met before the login moved to c was the other account's.
+    let (f, mut m) = case(&[]);
+    m.claude_mod.change = Some(crate::claude_mod::Change {
+        at: now() - 2,
+        kind: "switch",
+        label: "c".into(),
+    });
+    logged(&f, &mut m, &[limit(5)]);
+    assert!(!m.quota.requested("c"));
+}
+
 #[test]
 fn a_held_queue_keeps_the_persons_order_and_still_switches_at_the_line() {
     let f = Fixture::new();

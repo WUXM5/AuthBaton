@@ -47,8 +47,11 @@ impl Report {
     pub fn fable(&self) -> bool {
         self.model
             .as_deref()
-            .is_some_and(|m| m.len() <= 128 && m.to_ascii_lowercase().contains("fable"))
+            .is_some_and(|m| m.len() <= 128 && names_fable(m))
     }
+}
+pub fn names_fable(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("fable")
 }
 
 /// How long after its last Fable request a Claude Code session on the default login still counts

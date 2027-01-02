@@ -137,6 +137,7 @@ pub struct Accounts {
     reset_job: Option<(String, JoinHandle<crate::resets::Outcome>)>,
     automation: crate::automation::Runtime,
     claude_mod: crate::claude_mod::Runtime,
+    claude_logs: crate::claude_logs::Runtime,
     claude_desktop: crate::claude_desktop::Runtime,
     claude_desktop_relay: crate::claude_desktop_relay::Runtime,
     grok: crate::grok::Runtime,
@@ -208,6 +209,11 @@ impl Accounts {
         );
         manager.netwatch = crate::network_watch::Runtime::start();
         manager.usage = crate::usage::Runtime::start(root, now());
+        if let Ok(store) = manager.native("claude")
+            && let Some(config) = store.settings.as_deref().and_then(Path::parent)
+        {
+            manager.claude_logs = crate::claude_logs::Runtime::start(config.join("projects"));
+        }
         manager.keep_claude_sessions();
         Ok(manager)
     }
@@ -350,6 +356,7 @@ impl Accounts {
                 fable_at,
                 ..Default::default()
             },
+            claude_logs: crate::claude_logs::Runtime::off(),
             claude_desktop: crate::claude_desktop::Runtime::off(),
             claude_desktop_relay: crate::claude_desktop_relay::Runtime::off(),
             grok: Default::default(),
@@ -1824,6 +1831,7 @@ impl Accounts {
         if maintenance || self.external.needs_poll() {
             self.external_tick();
         }
+        self.tick_claude_logs(time);
         self.tick_native_refused();
         self.tick_native_grace();
         if self
@@ -2598,6 +2606,56 @@ impl Accounts {
             let _ = self.save();
         }
     }
+    /// What Claude Code's session logs show, on the Macs where no companion mod says it: that the
+    /// default login is used with Fable, and that a session has just met a usage limit.
+    fn tick_claude_logs(&mut self, time: u64) {
+        let wanted = self.db.automation.config.enabled.claude && self.signed_in("claude").is_some();
+        let Some(seen) = self.claude_logs.tick(time, wanted) else {
+            return;
+        };
+        let used_before = self.claude_mod.fable_in_use(time);
+        if let Some(at) = seen.fable_at
+            && self.claude_mod.fable_at.is_none_or(|known| known < at)
+        {
+            self.fable_used(at);
+        }
+        let fable_started = !used_before && self.claude_mod.fable_in_use(time);
+        // A limit from before the login last changed was another account's, and a query sent since
+        // the limit has asked already.
+        let limited = seen.limited_at.is_some_and(|at| {
+            let change = self.claude_mod.change.as_ref();
+            change.is_none_or(|change| change.at < at)
+                && self.signed_in("claude").is_some_and(|a| {
+                    self.quota.attempted(&a.id).is_none_or(|sent| sent <= at)
+                })
+        });
+        self.hurry_claude_quota(limited, 0.0, fable_started, time);
+    }
+    /// A terminal session's word brings the current account's quota GET forward, every 30 seconds
+    /// at most: that it met a limit or nears the line, or that it has started on Fable.
+    fn hurry_claude_quota(&mut self, limited: bool, used: f64, fable_started: bool, time: u64) {
+        let Some(current) = self.signed_in("claude") else {
+            return;
+        };
+        let wanted = if self.manual_code(current) {
+            limited || used >= 100.0 || fable_started
+        } else {
+            self.rule(&current.id).is_some_and(|rule| {
+                rule.participate
+                    && (limited
+                        || used >= 100.0 - f64::from(rule.below)
+                        || (fable_started && rule.order.switches()))
+            })
+        };
+        if wanted
+            && self.db.automation.config.enabled.claude
+            && time >= self.claude_mod.last_query + 30
+        {
+            let id = current.id.clone();
+            self.claude_mod.last_query = time;
+            self.quota.request(&id, time);
+        }
+    }
     /// A running Claude Code session's rate-limit reading, relayed by the companion mod. It only
     /// brings the current account's quota GET forward; the strategy still decides on that GET.
     pub fn mod_report(&mut self, report: crate::claude_mod::Report) -> Value {
@@ -2610,30 +2668,13 @@ impl Accounts {
         if report.fable() {
             self.fable_used(time);
         }
-        let current = self.signed_in("claude");
-        let query = current.is_some_and(|a| {
-            if self.manual_code(a) {
-                return report.limited || report.primary_used() >= 100.0 || fable_started;
-            }
-            self.rule(&a.id).is_some_and(|rule| {
-                rule.participate
-                    && (report.limited
-                        || report.primary_used() >= 100.0 - f64::from(rule.below)
-                        || (fable_started && rule.order.switches()))
-            })
-        });
-        let current = current.map(|a| (a.id.clone(), a.label.clone()));
+        let current = self
+            .signed_in("claude")
+            .map(|a| (a.id.clone(), a.label.clone()));
         if let Some((id, _)) = &current {
             self.automation.code_activity = Some((id.clone(), time));
         }
-        if let Some((id, _)) = &current
-            && self.db.automation.config.enabled.claude
-            && query
-            && time >= self.claude_mod.last_query + 30
-        {
-            self.claude_mod.last_query = time;
-            self.quota.request(id, time);
-        }
+        self.hurry_claude_quota(report.limited, report.primary_used(), fable_started, time);
         json!({"account": current.map(|(_, label)| label), "change": self.claude_mod.change, "now": time})
     }
     pub fn request_quota(&mut self, id: Option<&str>) -> Result<()> {

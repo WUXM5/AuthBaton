@@ -681,6 +681,9 @@ impl Accounts {
         if self.ensure_idle().is_err() || self.desktop.refresh.is_some() {
             return;
         }
+        if self.claude_logs.catching_up(now()) {
+            return;
+        }
         self.automation.check_deferred = false;
         self.automation.next_check = now() + 5;
         let enabled = self.db.automation.config.enabled;

@@ -10,6 +10,7 @@ mod claude_capacity;
 mod claude_desktop;
 mod claude_desktop_relay;
 mod claude_locks;
+mod claude_logs;
 mod claude_mod;
 mod claude_resets;
 mod clients;
