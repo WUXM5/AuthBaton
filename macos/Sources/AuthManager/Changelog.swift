@@ -21,6 +21,12 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     // Newest first. Three to five lines a version: the change, then what it does for you; no technical detail.
     static let notes: [ReleaseNote] = [
+        ReleaseNote(version: "0.55.1", month: 1, day: 2, items: [
+            .init(title: "自动接力会避开 Fable 已用完的账号",
+                  detail: "在终端的 Claude Code 里用 Fable 时，自动接力会换到 Fable 还有额度的账号。之前要另外装插件才会这样。"),
+            .init(title: "撞到用量限额后更快换号",
+                  detail: "终端里的 Claude Code 提示额度用完后，AuthBaton 大约 15 秒内就去查额度，再按你的规则处理。之前最多要等将近 5 分钟。"),
+        ]),
         ReleaseNote(version: "0.55.0", month: 1, day: 1, items: [
             .init(title: "可以管理 Grok 账号",
                   detail: "支持官方 Grok Build CLI：添加账号、查额度、手动换号、看用量，也能转到个人云端续期。Grok 没有自动接力。"),
